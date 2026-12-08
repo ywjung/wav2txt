@@ -191,7 +191,7 @@ class App:
         try:
             job.status = "running"
             job.stage = "오디오 읽는 중"
-            audio = load_audio(io.BytesIO(data))
+            audio = load_audio(io.BytesIO(data), filename=job.filename)
             job.stage = "다른 작업이 끝나기를 기다리는 중"
             result = self.pipeline.run(audio, options, progress=progress)
             job.result = result_to_json(result)
@@ -313,7 +313,10 @@ def main(argv: list[str] | None = None) -> int:
 
     pipeline = Wav2TxtPipeline(paths, device=args.device)
     testsets_dir = resolve_testsets_dir(args.testsets)
-    app = App(pipeline, {**model_info(model_dir), "device": str(pipeline.device)}, testsets_dir)
+    from wav2txt.audio import find_converter
+
+    info = {**model_info(model_dir), "device": str(pipeline.device), "converter": find_converter() is not None}
+    app = App(pipeline, info, testsets_dir)
     if testsets_dir is not None:
         print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)
     threading.Thread(target=app.preload, daemon=True).start()

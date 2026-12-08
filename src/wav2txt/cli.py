@@ -38,6 +38,31 @@ def log(message: str) -> None:
     print(f"[wav2txt] {message}", file=sys.stderr, flush=True)
 
 
+class ProgressLog:
+    """진행 상황을 로그로 남긴다. 단계가 바뀔 때는 바로, 같은 단계의 % 갱신은 interval초에 한 번만 찍는다."""
+
+    def __init__(self, interval: float = 5.0, clock=time.monotonic, write=log) -> None:
+        self.interval, self.clock, self.write = interval, clock, write
+        self.last_base: str | None = None
+        self.last_time = float("-inf")
+
+    def __call__(self, stage: str) -> None:
+        base = stage.rstrip("0123456789%() /").strip()
+        now = self.clock()
+        if base != self.last_base or now - self.last_time >= self.interval:
+            self.write(f"{stage}...")
+            self.last_base, self.last_time = base, now
+
+
+def timing_summary(timings: dict[str, float], total: float) -> str:
+    parts = [
+        ("모델 불러오기", timings.get("load_asr", 0.0) + timings.get("load_diarization", 0.0)),
+        ("받아쓰기(TXT 변환)", timings.get("transcribe")),
+        ("화자 분리", timings.get("diarize")),
+    ]
+    return " · ".join(f"{name} {value:.1f}초" for name, value in parts if value) + f" · 합계 {total:.1f}초"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     block_network()  # 라이브러리가 몰래 접속을 시도하면 기다리지 않고 즉시 실패시킨다
@@ -69,13 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         max_speakers=args.max_speakers,
         transcript_mode=args.transcript_mode,
     )
-    result = pipeline.run(audio, options, progress=lambda stage: log(f"{stage}..."))
+    result = pipeline.run(audio, options, progress=ProgressLog())
     output.write_text(result.txt, encoding="utf-8")
 
-    log(
-        f"단어 {len(result.words)}개 · 화자 {len(result.speakers)}명 · 발화 {len(result.utterances)}줄 · "
-        f"{time.perf_counter() - started:.1f}초"
-    )
+    log(f"단어 {len(result.words)}개 · 화자 {len(result.speakers)}명 · 발화 {len(result.utterances)}줄")
+    log("시간: " + timing_summary(result.timings, time.perf_counter() - started))
     log(f"저장: {output}")
     return 0
 

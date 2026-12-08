@@ -93,7 +93,10 @@ class Wav2TxtPipeline:
             progress("받아쓰는 중")
             t = time.perf_counter()
             _, words = self._transcriber.transcribe(
-                audio, language=options.language, transcript_mode=options.transcript_mode
+                audio,
+                language=options.language,
+                transcript_mode=options.transcript_mode,
+                progress=lambda done, total: progress(f"받아쓰는 중 ({done}/{total})" if total > 1 else "받아쓰는 중"),
             )
             timings["transcribe"] = time.perf_counter() - t
 
@@ -104,6 +107,7 @@ class Wav2TxtPipeline:
                 num_speakers=options.num_speakers,
                 min_speakers=options.min_speakers,
                 max_speakers=options.max_speakers,
+                progress=lambda step: progress(f"화자 분리 중 · {step}"),
             )
             timings["diarize"] = time.perf_counter() - t
 

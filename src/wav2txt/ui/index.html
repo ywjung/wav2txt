@@ -102,6 +102,7 @@
   .stat { background: var(--bg); border-radius: 8px; padding: 10px 12px; }
   .stat .k { font-size: 12px; color: var(--muted); }
   .stat .v { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat .s { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
   .player { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
   .player audio { flex: 1; height: 36px; }
@@ -120,6 +121,10 @@
   .legend { display: flex; gap: 10px; flex-wrap: wrap; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .legend button.spk { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; padding: 1px 6px; border: 1px dashed transparent; background: none; }
+  .legend button.spk:hover { border-color: var(--line-strong); }
+  .legend input.spk-edit { width: 120px; padding: 2px 6px; font-size: 13px; border: 1px solid var(--accent); border-radius: 6px; background: var(--input-bg); color: var(--text); }
+  .lane .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 4px; }
 
   .transcript { max-height: calc(100vh - 380px); min-height: 240px; overflow-y: auto; border-top: 1px solid var(--line); }
   .utt { display: grid; grid-template-columns: 76px 64px 1fr; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
@@ -247,7 +252,8 @@
         <pre class="txt" id="txtPreview"></pre>
       </details>
       <p class="meta" style="color:var(--muted);font-size:12px;margin:10px 0 0">
-        <span class="kbd">Space</span> 재생/일시정지 · 단어를 누르면 그 단어부터 재생 · 노란 강조는 모델이 계산한 단어 시간입니다
+        <span class="kbd">Space</span> 재생/일시정지 · 단어를 누르면 그 단어부터 재생 · 노란 강조는 모델이 계산한 단어 시간입니다<br>
+        범례의 화자 이름을 누르면 바꿀 수 있습니다(TXT에도 반영). 두 화자에 같은 이름을 주면 TXT에서 이어지는 줄이 한 사람으로 합쳐집니다
       </p>
     </div>
   </section>
@@ -269,7 +275,7 @@
     else document.documentElement.dataset.theme = t;
     try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
   });
-  const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0 };
+  const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {} };
   // 초기화할 때 되돌릴 옵션 기본값 (페이지를 처음 열었을 때의 값)
   const OPTION_IDS = ["language", "speakerMode", "numSpeakers", "minSpeakers", "maxSpeakers", "mode"];
   const DEFAULTS = Object.fromEntries(OPTION_IDS.map((id) => [id, document.getElementById(id).value]));
@@ -299,6 +305,11 @@
       const pill = $("modelPill");
       const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`).join(" · ");
       $("metaInfo").textContent = `장치 ${info.device}${rev ? " · " + rev : ""}`;
+      if (info.converter) {  // 서버가 macOS afconvert로 WAV 외 형식을 바꿀 수 있다
+        $("file").accept = ".wav,.m4a,.mp3,.aac,.flac,.aif,.aiff,.caf,.mp4,audio/*";
+        FILE_PROMPT.meta = "WAV · m4a(음성 메모) · mp3 · flac 등";
+        if (!state.file) $("fileMeta").textContent = FILE_PROMPT.meta;
+      }
       if (info.model_status === "ready") {
         pill.className = "pill ok"; pill.textContent = "모델 준비됨"; state.modelReady = true; updateRun(); return;
       }
@@ -393,7 +404,7 @@
     setStatus("");
     const a = $("audio");
     a.pause(); a.removeAttribute("src"); a.load();
-    state.result = null; state.colors = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
+    state.result = null; state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
     ["stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
     $("result").classList.add("hidden");
     $("empty").classList.remove("hidden");
@@ -450,53 +461,123 @@
   // ---------- 결과 표시 ----------
   function showResult(r) {
     state.result = r;
-    state.colors = {};
-    r.speakers.forEach((s, i) => (state.colors[s] = COLORS[i % COLORS.length]));
+    state.names = Object.fromEntries(r.speakers.map((s) => [s, s]));
     $("empty").classList.add("hidden");
     $("result").classList.remove("hidden");
 
     const t = r.timings;
+    const sec = (x) => `${(x || 0).toFixed(1)}초`;
+    const share = (x) => (r.duration ? `녹음의 ${(((x || 0) / r.duration) * 100).toFixed(1)}%` : "");
+    const total = (t.transcribe || 0) + (t.diarize || 0);
     const stats = [
       ["오디오 길이", fmt(r.duration)],
-      ["처리 시간", `${((t.transcribe || 0) + (t.diarize || 0)).toFixed(1)}초`],
-      ["실시간 대비", r.rtf != null ? `${r.rtf}배` : "-"],
+      ["받아쓰기 (TXT 변환)", sec(t.transcribe), share(t.transcribe), "음성을 글자로 바꾸고 단어별 시간을 구한 시간"],
+      ["화자 분리", sec(t.diarize), share(t.diarize), "누가 언제 말했는지 구한 시간"],
+      ["처리 합계", sec(total), total && r.duration ? `녹음보다 ${Math.round(r.duration / total)}배 빠름` : "", "모델 불러오기 시간은 제외"],
       ["화자", `${r.speakers.length}명`],
       ["발화 / 단어", `${r.utterances.length} / ${r.word_count}`],
     ];
     const box = $("stats"); box.replaceChildren();
-    stats.forEach(([k, v]) => { const s = el("div", "stat"); s.append(el("div", "k", k), el("div", "v", v)); box.append(s); });
+    stats.forEach(([k, v, sub, title]) => {
+      const s = el("div", "stat");
+      s.append(el("div", "k", k), el("div", "v", v));
+      if (sub) s.append(el("div", "s", sub));
+      if (title) s.title = title;
+      box.append(s);
+    });
 
     const audio = $("audio");
     audio.src = state.objectUrl;
 
-    // 화자 범례
-    const legend = $("legend"); legend.replaceChildren();
-    r.speakers.forEach((s) => { const sp = el("span"); const d = el("i", "dot"); d.style.background = state.colors[s]; sp.append(d, document.createTextNode(s)); legend.append(sp); });
+    renderSpeakers();
+  }
 
+  // ---------- 화자 이름 ----------
+  const nameOf = (s) => (state.names[s] || "").trim() || s;
+  const displayNames = (r) => [...new Set(r.speakers.map(nameOf))];
+  function refreshColors(r) {
+    // 같은 이름을 받은 화자는 같은 색 (그 이름을 처음 가진 화자의 색)
+    const byName = {};
+    state.colors = {};
+    r.speakers.forEach((s, i) => {
+      const n = nameOf(s);
+      if (!(n in byName)) byName[n] = COLORS[i % COLORS.length];
+      state.colors[s] = byName[n];
+    });
+  }
+  function renderSpeakers() {
+    const r = state.result; if (!r) return;
+    refreshColors(r);
+    drawLegend(r);
     drawTimeline(r);
     drawTranscript(r);
-    $("txtPreview").textContent = r.txt || "(받아쓴 내용이 없습니다)";
+    $("txtPreview").textContent = currentTxt() || "(받아쓴 내용이 없습니다)";
+    sync();
+  }
+  function drawLegend(r) {
+    const legend = $("legend"); legend.replaceChildren();
+    r.speakers.forEach((s) => {
+      const b = el("button", "spk");
+      const d = el("i", "dot"); d.style.background = state.colors[s];
+      b.append(d, document.createTextNode(nameOf(s)));
+      b.title = nameOf(s) === s ? "눌러서 이름 바꾸기" : `원래 이름: ${s} · 눌러서 이름 바꾸기`;
+      b.addEventListener("click", () => editName(s, b));
+      legend.append(b);
+    });
+  }
+  function editName(s, button) {
+    const input = el("input", "spk-edit");
+    input.value = nameOf(s); input.maxLength = 30; input.setAttribute("aria-label", `${s} 이름`);
+    button.replaceWith(input); input.focus(); input.select();
+    let done = false;
+    const finish = (save) => {
+      if (done) return; done = true;
+      if (save) state.names[s] = input.value.replace(/[\r\n:]/g, " ").trim() || s;  // 빈 이름은 원래 이름으로
+      renderSpeakers();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") finish(true);
+      if (e.key === "Escape") finish(false);
+    });
+    input.addEventListener("blur", () => finish(true));
+  }
+  const hms = (sec) => {
+    const t = Math.max(0, Math.floor(sec));
+    return [Math.floor(t / 3600), Math.floor((t % 3600) / 60), t % 60].map((x) => String(x).padStart(2, "0")).join(":");
+  };
+  function currentTxt() {
+    const r = state.result; if (!r) return "";
+    if (r.speakers.every((s) => nameOf(s) === s)) return r.txt;  // 이름을 안 바꿨으면 서버가 만든 TXT 그대로
+    // 서버 render.py와 같은 형식. 같은 이름이 연달아 나오면 한 줄로 합친다
+    const lines = [];
+    for (const u of r.utterances) {
+      const name = nameOf(u.speaker), last = lines[lines.length - 1];
+      if (last && last.name === name) { last.end = u.end; last.text += " " + u.text; }
+      else lines.push({ name, start: u.start, end: u.end, text: u.text });
+    }
+    return lines.length ? lines.map((l) => `[${hms(l.start)} - ${hms(l.end)}] ${l.name}: ${l.text}`).join("\n") + "\n" : "";
   }
 
   function drawTimeline(r) {
     const tl = $("timeline"); tl.replaceChildren();
     const dur = r.duration || 1;
-    r.speakers.forEach((s) => {
+    displayNames(r).forEach((name) => {
       const lane = el("div", "lane");
       const track = el("div", "track");
-      r.turns.filter((x) => x.speaker === s).forEach((x) => {
+      r.turns.filter((x) => nameOf(x.speaker) === name).forEach((x) => {
         const seg = el("div", "seg");
         seg.style.left = `${(x.start / dur) * 100}%`;
         seg.style.width = `${Math.max(0.2, ((x.end - x.start) / dur) * 100)}%`;
-        seg.style.background = state.colors[s];
-        seg.title = `${s} ${fmt(x.start)}–${fmt(x.end)}`;
+        seg.style.background = state.colors[x.speaker];
+        seg.title = `${name} ${fmt(x.start)}–${fmt(x.end)}`;
         track.append(seg);
       });
       track.addEventListener("click", (e) => {
         const rect = track.getBoundingClientRect();
         seek(((e.clientX - rect.left) / rect.width) * dur);
       });
-      lane.append(el("span", "name", s), track);
+      const label = el("span", "name", name); label.title = name;
+      lane.append(label, track);
       tl.append(lane);
     });
     const head = el("div", "playhead"); head.id = "playhead"; tl.append(head);
@@ -515,7 +596,7 @@
       const time = el("div", "time", `${fmt(u.start)} – ${fmt(u.end)}`);
       time.title = "이 발화부터 재생";
       time.addEventListener("click", () => seek(u.start, true));
-      const who = el("div", "who", u.speaker); who.style.color = state.colors[u.speaker];
+      const who = el("div", "who", nameOf(u.speaker)); who.style.color = state.colors[u.speaker];
       const text = el("div", "text");
       const words = u.words.length ? u.words : [{ text: u.text, start: u.start, end: u.end }];
       words.forEach((w, i) => {
@@ -573,13 +654,13 @@
 
   // ---------- 내보내기 ----------
   $("download").addEventListener("click", () => {
-    const blob = new Blob([state.result.txt], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob([currentTxt()], { type: "text/plain;charset=utf-8" });
     const a = el("a"); a.href = URL.createObjectURL(blob);
     a.download = (state.file?.name || "audio").replace(/\.[^.]+$/, "") + ".txt";
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
   $("copy").addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(state.result.txt); $("copy").textContent = "복사됨"; }
+    try { await navigator.clipboard.writeText(currentTxt()); $("copy").textContent = "복사됨"; }
     catch { $("copy").textContent = "복사 실패"; }
     setTimeout(() => ($("copy").textContent = "TXT 복사"), 1500);
   });
