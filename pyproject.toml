@@ -1,0 +1,43 @@
+[project]
+name = "wav2txt"
+version = "0.1.0"
+description = "WAV 파일을 화자 분리된 TXT 대본으로 변환 (Cohere Transcribe 2.0 + pyannote)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # Cohere Transcribe 2.0 지원은 아직 transformers main 브랜치에만 있음 (uv.lock에 커밋 고정).
+    # extra는 쓰지 않고 필요한 패키지를 직접 적는다. (`kernels`는 현재 transformers 필수 의존성으로 설치되지만,
+    #  허브 커널 다운로드는 요청할 때만 동작하며 wav2txt의 오프라인 설정·소켓 차단으로 막힌다)
+    "transformers",
+    "torch>=2.8",
+    "torchaudio>=2.8",
+    "accelerate>=1.1.0",
+    "pyannote.audio>=4.0",
+    # WAV 읽기는 scipy(BSD), 리샘플링은 torchaudio(BSD).
+    # soundfile(libsndfile, LGPL)·soxr(LGPL)은 라이선스 단순화를 위해 쓰지 않는다.
+    "scipy>=1.10",
+]
+
+[project.scripts]
+wav2txt = "wav2txt.cli:main"
+wav2txt-ui = "wav2txt.ui.server:main"
+
+[tool.uv.sources]
+transformers = { git = "https://github.com/huggingface/transformers" }
+
+[dependency-groups]
+dev = ["pytest"]
+# 오프라인 번들을 만들 때만 필요 (scripts/prepare_bundle.py가 pip wheel 사용)
+bundle = ["pip"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wav2txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: 모델을 내려받아 실제로 실행하는 테스트 (-m integration 으로만 실행)"]
+addopts = "-m 'not integration'"

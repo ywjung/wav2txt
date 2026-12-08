@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+dist/
+build/
+*.egg-info/
+
+# 오프라인 번들 산출물 (용량이 크고 준비 단계에서 다시 만들 수 있음)
+models/
+wheels/
+wav2txt-bundle/
+
+# 입력·출력물
+*.wav
+*.txt
+samples/
+
+# macOS
+.DS_Store

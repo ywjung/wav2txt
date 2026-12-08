@@ -1,0 +1,114 @@
+"""받아쓰기 + 화자 분리 + 병합을 한 번에 실행한다. CLI와 테스트 UI가 함께 쓴다."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from wav2txt.assign import merge, speaker_name_map
+from wav2txt.audio import duration_seconds
+from wav2txt.models import Turn, Utterance, Word
+from wav2txt.offline import ModelPaths
+from wav2txt.render import render_txt
+
+Progress = Callable[[str], None]
+
+
+@dataclass(frozen=True)
+class Options:
+    language: str | None = "ko"  # None이면 자동 감지
+    num_speakers: int | None = None
+    min_speakers: int | None = None
+    max_speakers: int | None = None
+    transcript_mode: str = "verbatim"
+
+
+@dataclass
+class Result:
+    utterances: list[Utterance]
+    words: list[Word]
+    turns: list[Turn]
+    duration: float
+    timings: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def txt(self) -> str:
+        return render_txt(self.utterances)
+
+    @property
+    def speakers(self) -> list[str]:
+        return list(dict.fromkeys(u.speaker for u in self.utterances))
+
+
+def _noop(_: str) -> None:
+    pass
+
+
+class Wav2TxtPipeline:
+    """두 모델을 처음 쓸 때 한 번만 불러와 메모리에 유지한다. 동시에 하나의 작업만 실행한다."""
+
+    def __init__(self, paths: ModelPaths, device: str = "auto") -> None:
+        self.paths = paths
+        self.requested_device = device
+        self._transcriber = None
+        self._diarizer = None
+        self._lock = threading.Lock()
+
+    @property
+    def device(self):
+        from wav2txt.device import pick_device
+
+        return pick_device(self.requested_device)
+
+    def load(self, progress: Progress = _noop) -> dict[str, float]:
+        timings: dict[str, float] = {}
+        if self._transcriber is None:
+            from wav2txt.device import model_dtype
+            from wav2txt.transcribe import Transcriber
+
+            progress("받아쓰기 모델 불러오는 중")
+            t = time.perf_counter()
+            self._transcriber = Transcriber(self.paths.asr, self.device, model_dtype(self.device))
+            timings["load_asr"] = time.perf_counter() - t
+        if self._diarizer is None:
+            from wav2txt.diarize import Diarizer
+
+            progress("화자 분리 모델 불러오는 중")
+            t = time.perf_counter()
+            self._diarizer = Diarizer(self.paths.diarization, self.device)
+            timings["load_diarization"] = time.perf_counter() - t
+        return timings
+
+    def run(self, audio: np.ndarray, options: Options = Options(), progress: Progress = _noop) -> Result:
+        with self._lock:
+            timings = self.load(progress)
+            duration = duration_seconds(audio)
+            if len(audio) == 0:
+                return Result([], [], [], 0.0, timings)
+
+            progress("받아쓰는 중")
+            t = time.perf_counter()
+            _, words = self._transcriber.transcribe(
+                audio, language=options.language, transcript_mode=options.transcript_mode
+            )
+            timings["transcribe"] = time.perf_counter() - t
+
+            progress("화자 분리 중")
+            t = time.perf_counter()
+            turns = self._diarizer.diarize(
+                audio,
+                num_speakers=options.num_speakers,
+                min_speakers=options.min_speakers,
+                max_speakers=options.max_speakers,
+            )
+            timings["diarize"] = time.perf_counter() - t
+
+            raw = merge(words, turns)
+            names = speaker_name_map(raw, turns)
+            utterances = [replace(u, speaker=names[u.speaker]) for u in raw]
+            turns = [replace(t, speaker=names[t.speaker]) for t in turns]
+            return Result(utterances, words, turns, duration, timings)

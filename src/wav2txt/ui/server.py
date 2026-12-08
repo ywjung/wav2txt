@@ -1,0 +1,286 @@
+"""wav2txt-ui: 브라우저에서 오디오를 올려 화자 분리 결과를 확인하는 로컬 테스트 서버.
+
+- 파이썬 표준 라이브러리 HTTP 서버만 쓴다 (추가 패키지·외부 CDN 없음 → 오프라인·라이선스 조건 충족)
+- 기본으로 이 컴퓨터(127.0.0.1)에서만 접속된다
+- 모델은 서버 시작 때 한 번 불러와 계속 유지한다
+"""
+
+from __future__ import annotations
+
+import wav2txt  # noqa: F401  가장 먼저 import해 오프라인 환경변수를 적용한다
+
+import argparse
+import io
+import json
+import sys
+import threading
+import time
+import uuid
+import webbrowser
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import parse_qs, unquote, urlparse
+
+from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
+
+MAX_UPLOAD_BYTES = 1024**3  # 1 GiB
+MAX_JOBS_KEPT = 20
+
+
+class PipelineLike(Protocol):
+    def load(self, progress: Any = ...) -> dict[str, float]: ...
+    def run(self, audio: Any, options: Any, progress: Any = ...) -> Any: ...
+
+
+@dataclass
+class Job:
+    id: str
+    filename: str
+    options: dict[str, Any]
+    status: str = "queued"  # queued → running → done | error
+    stage: str = "대기 중"
+    created: float = field(default_factory=time.time)
+    finished: float | None = None
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        end = self.finished or time.time()
+        return {
+            "id": self.id,
+            "filename": self.filename,
+            "options": self.options,
+            "status": self.status,
+            "stage": self.stage,
+            "elapsed": round(end - self.created, 1),
+            "result": self.result,
+            "error": self.error,
+        }
+
+
+def _int_or_none(value: str | None) -> int | None:
+    if value in (None, "", "auto"):
+        return None
+    number = int(value)
+    if not 1 <= number <= 50:
+        raise ValueError("화자 수는 1~50 사이여야 합니다")
+    return number
+
+
+def parse_options(query: dict[str, list[str]]):
+    from wav2txt.pipeline import Options
+
+    def get(name: str) -> str | None:
+        return query.get(name, [None])[0]
+
+    language = get("language") or "ko"
+    mode = get("transcript_mode") or "verbatim"
+    if mode not in ("verbatim", "clean"):
+        raise ValueError("transcript_mode는 verbatim 또는 clean이어야 합니다")
+    return Options(
+        language=None if language == "auto" else language,
+        num_speakers=_int_or_none(get("num_speakers")),
+        min_speakers=_int_or_none(get("min_speakers")),
+        max_speakers=_int_or_none(get("max_speakers")),
+        transcript_mode=mode,
+    )
+
+
+def result_to_json(result: Any) -> dict[str, Any]:
+    def r(x: float) -> float:
+        return round(float(x), 3)
+
+    processing = sum(v for k, v in result.timings.items() if not k.startswith("load"))
+    return {
+        "duration": r(result.duration),
+        "speakers": result.speakers + sorted({t.speaker for t in result.turns} - set(result.speakers)),
+        "utterances": [
+            {
+                "speaker": u.speaker,
+                "start": r(u.start),
+                "end": r(u.end),
+                "text": u.text,
+                "words": [{"text": w.text, "start": r(w.start), "end": r(w.end)} for w in u.words],
+            }
+            for u in result.utterances
+        ],
+        "turns": [{"speaker": t.speaker, "start": r(t.start), "end": r(t.end)} for t in result.turns],
+        "word_count": len(result.words),
+        "timings": {k: round(v, 2) for k, v in result.timings.items()},
+        "rtf": round(processing / result.duration, 3) if result.duration else None,
+        "txt": result.txt,
+    }
+
+
+class App:
+    """작업 목록과 파이프라인을 들고 있는 서버 상태."""
+
+    def __init__(self, pipeline: PipelineLike, info: dict[str, Any]) -> None:
+        self.pipeline = pipeline
+        self.info = info
+        self.model_status = "loading"
+        self.model_error: str | None = None
+        self.jobs: OrderedDict[str, Job] = OrderedDict()
+        self._jobs_lock = threading.Lock()
+
+    def preload(self) -> None:
+        try:
+            self.pipeline.load()
+            self.model_status = "ready"
+        except Exception as err:  # noqa: BLE001  화면에 보여 주기 위해 모든 오류를 받는다
+            self.model_status = "error"
+            self.model_error = f"{type(err).__name__}: {err}"
+
+    def submit(self, data: bytes, filename: str, query: dict[str, list[str]]) -> Job:
+        options = parse_options(query)  # 잘못된 값은 여기서 ValueError
+        job = Job(id=uuid.uuid4().hex[:12], filename=filename, options=options.__dict__)
+        with self._jobs_lock:
+            self.jobs[job.id] = job
+            while len(self.jobs) > MAX_JOBS_KEPT:
+                self.jobs.popitem(last=False)
+        threading.Thread(target=self._run, args=(job, data, options), daemon=True).start()
+        return job
+
+    def _run(self, job: Job, data: bytes, options: Any) -> None:
+        from wav2txt.audio import load_audio
+
+        def progress(stage: str) -> None:
+            job.stage = stage
+
+        try:
+            job.status = "running"
+            job.stage = "오디오 읽는 중"
+            audio = load_audio(io.BytesIO(data))
+            job.stage = "다른 작업이 끝나기를 기다리는 중"
+            result = self.pipeline.run(audio, options, progress=progress)
+            job.result = result_to_json(result)
+            job.status = "done"
+            job.stage = "완료"
+        except Exception as err:  # noqa: BLE001
+            job.status = "error"
+            job.error = f"{type(err).__name__}: {err}"
+            job.stage = "오류"
+        finally:
+            job.finished = time.time()
+
+
+def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
+    index_file = resources.files("wav2txt.ui").joinpath("index.html")
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "wav2txt-ui"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            # 진행 상황 조회(GET /api/jobs/<id>) 로그는 너무 많아 생략한다.
+            # send_error()는 args에 HTTPStatus를 넘기므로 문자열로 바꿔서 확인한다.
+            if args and "/api/jobs/" in str(args[0]):
+                return
+            sys.stderr.write(f"[ui] {format % args}\n")
+
+        def _send(self, status: int, body: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, status: int, payload: dict[str, Any]) -> None:
+            self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if path in ("/", "/index.html"):
+                self._send(HTTPStatus.OK, index_file.read_bytes(), "text/html; charset=utf-8")
+            elif path == "/api/info":
+                self._json(
+                    HTTPStatus.OK,
+                    {**app.info, "model_status": app.model_status, "model_error": app.model_error},
+                )
+            elif path.startswith("/api/jobs/"):
+                job = app.jobs.get(path.rsplit("/", 1)[-1])
+                if job is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
+                else:
+                    self._json(HTTPStatus.OK, job.to_json())
+            else:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            url = urlparse(self.path)
+            if url.path != "/api/jobs":
+                self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": "오디오 파일이 비어 있습니다"})
+                return
+            if length > MAX_UPLOAD_BYTES:
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "파일이 너무 큽니다 (최대 1GB)"})
+                return
+            data = self.rfile.read(length)
+            filename = unquote(self.headers.get("X-Filename") or "audio.wav")
+            try:
+                job = app.submit(data, filename, parse_qs(url.query))
+            except ValueError as err:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
+                return
+            self._json(HTTPStatus.ACCEPTED, job.to_json())
+
+    return Handler
+
+
+def model_info(model_dir: Path) -> dict[str, Any]:
+    revisions_file = model_dir / "REVISIONS.json"
+    revisions = json.loads(revisions_file.read_text(encoding="utf-8")) if revisions_file.is_file() else {}
+    return {"model_dir": str(model_dir), "models": revisions}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="wav2txt-ui", description="wav2txt 로컬 테스트 UI (오프라인)")
+    parser.add_argument("--model-dir", help="오프라인 번들의 models 폴더 (기본: $WAV2TXT_MODEL_DIR 또는 ./models)")
+    parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
+    parser.add_argument("--host", default="127.0.0.1", help="기본값은 이 컴퓨터에서만 접속 가능")
+    parser.add_argument("--port", type=int, default=7860)
+    parser.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않음")
+    args = parser.parse_args(argv)
+
+    block_network()  # 외부로 나가는 연결 시도 차단 (서버의 접속 받기는 영향 없음)
+
+    model_dir = resolve_model_dir(args.model_dir)
+    try:
+        paths = find_models(model_dir)
+    except ModelsNotFoundError as err:
+        print(err, file=sys.stderr)
+        return 2
+
+    from wav2txt.pipeline import Wav2TxtPipeline
+
+    pipeline = Wav2TxtPipeline(paths, device=args.device)
+    app = App(pipeline, {**model_info(model_dir), "device": str(pipeline.device)})
+    threading.Thread(target=app.preload, daemon=True).start()
+
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
+    url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{server.server_port}"
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"[ui] 주의: {args.host}로 열면 같은 네트워크의 다른 컴퓨터도 접속할 수 있습니다.", file=sys.stderr)
+    print(f"[ui] 테스트 UI: {url}  (종료: Ctrl+C)", file=sys.stderr)
+    if not args.no_browser:
+        threading.Timer(0.5, webbrowser.open, args=(url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

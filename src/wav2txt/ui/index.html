@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wav2txt 테스트</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6eb; --text: #1b1f24; --muted: #66707c;
+    --accent: #2453d6; --accent-weak: #e8eefc; --danger: #c62828; --ok: #1b7f4b; --warn: #a15c00;
+    --radius: 10px;
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 12px 24px;
+    background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 700; }
+  .pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .pill.ok { color: var(--ok); border-color: #b7e0c8; background: #eef8f2; }
+  .pill.warn { color: var(--warn); border-color: #f0d6ae; background: #fdf5e9; }
+  .pill.err { color: var(--danger); border-color: #f2c1c1; background: #fdeeee; }
+  header .spacer { flex: 1; }
+  header .meta { color: var(--muted); font-size: 12px; }
+
+  main { display: grid; grid-template-columns: 320px 1fr; gap: 20px; padding: 20px 24px; max-width: 1400px; margin: 0 auto; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  .panel h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+  aside { display: flex; flex-direction: column; gap: 16px; align-self: start; position: sticky; top: 72px; }
+
+  .drop {
+    display: block;
+    border: 1.5px dashed #c3c9d2; border-radius: var(--radius); padding: 22px 14px; text-align: center;
+    color: var(--muted); cursor: pointer; transition: background .15s, border-color .15s;
+  }
+  .drop:hover, .drop.over { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
+  .drop strong { display: block; color: var(--text); font-size: 14px; margin-bottom: 2px; word-break: break-all; }
+  .drop input { display: none; }
+
+  label.field { display: block; margin-bottom: 12px; }
+  label.field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  select, input[type=number] {
+    width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; font: inherit; background: #fff; color: var(--text);
+  }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .hidden { display: none !important; }
+  button {
+    font: inherit; border-radius: 7px; border: 1px solid var(--line); background: #fff; color: var(--text);
+    padding: 7px 12px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: #b9c0ca; }
+  button.primary { width: 100%; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 10px; }
+  button.primary:hover:not(:disabled) { background: #1d44b3; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+
+  .status { margin-top: 12px; font-size: 13px; color: var(--muted); min-height: 20px; }
+  .status.err { color: var(--danger); white-space: pre-wrap; }
+  .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #c9d3f3; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .empty { text-align: center; color: var(--muted); padding: 80px 20px; }
+  .empty p { margin: 4px 0; }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .stat { background: var(--bg); border-radius: 8px; padding: 10px 12px; }
+  .stat .k { font-size: 12px; color: var(--muted); }
+  .stat .v { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  .player { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .player audio { flex: 1; height: 36px; }
+
+  .timeline { position: relative; margin-bottom: 16px; user-select: none; }
+  .lane { display: flex; align-items: center; height: 22px; margin-bottom: 4px; }
+  .lane .name { width: 56px; font-size: 12px; color: var(--muted); flex: none; }
+  .lane .track { position: relative; flex: 1; height: 100%; background: var(--bg); border-radius: 4px; cursor: pointer; overflow: hidden; }
+  .seg { position: absolute; top: 3px; bottom: 3px; border-radius: 3px; opacity: .85; }
+  .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); pointer-events: none; margin-left: 56px; }
+  .axis { display: flex; justify-content: space-between; margin-left: 56px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .toolbar .spacer { flex: 1; }
+  .toolbar label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  .legend { display: flex; gap: 10px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+  .transcript { max-height: calc(100vh - 380px); min-height: 240px; overflow-y: auto; border-top: 1px solid var(--line); }
+  .utt { display: grid; grid-template-columns: 76px 64px 1fr; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
+  .utt.current { background: #f7f9ff; border-left-color: var(--accent); }
+  .utt .time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; padding-top: 2px; }
+  .utt .time:hover { color: var(--accent); text-decoration: underline; }
+  .utt .who { font-size: 13px; font-weight: 700; padding-top: 1px; }
+  .utt .text { font-size: 15px; line-height: 1.7; }
+  .w { cursor: pointer; border-radius: 3px; padding: 0 1px; }
+  .w:hover { background: #eef1f5; }
+  .w.now { background: #ffe58a; }
+  .w.done { color: #3b4350; }
+
+  pre.txt { background: var(--bg); padding: 12px; border-radius: 8px; white-space: pre-wrap; font-size: 13px; max-height: 360px; overflow: auto; margin: 0; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 12px 0 8px; }
+  .kbd { font-size: 11px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
+
+  /* 좁은 화면: 한 줄 배치. 다른 규칙보다 뒤에 두어야 적용된다 */
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; padding: 16px; }
+    aside { position: static; }
+    .transcript { max-height: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>wav2txt 테스트</h1>
+  <span class="pill" id="modelPill">모델 확인 중</span>
+  <span class="pill ok" title="외부로 나가는 네트워크 연결이 차단된 상태로 실행됩니다">오프라인 모드</span>
+  <span class="spacer"></span>
+  <span class="meta" id="metaInfo"></span>
+</header>
+
+<main>
+  <aside>
+    <section class="panel">
+      <h2>1. 오디오 파일</h2>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept=".wav,audio/wav,audio/x-wav">
+        <strong id="fileName">파일을 끌어다 놓거나 클릭해서 선택</strong>
+        <span id="fileMeta">WAV 파일 (PCM 정수 또는 float)</span>
+      </label>
+    </section>
+
+    <section class="panel">
+      <h2>2. 옵션</h2>
+      <label class="field"><span>언어</span>
+        <select id="language">
+          <option value="ko" selected>한국어 (ko)</option>
+          <option value="auto">자동 감지</option>
+          <option value="en">영어 (en)</option>
+          <option value="ja">일본어 (ja)</option>
+          <option value="zh">중국어 (zh)</option>
+        </select>
+      </label>
+      <label class="field"><span>화자 수</span>
+        <select id="speakerMode">
+          <option value="auto" selected>자동으로 추정</option>
+          <option value="exact">정확히 지정</option>
+          <option value="range">범위 지정</option>
+        </select>
+      </label>
+      <div class="row hidden" id="exactRow">
+        <label class="field"><span>화자 수</span><input type="number" id="numSpeakers" min="1" max="50" value="2"></label>
+      </div>
+      <div class="row hidden" id="rangeRow">
+        <label class="field"><span>최소</span><input type="number" id="minSpeakers" min="1" max="50" value="2"></label>
+        <label class="field"><span>최대</span><input type="number" id="maxSpeakers" min="1" max="50" value="4"></label>
+      </div>
+      <label class="field"><span>받아쓰기 방식</span>
+        <select id="mode">
+          <option value="verbatim" selected>말한 그대로 (군말 포함)</option>
+          <option value="clean">깔끔하게 ("음", "어" 제거)</option>
+        </select>
+      </label>
+      <button class="primary" id="run" disabled>변환 시작</button>
+      <div class="status" id="status"></div>
+    </section>
+  </aside>
+
+  <section class="panel" id="resultPanel">
+    <div class="empty" id="empty">
+      <p><strong>결과가 여기에 표시됩니다</strong></p>
+      <p>파일을 고르고 변환을 시작하세요. 대본의 단어나 시간을 누르면 그 위치부터 재생됩니다.</p>
+    </div>
+
+    <div class="hidden" id="result">
+      <div class="stats" id="stats"></div>
+
+      <div class="player">
+        <audio id="audio" controls preload="auto"></audio>
+      </div>
+
+      <div class="timeline" id="timeline"></div>
+
+      <div class="toolbar">
+        <div class="legend" id="legend"></div>
+        <span class="spacer"></span>
+        <label><input type="checkbox" id="follow" checked> 재생 위치 따라가기</label>
+        <button id="copy">TXT 복사</button>
+        <button id="download">TXT 다운로드</button>
+      </div>
+
+      <div class="transcript" id="transcript"></div>
+
+      <details>
+        <summary>저장될 TXT 미리보기</summary>
+        <pre class="txt" id="txtPreview"></pre>
+      </details>
+      <p class="meta" style="color:var(--muted);font-size:12px;margin:10px 0 0">
+        <span class="kbd">Space</span> 재생/일시정지 · 단어를 누르면 그 단어부터 재생 · 노란 강조는 모델이 계산한 단어 시간입니다
+      </p>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const COLORS = ["#2453d6", "#d63384", "#12855b", "#c76a00", "#7a3fd1", "#0b8aa3", "#c62828", "#5b7d12"];
+  const $ = (id) => document.getElementById(id);
+  const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false };
+
+  // ---------- 공통 ----------
+  const fmt = (s) => {
+    s = Math.max(0, Math.floor(s));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    const mm = String(m).padStart(2, "0"), ss = String(sec).padStart(2, "0");
+    return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  };
+  const fmtSize = (b) => b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`;
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const setStatus = (html, isErr = false) => { const s = $("status"); s.className = "status" + (isErr ? " err" : ""); s.innerHTML = html; };
+  const escapeHtml = (t) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const updateRun = () => { $("run").disabled = !(state.file && state.modelReady && !state.busy); };
+
+  // ---------- 서버 상태 ----------
+  async function pollInfo() {
+    try {
+      const info = await (await fetch("/api/info")).json();
+      const pill = $("modelPill");
+      const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`).join(" · ");
+      $("metaInfo").textContent = `장치 ${info.device}${rev ? " · " + rev : ""}`;
+      if (info.model_status === "ready") {
+        pill.className = "pill ok"; pill.textContent = "모델 준비됨"; state.modelReady = true; updateRun(); return;
+      }
+      if (info.model_status === "error") {
+        pill.className = "pill err"; pill.textContent = "모델 오류";
+        setStatus(escapeHtml(info.model_error || "모델을 불러오지 못했습니다"), true); return;
+      }
+      pill.className = "pill warn"; pill.innerHTML = '<span class="spinner"></span>모델 불러오는 중';
+    } catch (e) {
+      $("modelPill").className = "pill err"; $("modelPill").textContent = "서버 연결 안 됨";
+    }
+    setTimeout(pollInfo, 1500);
+  }
+
+  // ---------- 파일 선택 ----------
+  function pickFile(file) {
+    if (!file) return;
+    state.file = file;
+    $("fileName").textContent = file.name;
+    $("fileMeta").textContent = fmtSize(file.size);
+    if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
+    state.objectUrl = URL.createObjectURL(file);
+    updateRun();
+  }
+  $("file").addEventListener("change", (e) => pickFile(e.target.files[0]));
+  const drop = $("drop");
+  ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => pickFile(e.dataTransfer.files[0]));
+
+  $("speakerMode").addEventListener("change", (e) => {
+    $("exactRow").classList.toggle("hidden", e.target.value !== "exact");
+    $("rangeRow").classList.toggle("hidden", e.target.value !== "range");
+  });
+
+  // ---------- 변환 ----------
+  $("run").addEventListener("click", async () => {
+    const params = new URLSearchParams({ language: $("language").value, transcript_mode: $("mode").value });
+    const sm = $("speakerMode").value;
+    if (sm === "exact") params.set("num_speakers", $("numSpeakers").value);
+    if (sm === "range") { params.set("min_speakers", $("minSpeakers").value); params.set("max_speakers", $("maxSpeakers").value); }
+
+    state.busy = true; updateRun();
+    setStatus('<span class="spinner"></span>업로드 중');
+    try {
+      const res = await fetch(`/api/jobs?${params}`, {
+        method: "POST", body: state.file,
+        headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(state.file.name) },
+      });
+      const job = await res.json();
+      if (!res.ok) throw new Error(job.error || res.statusText);
+      await waitJob(job.id);
+    } catch (e) {
+      setStatus(escapeHtml(String(e.message || e)), true);
+    } finally {
+      state.busy = false; updateRun();
+    }
+  });
+
+  async function waitJob(id) {
+    for (;;) {
+      const job = await (await fetch(`/api/jobs/${id}`)).json();
+      if (job.status === "done") {
+        setStatus(`완료 · ${job.elapsed}초`);
+        showResult(job.result);
+        return;
+      }
+      if (job.status === "error") throw new Error(job.error);
+      setStatus(`<span class="spinner"></span>${escapeHtml(job.stage)} · ${job.elapsed}초`);
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  }
+
+  // ---------- 결과 표시 ----------
+  function showResult(r) {
+    state.result = r;
+    state.colors = {};
+    r.speakers.forEach((s, i) => (state.colors[s] = COLORS[i % COLORS.length]));
+    $("empty").classList.add("hidden");
+    $("result").classList.remove("hidden");
+
+    const t = r.timings;
+    const stats = [
+      ["오디오 길이", fmt(r.duration)],
+      ["처리 시간", `${((t.transcribe || 0) + (t.diarize || 0)).toFixed(1)}초`],
+      ["실시간 대비", r.rtf != null ? `${r.rtf}배` : "-"],
+      ["화자", `${r.speakers.length}명`],
+      ["발화 / 단어", `${r.utterances.length} / ${r.word_count}`],
+    ];
+    const box = $("stats"); box.replaceChildren();
+    stats.forEach(([k, v]) => { const s = el("div", "stat"); s.append(el("div", "k", k), el("div", "v", v)); box.append(s); });
+
+    const audio = $("audio");
+    audio.src = state.objectUrl;
+
+    // 화자 범례
+    const legend = $("legend"); legend.replaceChildren();
+    r.speakers.forEach((s) => { const sp = el("span"); const d = el("i", "dot"); d.style.background = state.colors[s]; sp.append(d, document.createTextNode(s)); legend.append(sp); });
+
+    drawTimeline(r);
+    drawTranscript(r);
+    $("txtPreview").textContent = r.txt || "(받아쓴 내용이 없습니다)";
+  }
+
+  function drawTimeline(r) {
+    const tl = $("timeline"); tl.replaceChildren();
+    const dur = r.duration || 1;
+    r.speakers.forEach((s) => {
+      const lane = el("div", "lane");
+      const track = el("div", "track");
+      r.turns.filter((x) => x.speaker === s).forEach((x) => {
+        const seg = el("div", "seg");
+        seg.style.left = `${(x.start / dur) * 100}%`;
+        seg.style.width = `${Math.max(0.2, ((x.end - x.start) / dur) * 100)}%`;
+        seg.style.background = state.colors[s];
+        seg.title = `${s} ${fmt(x.start)}–${fmt(x.end)}`;
+        track.append(seg);
+      });
+      track.addEventListener("click", (e) => {
+        const rect = track.getBoundingClientRect();
+        seek(((e.clientX - rect.left) / rect.width) * dur);
+      });
+      lane.append(el("span", "name", s), track);
+      tl.append(lane);
+    });
+    const head = el("div", "playhead"); head.id = "playhead"; tl.append(head);
+    const axis = el("div", "axis");
+    for (let i = 0; i <= 4; i++) axis.append(el("span", null, fmt((dur * i) / 4)));
+    tl.append(axis);
+    placePlayhead(0);
+  }
+
+  function drawTranscript(r) {
+    const box = $("transcript"); box.replaceChildren();
+    state.wordEls = []; state.uttEls = [];
+    if (!r.utterances.length) { box.append(el("div", "empty", "받아쓴 내용이 없습니다")); return; }
+    r.utterances.forEach((u) => {
+      const row = el("div", "utt");
+      const time = el("div", "time", `${fmt(u.start)} – ${fmt(u.end)}`);
+      time.title = "이 발화부터 재생";
+      time.addEventListener("click", () => seek(u.start, true));
+      const who = el("div", "who", u.speaker); who.style.color = state.colors[u.speaker];
+      const text = el("div", "text");
+      const words = u.words.length ? u.words : [{ text: u.text, start: u.start, end: u.end }];
+      words.forEach((w, i) => {
+        const span = el("span", "w", w.text);
+        span.title = `${w.start.toFixed(2)}s – ${w.end.toFixed(2)}s`;
+        span.addEventListener("click", () => seek(w.start, true));
+        text.append(span);
+        if (i < words.length - 1) text.append(document.createTextNode(" "));
+        state.wordEls.push({ el: span, start: w.start, end: w.end });
+      });
+      row.append(time, who, text);
+      box.append(row);
+      state.uttEls.push({ el: row, start: u.start, end: u.end });
+    });
+  }
+
+  // ---------- 재생 위치 동기화 ----------
+  function seek(t, play = false) {
+    const a = $("audio");
+    a.currentTime = Math.max(0, t);
+    if (play) a.play();
+    sync();
+  }
+  function placePlayhead(t) {
+    const head = $("playhead"); if (!head || !state.result) return;
+    const lane = document.querySelector(".lane .track"); if (!lane) return;
+    head.style.left = `${(t / (state.result.duration || 1)) * lane.clientWidth}px`;
+  }
+  let lastUtt = null;
+  function sync() {
+    if (!state.result) return;
+    const t = $("audio").currentTime;
+    placePlayhead(t);
+    for (const w of state.wordEls) {
+      w.el.classList.toggle("now", t >= w.start && t < w.end);
+      w.el.classList.toggle("done", t >= w.end);
+    }
+    const cur = state.uttEls.find((u) => t >= u.start && t <= u.end + 0.3) || null;
+    state.uttEls.forEach((u) => u.el.classList.toggle("current", u === cur));
+    if (cur && cur !== lastUtt && $("follow").checked) cur.el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    lastUtt = cur;
+  }
+  const audio = $("audio");
+  let raf = null;
+  const loop = () => { sync(); raf = requestAnimationFrame(loop); };
+  audio.addEventListener("play", () => { cancelAnimationFrame(raf); loop(); });
+  audio.addEventListener("pause", () => { cancelAnimationFrame(raf); sync(); });
+  audio.addEventListener("seeked", sync);
+  window.addEventListener("resize", sync);
+  document.addEventListener("keydown", (e) => {
+    if (e.code !== "Space" || !state.result) return;
+    if (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) return;
+    e.preventDefault(); audio.paused ? audio.play() : audio.pause();
+  });
+
+  // ---------- 내보내기 ----------
+  $("download").addEventListener("click", () => {
+    const blob = new Blob([state.result.txt], { type: "text/plain;charset=utf-8" });
+    const a = el("a"); a.href = URL.createObjectURL(blob);
+    a.download = (state.file?.name || "audio").replace(/\.[^.]+$/, "") + ".txt";
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $("copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(state.result.txt); $("copy").textContent = "복사됨"; }
+    catch { $("copy").textContent = "복사 실패"; }
+    setTimeout(() => ($("copy").textContent = "TXT 복사"), 1500);
+  });
+
+  pollInfo();
+})();
+</script>
+</body>
+</html>

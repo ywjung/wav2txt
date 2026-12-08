@@ -1,0 +1,54 @@
+# 사람이 검토한 라이선스 예외 목록 (scripts/check_licenses.py가 읽음)
+#
+# 자동 점검에서 '금지'·'주의'·'판단불가'로 나온 패키지를 사람이 확인한 뒤 근거와 함께 적는다.
+# reason이 없으면 점검이 실패한다. 버전을 올렸을 때 동봉 구성이 바뀔 수 있으므로 reviewed_version을 남긴다.
+# 이 목록은 법률 자문이 아니다. 사내 사용 전 법무/오픈소스 담당자의 확인을 받는다.
+#
+# 검토: 2026-12-08, Apple silicon(macOS arm64) / Python 3.12 wheel 기준
+
+[packages.scipy]
+license = "BSD-3-Clause (+ 동봉 런타임: libgfortran·libgcc_s GPL-3.0+ WITH GCC-exception-3.1, libquadmath LGPL-2.1+)"
+reviewed_version = "1.18.1"
+reason = """
+scipy 자체는 BSD. macOS wheel의 scipy/.dylibs에 gfortran 컴파일러 런타임 3개가 동봉되어 있다.
+libgfortran·libgcc_s는 GCC Runtime Library Exception 3.1이 붙어 있어, 이 런타임을 사용하는 프로그램은
+GPL 의무를 지지 않는다(예외 조항의 목적이 비GPL·독점 프로그램의 사용 허용). libquadmath는 LGPL-2.1+로
+동적 링크되어 있어 사내 사용에는 의무가 없고, 외부에 재배포할 때만 LGPL 고지·소스 제공 의무가 생긴다.
+pyannote.audio(pyannote-metrics, pyannote-pipeline)가 scipy를 필수로 요구하므로 제거할 수 없다.
+"""
+
+[packages.matplotlib]
+license = "PSF-based (+ 동봉 FreeType: FTL OR GPL-2.0-or-later → FTL 선택)"
+reviewed_version = "3.11.2"
+reason = """
+matplotlib 자체는 PSF 기반 라이선스. 동봉된 FreeType은 FTL과 GPL-2.0 중 하나를 고르는 이중 라이선스이며
+FTL(출처 표시 조건의 허용형)을 선택한다. pyannote.audio가 의존성으로 설치하며 wav2txt 코드는 사용하지 않는다.
+"""
+
+[packages.setuptools]
+license = "MIT (+ 내부 동봉 autocommand: LGPL-3.0)"
+reviewed_version = "84.2.1"
+reason = """
+setuptools는 MIT. 내부에 vendoring된 작은 도구 autocommand가 LGPL-3.0이다. torch가 Python 3.12 이상에서
+의존성으로 요구하는 빌드 도구이며 wav2txt 실행 중에는 쓰이지 않는다. 사내 사용에는 의무가 없고,
+외부 재배포 시에만 LGPL 고지 의무가 생긴다.
+"""
+
+[packages.numpy]
+license = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (+ 일부 플랫폼 OpenBLAS의 gfortran 런타임: GPL-3.0+ WITH GCC-exception-3.1)"
+reviewed_version = "2.5.5"
+reason = """
+numpy 자체는 BSD 등 허용형. LICENSE.txt는 모든 플랫폼 wheel에 공통이라, OpenBLAS에 정적 링크된 gfortran
+런타임(GPL-3.0+에 GCC Runtime Library Exception 3.1 적용)의 고지와 GPL-3 전문이 포함되어 있다. 점검기가 잡은
+'LGPL'은 GPL-3 전문 끝의 링크(why-not-lgpl)다. Apple silicon wheel에는 numpy/.dylibs가 없고 Apple Accelerate를
+쓰므로 해당 런타임이 동봉되지 않는다. 다른 플랫폼이라도 GCC 예외 조항으로 GPL 의무는 생기지 않는다.
+"""
+
+[packages.pillow]
+license = "MIT-CMU (+ 동봉 라이브러리: FreeType FTL OR GPL-2.0 → FTL 선택, liblzma public domain 등)"
+reviewed_version = "13.0.0"
+reason = """
+Pillow 자체는 MIT-CMU. PIL/.dylibs의 동봉 라이브러리 중 FreeType은 FTL/GPL-2.0 이중 라이선스로 FTL을 선택한다.
+점검기가 잡은 'LGPL'은 XZ Utils 고지 문구로, LGPL인 getopt_long은 xz 명령줄 도구에만 해당하며 Pillow가 동봉한
+liblzma는 public domain이다. matplotlib의 의존성으로 설치되며 wav2txt 코드는 사용하지 않는다.
+"""
