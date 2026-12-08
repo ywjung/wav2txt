@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 
 from wav2txt.models import Turn, Utterance, Word
 
 DEFAULT_SPEAKER = "SPEAKER_00"
+
+# 한 문장 안의 짧은 화자 조각을 문장의 주 화자로 바로잡을 때 쓰는 기준 (smooth_speakers)
+SENTENCE_END = re.compile(r"[.?!。？！…][\"'”’)\]]*$")
+PHRASE_PAUSE = 0.5  # 단어 사이가 이만큼(초) 비면 문장부호가 없어도 다른 문장으로 본다
+MAX_FRAGMENT = 2.0  # 이보다 짧은(초) 다른 화자 조각만 바로잡는다. 긴 조각은 실제 화자 전환으로 둔다
+BOUNDARY_GAP = 0.3  # 화자가 바뀌는 쪽에 이만큼(초) 쉼이 있을 때만 바로잡는다. 쉼 없이 이어 말하면 실제 전환일 수 있다
 
 
 def _overlap(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
@@ -37,8 +44,84 @@ def speaker_for(word: Word, turns: Sequence[Turn]) -> str:
     return min(turns, key=lambda t: _distance(middle, t)).speaker
 
 
-def merge(words: Sequence[Word], turns: Sequence[Turn]) -> list[Utterance]:
-    """단어마다 화자를 붙이고, 화자가 바뀔 때마다 새 발화를 시작한다."""
+def phrases(words: Sequence[Word], pause: float = PHRASE_PAUSE) -> list[range]:
+    """시간순 단어를 문장 단위로 나눈다: 문장부호로 끝나는 단어 뒤, 또는 pause초 이상 빈 곳에서 끊는다."""
+    groups: list[range] = []
+    start = 0
+    for i, word in enumerate(words):
+        last = i == len(words) - 1
+        if last or SENTENCE_END.search(word.text.strip()) or words[i + 1].start - word.end >= pause:
+            groups.append(range(start, i + 1))
+            start = i + 1
+    return groups
+
+
+def _runs(speakers: Sequence[str], group: range) -> list[range]:
+    """group 안에서 같은 화자가 이어지는 구간들."""
+    runs: list[range] = []
+    begin = group.start
+    for i in group:
+        if i == group.stop - 1 or speakers[i + 1] != speakers[i]:
+            runs.append(range(begin, i + 1))
+            begin = i + 1
+    return runs
+
+
+def smooth_speakers(
+    words: Sequence[Word],
+    speakers: Sequence[str],
+    pause: float = PHRASE_PAUSE,
+    max_fragment: float = MAX_FRAGMENT,
+    boundary_gap: float = BOUNDARY_GAP,
+) -> list[str]:
+    """화자가 바뀌는 경계에서 문장 머리·꼬리에 잘못 붙은 짧은 화자 조각을 바로잡는다.
+
+    화자 분리 모델은 새 화자가 쉼 뒤에 말을 시작하면 처음 0.5~1초를 앞 화자로, 말끝을 다음 화자로
+    붙이는 경향이 있다. 받아쓰기는 문장 경계(문장부호, 쉼)를 잘 잡으므로 이 모양만 골라 고친다.
+
+    - 문장 머리 조각: 앞 문장 뒤에 쉼(boundary_gap초 이상)이 있고, 앞 문장의 화자와 같고,
+      문장의 주 화자와 다르면 → 주 화자
+    - 문장 꼬리 조각: 다음 문장 앞에 쉼이 있고, 다음 문장의 화자와 같고, 주 화자와 다르면 → 주 화자
+
+    쉼 조건은 실제 대화에서 쉼 없이 말을 이어받거나(맞장구, 말 끝맺어 주기) 같은 사람이 곧바로 다음
+    문장을 잇는 경우를 건드리지 않기 위한 것이다. 경계 오차는 주로 쉼을 사이에 두고 화자가 바뀔 때 생긴다.
+
+    주 화자는 문장 안 단어 시간의 과반을 차지한 화자다. 과반인 화자가 없거나, 조각이 max_fragment초보다
+    길거나, 조각이 문장 가운데에 있으면(실제 맞장구·끼어들기일 수 있음) 그대로 둔다.
+    """
+    result = list(speakers)
+    groups = phrases(words, pause)
+    for n, group in enumerate(groups):
+        runs = _runs(speakers, group)
+        if len(runs) < 2:
+            continue
+        share: dict[str, float] = {}
+        for i in group:
+            share[speakers[i]] = share.get(speakers[i], 0.0) + max(words[i].end - words[i].start, 0.0)
+        dominant = max(share, key=share.__getitem__)
+        if share[dominant] <= sum(share.values()) / 2:
+            continue
+
+        def short(run: range) -> bool:
+            return words[run[-1]].end - words[run[0]].start <= max_fragment
+
+        head, tail = runs[0], runs[-1]
+        before = after = None
+        if n > 0 and words[group.start].start - words[group.start - 1].end >= boundary_gap:
+            before = speakers[group.start - 1]
+        if n < len(groups) - 1 and words[group.stop].start - words[group.stop - 1].end >= boundary_gap:
+            after = speakers[group.stop]
+        if speakers[head[0]] != dominant and speakers[head[0]] == before and short(head):
+            for i in head:
+                result[i] = dominant
+        if speakers[tail[0]] != dominant and speakers[tail[0]] == after and short(tail):
+            for i in tail:
+                result[i] = dominant
+    return result
+
+
+def merge(words: Sequence[Word], turns: Sequence[Turn], smooth: bool = True) -> list[Utterance]:
+    """단어마다 화자를 붙이고(문장 안의 짧은 화자 조각은 바로잡음), 화자가 바뀔 때마다 새 발화를 시작한다."""
     utterances: list[Utterance] = []
     current: list[Word] = []
     current_speaker: str | None = None
@@ -55,10 +138,12 @@ def merge(words: Sequence[Word], turns: Sequence[Turn]) -> list[Utterance]:
                 )
             )
 
-    for word in sorted(words, key=lambda w: (w.start, w.end)):
-        if not word.text.strip():
-            continue
-        speaker = speaker_for(word, turns)
+    ordered = [w for w in sorted(words, key=lambda w: (w.start, w.end)) if w.text.strip()]
+    speakers = [speaker_for(w, turns) for w in ordered]
+    if smooth:
+        speakers = smooth_speakers(ordered, speakers)
+
+    for word, speaker in zip(ordered, speakers):
         if speaker != current_speaker:
             flush()
             current = []
