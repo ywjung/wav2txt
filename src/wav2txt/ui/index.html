@@ -4,10 +4,37 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wav2txt 테스트</title>
+<script>
+  // 저장된 테마를 그리기 전에 적용해 화면이 깜빡이지 않게 한다 (없으면 시스템 설정을 따름)
+  try {
+    const t = localStorage.getItem("wav2txt-theme");
+    if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  } catch (_) {}
+</script>
 <style>
+  /* 색은 모두 light-dark(라이트, 다크)로 정의한다. color-scheme이 어느 쪽을 쓸지 정한다 */
+  :root { color-scheme: light dark; }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
   :root {
-    --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6eb; --text: #1b1f24; --muted: #66707c;
-    --accent: #2453d6; --accent-weak: #e8eefc; --danger: #c62828; --ok: #1b7f4b; --warn: #a15c00;
+    --bg: light-dark(#f6f7f9, #0f1216); --panel: light-dark(#ffffff, #171b21);
+    --line: light-dark(#e3e6eb, #2a313a); --line-strong: light-dark(#c3c9d2, #3d4652);
+    --text: light-dark(#1b1f24, #e6e9ee); --muted: light-dark(#66707c, #9aa4b1);
+    --input-bg: light-dark(#ffffff, #11151a); --hover-bg: light-dark(#eef1f5, #242b35);
+    --accent: light-dark(#2453d6, #7f9cff); --accent-weak: light-dark(#e8eefc, #1b2440);
+    --btn: light-dark(#2453d6, #3a5bd6); --btn-hover: light-dark(#1d44b3, #4a6ae6); --on-btn: #ffffff;
+    --spinner-track: light-dark(#c9d3f3, #2d3754); --current-bg: light-dark(#f7f9ff, #1a2134);
+    --now-bg: light-dark(#ffe58a, #6a5300); --now-text: light-dark(#1b1f24, #fff4c4);
+    --done-text: light-dark(#3b4350, #bcc4cf);
+    --danger: light-dark(#c62828, #ff7b7b); --ok: light-dark(#1b7f4b, #52c993); --warn: light-dark(#a15c00, #f0a848);
+    --ok-bg: light-dark(#eef8f2, #11271c); --ok-line: light-dark(#b7e0c8, #245a3e);
+    --warn-bg: light-dark(#fdf5e9, #2b2011); --warn-line: light-dark(#f0d6ae, #5e431c);
+    --err-bg: light-dark(#fdeeee, #2d1515); --err-line: light-dark(#f2c1c1, #602828);
+    /* 화자 색: 다크에서는 어두운 배경 위 글자로도 읽히도록 밝게 */
+    --spk0: light-dark(#2453d6, #7f9cff); --spk1: light-dark(#d63384, #f272b0);
+    --spk2: light-dark(#12855b, #45c890); --spk3: light-dark(#c76a00, #f0a245);
+    --spk4: light-dark(#7a3fd1, #ae8af2); --spk5: light-dark(#0b8aa3, #45c4dc);
+    --spk6: light-dark(#c62828, #ff7b7b); --spk7: light-dark(#5b7d12, #a5cc45);
     --radius: 10px;
     font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
   }
@@ -19,11 +46,14 @@
   }
   header h1 { font-size: 16px; margin: 0; font-weight: 700; }
   .pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
-  .pill.ok { color: var(--ok); border-color: #b7e0c8; background: #eef8f2; }
-  .pill.warn { color: var(--warn); border-color: #f0d6ae; background: #fdf5e9; }
-  .pill.err { color: var(--danger); border-color: #f2c1c1; background: #fdeeee; }
+  .pill.ok { color: var(--ok); border-color: var(--ok-line); background: var(--ok-bg); }
+  .pill.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+  .pill.err { color: var(--danger); border-color: var(--err-line); background: var(--err-bg); }
   header .spacer { flex: 1; }
   header .meta { color: var(--muted); font-size: 12px; }
+  header h1 { white-space: nowrap; }
+  header .theme { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; flex: none; }
+  header .theme select { width: auto; padding: 3px 6px; font-size: 12px; }
 
   main { display: grid; grid-template-columns: 320px 1fr; gap: 20px; padding: 20px 24px; max-width: 1400px; margin: 0 auto; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
@@ -32,7 +62,7 @@
 
   .drop {
     display: block;
-    border: 1.5px dashed #c3c9d2; border-radius: var(--radius); padding: 22px 14px; text-align: center;
+    border: 1.5px dashed var(--line-strong); border-radius: var(--radius); padding: 22px 14px; text-align: center;
     color: var(--muted); cursor: pointer; transition: background .15s, border-color .15s;
   }
   .drop:hover, .drop.over { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
@@ -42,23 +72,23 @@
   label.field { display: block; margin-bottom: 12px; }
   label.field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   select, input[type=number] {
-    width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; font: inherit; background: #fff; color: var(--text);
+    width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; font: inherit; background: var(--input-bg); color: var(--text);
   }
   .row { display: flex; gap: 8px; }
   .row > * { flex: 1; }
   .hidden { display: none !important; }
   button {
-    font: inherit; border-radius: 7px; border: 1px solid var(--line); background: #fff; color: var(--text);
+    font: inherit; border-radius: 7px; border: 1px solid var(--line); background: var(--input-bg); color: var(--text);
     padding: 7px 12px; cursor: pointer;
   }
-  button:hover:not(:disabled) { border-color: #b9c0ca; }
-  button.primary { width: 100%; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 10px; }
-  button.primary:hover:not(:disabled) { background: #1d44b3; }
+  button:hover:not(:disabled) { border-color: var(--line-strong); }
+  button.primary { width: 100%; background: var(--btn); border-color: var(--btn); color: var(--on-btn); font-weight: 600; padding: 10px; }
+  button.primary:hover:not(:disabled) { background: var(--btn-hover); border-color: var(--btn-hover); }
   button:disabled { opacity: .5; cursor: not-allowed; }
 
   .status { margin-top: 12px; font-size: 13px; color: var(--muted); min-height: 20px; }
   .status.err { color: var(--danger); white-space: pre-wrap; }
-  .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #c9d3f3; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
+  .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--spinner-track); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
   .empty { text-align: center; color: var(--muted); padding: 80px 20px; }
@@ -89,15 +119,15 @@
 
   .transcript { max-height: calc(100vh - 380px); min-height: 240px; overflow-y: auto; border-top: 1px solid var(--line); }
   .utt { display: grid; grid-template-columns: 76px 64px 1fr; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
-  .utt.current { background: #f7f9ff; border-left-color: var(--accent); }
+  .utt.current { background: var(--current-bg); border-left-color: var(--accent); }
   .utt .time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; padding-top: 2px; }
   .utt .time:hover { color: var(--accent); text-decoration: underline; }
   .utt .who { font-size: 13px; font-weight: 700; padding-top: 1px; }
   .utt .text { font-size: 15px; line-height: 1.7; }
   .w { cursor: pointer; border-radius: 3px; padding: 0 1px; }
-  .w:hover { background: #eef1f5; }
-  .w.now { background: #ffe58a; }
-  .w.done { color: #3b4350; }
+  .w:hover { background: var(--hover-bg); }
+  .w.now { background: var(--now-bg); color: var(--now-text); }
+  .w.done { color: var(--done-text); }
 
   pre.txt { background: var(--bg); padding: 12px; border-radius: 8px; white-space: pre-wrap; font-size: 13px; max-height: 360px; overflow: auto; margin: 0; }
   details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 12px 0 8px; }
@@ -105,6 +135,8 @@
 
   /* 좁은 화면: 한 줄 배치. 다른 규칙보다 뒤에 두어야 적용된다 */
   @media (max-width: 900px) {
+    header { flex-wrap: wrap; padding: 10px 16px; row-gap: 6px; }
+    header .meta { order: 10; flex-basis: 100%; }
     main { grid-template-columns: 1fr; padding: 16px; }
     aside { position: static; }
     .transcript { max-height: none; }
@@ -118,6 +150,13 @@
   <span class="pill ok" title="외부로 나가는 네트워크 연결이 차단된 상태로 실행됩니다">오프라인 모드</span>
   <span class="spacer"></span>
   <span class="meta" id="metaInfo"></span>
+  <label class="theme">테마
+    <select id="theme" aria-label="화면 테마">
+      <option value="system">시스템 설정</option>
+      <option value="light">라이트</option>
+      <option value="dark">다크</option>
+    </select>
+  </label>
 </header>
 
 <main>
@@ -206,8 +245,19 @@
 <script>
 (() => {
   "use strict";
-  const COLORS = ["#2453d6", "#d63384", "#12855b", "#c76a00", "#7a3fd1", "#0b8aa3", "#c62828", "#5b7d12"];
+  // 실제 색은 CSS 변수(--spk0~7)에 있어 테마를 바꾸면 그려진 결과도 바로 바뀐다
+  const COLORS = Array.from({ length: 8 }, (_, i) => `var(--spk${i})`);
   const $ = (id) => document.getElementById(id);
+
+  // ---------- 테마 (시스템 설정 / 라이트 / 다크) ----------
+  const themeSelect = $("theme");
+  themeSelect.value = document.documentElement.dataset.theme || "system";
+  themeSelect.addEventListener("change", () => {
+    const t = themeSelect.value;
+    if (t === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = t;
+    try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
+  });
   const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false };
 
   // ---------- 공통 ----------

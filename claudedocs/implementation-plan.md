@@ -218,3 +218,13 @@ wav2txt/
 - 시험 샘플 생성: Cohere 저장소 `tests/audio/ko_kr-1670__row_000138.wav`(화자 A, 25.8초)와 `ko_kr-1679__row_000071.wav`(화자 B, 10.0초)를
   0.7초 무음을 사이에 두고 A → B → A(앞 12초)로 이어 붙여 `samples/ko_aba.wav`(49.2초, 16kHz)로 저장.
 - 결과: `--num-speakers 2`에서 화자 순서 정확, 단어 시간은 기준값과 약 0.06초 차이. 화자 수 자동 추정은 이 샘플에서 1명으로 합쳐짐.
+
+## 12. 공개 시험 녹음 평가와 다크 모드 (2026-12-08)
+
+- `scripts/fetch_test_audio.py`(온라인)로 AMI 실제 영어 회의 2개(CC BY 4.0, 화자 정답 pyannote/AMI-diarization-setup)와
+  Zeroth-Korean 낭독 문장(CC BY 4.0)으로 합성한 한국어 2·3·4명 대화를 `samples/testsets/`에 만든다. 합성은 seed 고정으로 재현된다.
+- `scripts/evaluate.py`(오프라인, 네트워크 차단 상태)로 DER(collar 0, 겹침 포함)·단어 화자 정확도·CER·RTF를 잰다.
+- 결과: 한국어 DER 6~10%, 단어 화자 정확도 96~100%, CER 3.5~7.6%(숫자 표기 차이 포함). AMI DER 25~28%는 대부분
+  말 겹침 구간 놓침(exclusive 배정 때문), 화자 혼동은 1~2%. RTF 약 0.03.
+- 발견한 한계: 짧은 쉼 뒤 화자 전환 시 다음 화자의 첫 단어 몇 개가 앞 화자에게 붙는다.
+- 테스트 UI에 다크 모드 추가: 색을 CSS `light-dark()` 변수로 통일, 시스템/라이트/다크 선택(localStorage 저장, 그리기 전 적용).

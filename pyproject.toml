@@ -29,6 +29,9 @@ transformers = { git = "https://github.com/huggingface/transformers" }
 dev = ["pytest"]
 # 오프라인 번들을 만들 때만 필요 (scripts/prepare_bundle.py가 pip wheel 사용)
 bundle = ["pip"]
+# 공개 시험 녹음을 받고 정확도를 재는 개발용 스크립트(scripts/fetch_test_audio.py, scripts/evaluate.py)만 씀.
+# 오프라인 번들에는 들어가지 않는다.
+eval = ["pyarrow"]
 
 [build-system]
 requires = ["hatchling"]

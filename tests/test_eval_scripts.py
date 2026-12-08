@@ -1,0 +1,123 @@
+"""scripts/fetch_test_audio.py, scripts/evaluate.py의 순수 함수 시험 (네트워크·모델 없이)."""
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from wav2txt.models import Utterance, Word
+from wav2txt.pipeline import Result
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+fetch = load("fetch_test_audio")
+ev = load("evaluate")
+SR = fetch.SR
+
+
+def tone(seconds, freq=220.0):
+    t = np.arange(int(seconds * SR)) / SR
+    return (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+# ---------------------------------------------------------------- fetch_test_audio
+
+
+def test_parse_and_crop_rttm():
+    text = (
+        "SPEAKER m 1 0.500 1.000 <NA> <NA> A <NA> <NA>\n"
+        "SPEAKER m 1 9.000 3.000 <NA> <NA> B <NA> <NA>\n"
+        "SPEAKER m 1 20.000 1.000 <NA> <NA> A <NA> <NA>\n"
+    )
+    turns = fetch.parse_rttm(text)
+    assert [(t.speaker, t.start, t.end) for t in turns] == [("A", 0.5, 1.5), ("B", 9.0, 12.0), ("A", 20.0, 21.0)]
+    cropped = fetch.crop_turns(turns, 10.0)
+    assert [(t.speaker, t.start, t.end) for t in cropped] == [("A", 0.5, 1.5), ("B", 9.0, 10.0)]
+
+
+def test_trim_silence_keeps_voiced_part():
+    audio = np.concatenate([np.zeros(SR), tone(1.0), np.zeros(SR)]).astype(np.float32)
+    trimmed = fetch.trim_silence(audio)
+    assert 1.0 <= len(trimmed) / SR < 1.2
+
+
+def test_compose_conversation_alternates_and_matches_reference():
+    utts = {s: [(tone(1.0 + i * 0.2, 200 + 50 * k), f"{s}-{i}") for i in range(4)] for k, s in enumerate("ABC")}
+    mix, turns = fetch.compose_conversation(utts, minutes=0.25, overlap_prob=0.0, snr_db=None, seed=0)
+    assert len(turns) >= 3
+    assert all(a.speaker != b.speaker for a, b in zip(turns, turns[1:]))  # 같은 사람이 연달아 말하지 않음
+    assert all(b.start >= a.end for a, b in zip(turns, turns[1:]))  # 겹침 없음
+    for t in turns:  # 정답 구간 안에는 소리가, 구간 사이에는 무음이 있어야 한다
+        seg = mix[int(t.start * SR) + 10 : int(t.end * SR) - 10]
+        assert np.sqrt(np.mean(seg**2)) > 0.01
+    gap = mix[int(turns[0].end * SR) + 10 : int(turns[1].start * SR) - 10]
+    assert len(gap) == 0 or np.abs(gap).max() < 1e-6
+
+
+def test_compose_conversation_overlap_and_noise():
+    utts = {s: [(tone(2.0, 200 + 80 * k), s) for _ in range(6)] for k, s in enumerate("ABCD")}
+    mix, turns = fetch.compose_conversation(utts, minutes=0.5, overlap_prob=1.0, snr_db=10.0, seed=1)
+    assert all(b.start < a.end for a, b in zip(turns, turns[1:]))  # 모두 앞말과 겹침
+    gap_free = mix[int(turns[-1].end * SR) + 100 :]
+    assert np.abs(gap_free).max() > 0  # 말이 끝난 뒤에도 잡음이 있음
+    assert np.abs(mix).max() <= 0.95 + 1e-6
+
+
+# ---------------------------------------------------------------- evaluate
+
+
+@pytest.mark.parametrize(
+    "ref, hyp, expected",
+    [("안녕하세요", "안녕하세요", 0.0), ("안녕 하세요.", "안녕하세요!", 0.0), ("가나다라", "가나라", 0.25), ("abcd", "", 1.0)],
+)
+def test_cer(ref, hyp, expected):
+    assert ev.cer(ref, hyp) == pytest.approx(expected)
+
+
+def test_cer_without_reference():
+    assert ev.cer("", "무엇이든") is None
+
+
+def test_edit_distance():
+    assert ev.edit_distance("kitten", "sitting") == 3
+    assert ev.edit_distance("", "abc") == 3
+
+
+def test_perfect_diarization_scores_zero_and_maps_labels():
+    ref = [("A", 0.0, 5.0), ("B", 5.0, 10.0)]
+    hyp = [("화자1", 0.0, 5.0), ("화자2", 5.0, 10.0)]
+    scores, mapping = ev.diarization_scores(ref, hyp, 10.0)
+    assert scores["der"] == pytest.approx(0.0)
+    assert mapping == {"화자1": "A", "화자2": "B"}
+
+
+def test_missed_speech_counts_as_miss():
+    scores, _ = ev.diarization_scores([("A", 0.0, 10.0)], [("화자1", 0.0, 6.0)], 10.0)
+    assert scores["missed"] == pytest.approx(0.4)
+    assert scores["confusion"] == pytest.approx(0.0)
+
+
+def test_word_speaker_accuracy():
+    ref = [("A", 0.0, 5.0), ("B", 5.0, 10.0)]
+    words1 = (Word("하나", 1.0, 1.5), Word("둘", 6.0, 6.5))  # 둘째 단어는 실제로 B가 말함
+    words2 = (Word("셋", 7.0, 7.5), Word("빈곳", 20.0, 20.5))  # 정답상 아무도 말하지 않는 시점은 제외
+    result = Result(
+        utterances=[Utterance("화자1", 1.0, 6.5, "하나 둘", words1), Utterance("화자2", 7.0, 20.5, "셋", words2)],
+        words=[*words1, *words2],
+        turns=[],
+        duration=21.0,
+    )
+    acc, counted = ev.word_speaker_accuracy(result, ref, {"화자1": "A", "화자2": "B"})
+    assert counted == 3
+    assert acc == pytest.approx(2 / 3)
