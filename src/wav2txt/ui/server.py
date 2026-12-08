@@ -3,6 +3,7 @@
 - 파이썬 표준 라이브러리 HTTP 서버만 쓴다 (추가 패키지·외부 CDN 없음 → 오프라인·라이선스 조건 충족)
 - 기본으로 이 컴퓨터(127.0.0.1)에서만 접속된다
 - 모델은 서버 시작 때 한 번 불러와 계속 유지한다
+- 시험 녹음 폴더(scripts/fetch_test_audio.py가 만든 samples/testsets)가 있으면 화면에서 골라 쓸 수 있다
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import wav2txt  # noqa: F401  가장 먼저 import해 오프라인 환경변수�
 import argparse
 import io
 import json
+import os
 import sys
 import threading
 import time
@@ -30,6 +32,8 @@ from wav2txt.offline import ModelsNotFoundError, block_network, find_models, res
 
 MAX_UPLOAD_BYTES = 1024**3  # 1 GiB
 MAX_JOBS_KEPT = 20
+TESTSETS_ENV = "WAV2TXT_TESTSETS_DIR"
+TESTSET_FIELDS = ("name", "description", "language", "kind", "duration", "num_speakers", "license", "attribution")
 
 
 class PipelineLike(Protocol):
@@ -117,12 +121,38 @@ def result_to_json(result: Any) -> dict[str, Any]:
     }
 
 
+def list_testsets(testsets_dir: Path | None) -> list[dict[str, Any]]:
+    """시험 녹음 폴더에서 audio.wav와 meta.json이 모두 있는 세트를 이름순으로 돌려준다."""
+    if testsets_dir is None or not testsets_dir.is_dir():
+        return []
+    sets = []
+    for meta_file in sorted(testsets_dir.glob("*/meta.json")):
+        if not (meta_file.parent / "audio.wav").is_file():
+            continue
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        sets.append({k: meta.get(k) for k in TESTSET_FIELDS} | {"name": meta_file.parent.name})
+    return sets
+
+
+def resolve_testsets_dir(cli_value: str | None) -> Path | None:
+    """--testsets > $WAV2TXT_TESTSETS_DIR > ./samples/testsets(있을 때만)."""
+    value = cli_value or os.environ.get(TESTSETS_ENV)
+    if value:
+        return Path(value).expanduser().resolve()
+    default = Path.cwd() / "samples" / "testsets"
+    return default if default.is_dir() else None
+
+
 class App:
     """작업 목록과 파이프라인을 들고 있는 서버 상태."""
 
-    def __init__(self, pipeline: PipelineLike, info: dict[str, Any]) -> None:
+    def __init__(self, pipeline: PipelineLike, info: dict[str, Any], testsets_dir: Path | None = None) -> None:
         self.pipeline = pipeline
         self.info = info
+        self.testsets_dir = testsets_dir
         self.model_status = "loading"
         self.model_error: str | None = None
         self.jobs: OrderedDict[str, Job] = OrderedDict()
@@ -135,6 +165,12 @@ class App:
         except Exception as err:  # noqa: BLE001  화면에 보여 주기 위해 모든 오류를 받는다
             self.model_status = "error"
             self.model_error = f"{type(err).__name__}: {err}"
+
+    def testset_audio(self, name: str) -> Path | None:
+        """목록에 있는 세트 이름일 때만 audio.wav 경로를 돌려준다(경로 조작 방지)."""
+        if name not in {t["name"] for t in list_testsets(self.testsets_dir)}:
+            return None
+        return self.testsets_dir / name / "audio.wav"
 
     def submit(self, data: bytes, filename: str, query: dict[str, list[str]]) -> Job:
         options = parse_options(query)  # 잘못된 값은 여기서 ValueError
@@ -203,6 +239,15 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     {**app.info, "model_status": app.model_status, "model_error": app.model_error},
                 )
+            elif path == "/api/testsets":
+                self._json(HTTPStatus.OK, {"testsets": list_testsets(app.testsets_dir)})
+            elif path.startswith("/api/testsets/") and path.endswith("/audio.wav"):
+                name = unquote(path[len("/api/testsets/") : -len("/audio.wav")])
+                audio = app.testset_audio(name)
+                if audio is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "시험 녹음을 찾을 수 없습니다"})
+                else:
+                    self._send(HTTPStatus.OK, audio.read_bytes(), "audio/wav")
             elif path.startswith("/api/jobs/"):
                 job = app.jobs.get(path.rsplit("/", 1)[-1])
                 if job is None:
@@ -249,6 +294,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="기본값은 이 컴퓨터에서만 접속 가능")
     parser.add_argument("--port", type=int, default=7860)
     parser.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않음")
+    parser.add_argument(
+        "--testsets",
+        help=f"화면에서 고를 시험 녹음 폴더 (기본: ${TESTSETS_ENV} 또는 ./samples/testsets가 있으면 사용)",
+    )
     args = parser.parse_args(argv)
 
     block_network()  # 외부로 나가는 연결 시도 차단 (서버의 접속 받기는 영향 없음)
@@ -263,7 +312,10 @@ def main(argv: list[str] | None = None) -> int:
     from wav2txt.pipeline import Wav2TxtPipeline
 
     pipeline = Wav2TxtPipeline(paths, device=args.device)
-    app = App(pipeline, {**model_info(model_dir), "device": str(pipeline.device)})
+    testsets_dir = resolve_testsets_dir(args.testsets)
+    app = App(pipeline, {**model_info(model_dir), "device": str(pipeline.device)}, testsets_dir)
+    if testsets_dir is not None:
+        print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)
     threading.Thread(target=app.preload, daemon=True).start()
 
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app))

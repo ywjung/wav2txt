@@ -129,3 +129,76 @@ def test_broken_audio_reports_error(server):
             break
         time.sleep(0.05)
     assert job["status"] == "error" and job["error"]
+
+
+# ---------------------------------------------------------------- 시험 녹음 고르기
+
+
+@pytest.fixture
+def testsets_dir(tmp_path):
+    root = tmp_path / "testsets"
+    good = root / "ko-2spk"
+    good.mkdir(parents=True)
+    (good / "audio.wav").write_bytes(wav_bytes(0.5, 16000))
+    (good / "meta.json").write_text(
+        json.dumps({"name": "ko-2spk", "description": "한국어 2명", "language": "ko", "duration": 0.5,
+                    "num_speakers": 2, "license": "CC BY 4.0", "seed": 1}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (root / "no-audio").mkdir()
+    (root / "no-audio" / "meta.json").write_text("{}", encoding="utf-8")
+    (root / "broken").mkdir()
+    (root / "broken" / "audio.wav").write_bytes(b"x")
+    (root / "broken" / "meta.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "secret.wav").write_bytes(b"secret")
+    return root
+
+
+@pytest.fixture
+def testsets_server(testsets_dir):
+    app = App(FakePipeline(), {"device": "cpu", "model_dir": "/x", "models": {}}, testsets_dir)
+    app.preload()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_port}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_lists_only_complete_testsets(testsets_server):
+    status, body = request(testsets_server + "/api/testsets")
+    assert status == 200
+    sets = json.loads(body)["testsets"]
+    assert [t["name"] for t in sets] == ["ko-2spk"]  # 오디오 없는 세트, 깨진 meta.json은 빠진다
+    assert sets[0]["language"] == "ko" and sets[0]["num_speakers"] == 2
+    assert "seed" not in sets[0]  # 화면에 필요한 항목만 보낸다
+
+
+def test_serves_testset_audio(testsets_server, testsets_dir):
+    status, body = request(testsets_server + "/api/testsets/ko-2spk/audio.wav")
+    assert status == 200 and body == (testsets_dir / "ko-2spk" / "audio.wav").read_bytes()
+
+
+@pytest.mark.parametrize("name", ["no-audio", "unknown", "..", "..%2F..%2Fsecret", "%2E%2E"])
+def test_rejects_unknown_or_traversal_testset(testsets_server, name):
+    status, body = request(f"{testsets_server}/api/testsets/{name}/audio.wav")
+    assert status == 404 and b"secret" not in body
+
+
+def test_without_testsets_dir_list_is_empty(server):
+    base, _ = server
+    status, body = request(base + "/api/testsets")
+    assert status == 200 and json.loads(body) == {"testsets": []}
+
+
+def test_resolve_testsets_dir(tmp_path, monkeypatch):
+    from wav2txt.ui.server import TESTSETS_ENV, resolve_testsets_dir
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(TESTSETS_ENV, raising=False)
+    assert resolve_testsets_dir(None) is None  # ./samples/testsets가 없으면 기능을 끈다
+    (tmp_path / "samples" / "testsets").mkdir(parents=True)
+    assert resolve_testsets_dir(None) == tmp_path / "samples" / "testsets"
+    monkeypatch.setenv(TESTSETS_ENV, str(tmp_path / "env"))
+    assert resolve_testsets_dir(None) == tmp_path / "env"
+    assert resolve_testsets_dir(str(tmp_path / "cli")) == tmp_path / "cli"

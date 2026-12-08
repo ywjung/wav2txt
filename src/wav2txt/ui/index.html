@@ -85,6 +85,10 @@
   button.primary { width: 100%; background: var(--btn); border-color: var(--btn); color: var(--on-btn); font-weight: 600; padding: 10px; }
   button.primary:hover:not(:disabled) { background: var(--btn-hover); border-color: var(--btn-hover); }
   button:disabled { opacity: .5; cursor: not-allowed; }
+  button.secondary { width: 100%; margin-top: 8px; }
+  .testsets { margin-top: 12px; }
+  .testsets label.field { margin-bottom: 6px; }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
 
   .status { margin-top: 12px; font-size: 13px; color: var(--muted); min-height: 20px; }
   .status.err { color: var(--danger); white-space: pre-wrap; }
@@ -168,6 +172,12 @@
         <strong id="fileName">파일을 끌어다 놓거나 클릭해서 선택</strong>
         <span id="fileMeta">WAV 파일 (PCM 정수 또는 float)</span>
       </label>
+      <div class="testsets hidden" id="testsetBox">
+        <label class="field"><span>또는 시험 녹음에서 고르기</span>
+          <select id="testset"><option value="">선택 안 함</option></select>
+        </label>
+        <div class="hint hidden" id="testsetHint"></div>
+      </div>
     </section>
 
     <section class="panel">
@@ -202,6 +212,7 @@
         </select>
       </label>
       <button class="primary" id="run" disabled>변환 시작</button>
+      <button class="secondary" id="reset" title="파일, 옵션, 결과를 처음 상태로 되돌립니다">초기화</button>
       <div class="status" id="status"></div>
     </section>
   </aside>
@@ -258,7 +269,11 @@
     else document.documentElement.dataset.theme = t;
     try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
   });
-  const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false };
+  const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0 };
+  // 초기화할 때 되돌릴 옵션 기본값 (페이지를 처음 열었을 때의 값)
+  const OPTION_IDS = ["language", "speakerMode", "numSpeakers", "minSpeakers", "maxSpeakers", "mode"];
+  const DEFAULTS = Object.fromEntries(OPTION_IDS.map((id) => [id, document.getElementById(id).value]));
+  const FILE_PROMPT = { name: document.getElementById("fileName").textContent, meta: document.getElementById("fileMeta").textContent };
 
   // ---------- 공통 ----------
   const fmt = (s) => {
@@ -271,7 +286,11 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const setStatus = (html, isErr = false) => { const s = $("status"); s.className = "status" + (isErr ? " err" : ""); s.innerHTML = html; };
   const escapeHtml = (t) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const updateRun = () => { $("run").disabled = !(state.file && state.modelReady && !state.busy); };
+  const updateRun = () => {
+    $("run").disabled = !(state.file && state.modelReady && !state.busy);
+    $("reset").disabled = state.busy;  // 변환 중에는 결과를 기다려야 하므로 막는다
+    $("testset").disabled = state.busy;
+  };
 
   // ---------- 서버 상태 ----------
   async function pollInfo() {
@@ -295,8 +314,9 @@
   }
 
   // ---------- 파일 선택 ----------
-  function pickFile(file) {
+  function pickFile(file, fromTestset = false) {
     if (!file) return;
+    if (!fromTestset) clearTestset();
     state.file = file;
     $("fileName").textContent = file.name;
     $("fileMeta").textContent = fmtSize(file.size);
@@ -304,7 +324,81 @@
     state.objectUrl = URL.createObjectURL(file);
     updateRun();
   }
+  function clearFile() {
+    state.file = null;
+    if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
+    state.objectUrl = null;
+    $("file").value = "";
+    $("fileName").textContent = FILE_PROMPT.name;
+    $("fileMeta").textContent = FILE_PROMPT.meta;
+    updateRun();
+  }
   $("file").addEventListener("change", (e) => pickFile(e.target.files[0]));
+
+  // ---------- 시험 녹음 (samples/testsets) ----------
+  async function loadTestsets() {
+    try {
+      const { testsets } = await (await fetch("/api/testsets")).json();
+      if (!testsets.length) return;
+      const select = $("testset");
+      testsets.forEach((t) => {
+        state.testsets[t.name] = t;
+        const lang = t.language ? ` · ${t.language}` : "";
+        const opt = el("option", null, `${t.name} — ${fmt(t.duration || 0)}, 화자 ${t.num_speakers}명${lang}`);
+        opt.value = t.name;
+        select.append(opt);
+      });
+      $("testsetBox").classList.remove("hidden");
+    } catch (_) { /* 시험 녹음이 없으면 고르기 칸을 숨긴 채 둔다 */ }
+  }
+  function clearTestset() {
+    state.testsetToken++;  // 받는 중이던 시험 녹음이 있으면 무시하게 한다
+    $("testset").value = "";
+    $("testsetHint").classList.add("hidden");
+  }
+  $("testset").addEventListener("change", async (e) => {
+    const name = e.target.value;
+    const token = ++state.testsetToken;
+    if (!name) { clearTestset(); clearFile(); setStatus(""); return; }
+    const t = state.testsets[name];
+    setStatus('<span class="spinner"></span>시험 녹음 불러오는 중');
+    try {
+      const res = await fetch(`/api/testsets/${encodeURIComponent(name)}/audio.wav`);
+      if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+      const blob = await res.blob();
+      if (token !== state.testsetToken) return;  // 그사이 다른 것을 골랐다
+      $("file").value = "";
+      pickFile(new File([blob], `${name}.wav`, { type: "audio/wav" }), true);
+      // 세트의 언어로 맞춘다 (AMI 회의는 영어). 화자 수는 비교할 수 있도록 사용자가 정하게 둔다
+      if (t.language && [...$("language").options].some((o) => o.value === t.language)) $("language").value = t.language;
+      const hint = $("testsetHint");
+      hint.textContent = `${t.description || ""} · 정답 화자 ${t.num_speakers}명 · ${t.license || ""}`;
+      hint.title = t.attribution || "";
+      hint.classList.remove("hidden");
+      setStatus("");
+    } catch (err) {
+      if (token !== state.testsetToken) return;
+      clearTestset(); clearFile();
+      setStatus(escapeHtml(`시험 녹음을 불러오지 못했습니다: ${err.message || err}`), true);
+    }
+  });
+
+  // ---------- 초기화 ----------
+  function resetAll() {
+    if (state.busy) return;
+    clearTestset();
+    clearFile();
+    OPTION_IDS.forEach((id) => ($(id).value = DEFAULTS[id]));
+    $("speakerMode").dispatchEvent(new Event("change"));
+    setStatus("");
+    const a = $("audio");
+    a.pause(); a.removeAttribute("src"); a.load();
+    state.result = null; state.colors = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
+    ["stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
+    $("result").classList.add("hidden");
+    $("empty").classList.remove("hidden");
+  }
+  $("reset").addEventListener("click", resetAll);
   const drop = $("drop");
   ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
@@ -491,6 +585,7 @@
   });
 
   pollInfo();
+  loadTestsets();
 })();
 </script>
 </body>
