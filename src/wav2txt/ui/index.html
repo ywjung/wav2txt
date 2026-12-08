@@ -111,7 +111,7 @@
   .lane { display: flex; align-items: center; height: 22px; margin-bottom: 4px; }
   .lane .name { width: 56px; font-size: 12px; color: var(--muted); flex: none; }
   .lane .track { position: relative; flex: 1; height: 100%; background: var(--bg); border-radius: 4px; cursor: pointer; overflow: hidden; }
-  .seg { position: absolute; top: 3px; bottom: 3px; border-radius: 3px; opacity: .85; }
+  .seg { position: absolute; top: 3px; bottom: 3px; min-width: 2px; border-radius: 2px; opacity: .85; }
   .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); pointer-events: none; margin-left: 56px; }
   .axis { display: flex; justify-content: space-between; margin-left: 56px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
@@ -561,13 +561,15 @@
   function drawTimeline(r) {
     const tl = $("timeline"); tl.replaceChildren();
     const dur = r.duration || 1;
-    displayNames(r).forEach((name) => {
+    // 막대 = 대본 단어가 실제로 나온 시간(서버 speech_spans). 대본·색과 항상 같은 화자를 보여 준다
+    const spans = r.spans || r.turns;
+    displayNames(r).filter((name) => spans.some((x) => nameOf(x.speaker) === name)).forEach((name) => {
       const lane = el("div", "lane");
       const track = el("div", "track");
-      r.turns.filter((x) => nameOf(x.speaker) === name).forEach((x) => {
+      spans.filter((x) => nameOf(x.speaker) === name).forEach((x) => {
         const seg = el("div", "seg");
         seg.style.left = `${(x.start / dur) * 100}%`;
-        seg.style.width = `${Math.max(0.2, ((x.end - x.start) / dur) * 100)}%`;
+        seg.style.width = `${((x.end - x.start) / dur) * 100}%`;  // 최소 폭은 CSS 2px (시간을 늘려 그리지 않음)
         seg.style.background = state.colors[x.speaker];
         seg.title = `${name} ${fmt(x.start)}–${fmt(x.end)}`;
         track.append(seg);

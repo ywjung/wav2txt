@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+
+import numpy as np
 
 from wav2txt.models import Turn, Utterance, Word
 
@@ -15,6 +17,15 @@ SENTENCE_END = re.compile(r"[.?!。？！…][\"'”’)\]]*$")
 PHRASE_PAUSE = 0.5  # 단어 사이가 이만큼(초) 비면 문장부호가 없어도 다른 문장으로 본다
 MAX_FRAGMENT = 2.0  # 이보다 짧은(초) 다른 화자 조각만 바로잡는다. 긴 조각은 실제 화자 전환으로 둔다
 BOUNDARY_GAP = 0.3  # 화자가 바뀌는 쪽에 이만큼(초) 쉼이 있을 때만 바로잡는다. 쉼 없이 이어 말하면 실제 전환일 수 있다
+
+# 문장 전체를 목소리 특징으로 다시 확인할 때 쓰는 기준 (reassign_sentences)
+# 공개 시험 녹음 5세트에서 고친 단어가 망친 단어보다 많고 망친 단어가 0인 범위의 보수적인 쪽 (claudedocs 15절)
+REASSIGN_MIN_DURATION = 1.0  # 이보다 짧은(초) 문장은 목소리 특징이 불안정해 건드리지 않는다
+REASSIGN_MARGIN = 0.2  # 다른 화자가 이만큼(코사인 거리) 이상 더 가까울 때만 바꾼다
+
+# [(시작초, 끝초), ...] → 구간마다 목소리 특징(못 구하면 None). 한 번에 넘겨 GPU에서 묶어 계산하게 한다
+Embedder = Callable[[Sequence[tuple[float, float]]], "list[np.ndarray | None]"]
+Refiner = Callable[[Sequence[Word], list[str]], list[str]]  # (시간순 단어, 단어별 화자) → 고친 단어별 화자
 
 
 def _overlap(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
@@ -120,8 +131,64 @@ def smooth_speakers(
     return result
 
 
-def merge(words: Sequence[Word], turns: Sequence[Turn], smooth: bool = True) -> list[Utterance]:
-    """단어마다 화자를 붙이고(문장 안의 짧은 화자 조각은 바로잡음), 화자가 바뀔 때마다 새 발화를 시작한다."""
+def _cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    return 1.0 - float(np.dot(a, b)) / denom if denom > 0 else 1.0
+
+
+def reassign_sentences(
+    words: Sequence[Word],
+    speakers: Sequence[str],
+    embed: Embedder,
+    centroids: Mapping[str, np.ndarray],
+    pause: float = PHRASE_PAUSE,
+    min_duration: float = REASSIGN_MIN_DURATION,
+    margin: float = REASSIGN_MARGIN,
+) -> list[str]:
+    """문장마다 목소리 특징을 화자별 평균 목소리(centroids)와 비교해, 문장을 통째로 잘못 본 화자를 바로잡는다.
+
+    경계 보정(smooth_speakers)은 문장 머리·꼬리의 짧은 조각만 고치므로, 화자 분리가 문장 하나를
+    통째로(또는 대부분을) 다른 화자로 본 경우는 남는다. 이 함수가 그 경우를 맡는다.
+
+    - min_duration초보다 짧은 문장, 목소리 특징을 못 구한 문장은 그대로 둔다.
+    - 가장 가까운 화자가 지금 화자(문장 안 단어 수가 가장 많은 화자)보다 margin 이상 가까울 때만 바꾼다.
+    - 문장 안에 화자가 여럿이면, 이미 그 문장에 있는 화자로만 합친다. 여러 사람이 겹쳐 말한 구간의 특징은
+      섞여서 엉뚱한 제3의 화자에 가깝게 나오기 때문이다.
+    """
+    result = list(speakers)
+    if not centroids:
+        return result
+    candidates = []
+    for group in phrases(words, pause):
+        start, end = words[group[0]].start, words[group[-1]].end
+        present = [result[i] for i in group]
+        current = max(dict.fromkeys(present), key=present.count)
+        if end - start >= min_duration and current in centroids:
+            candidates.append((group, present, current, (start, end)))
+    if not candidates:
+        return result
+    vectors = embed([span for *_, span in candidates])
+    for (group, present, current, _), vector in zip(candidates, vectors):
+        if vector is None:
+            continue
+        distance = {spk: _cosine_distance(vector, c) for spk, c in centroids.items()}
+        best = min(distance, key=distance.__getitem__)
+        if best == current or distance[current] - distance[best] < margin:
+            continue
+        if len(set(present)) > 1 and best not in present:
+            continue
+        for i in group:
+            result[i] = best
+    return result
+
+
+def merge(
+    words: Sequence[Word], turns: Sequence[Turn], smooth: bool = True, refine: Refiner | None = None
+) -> list[Utterance]:
+    """단어마다 화자를 붙이고(문장 안의 짧은 화자 조각은 바로잡음), 화자가 바뀔 때마다 새 발화를 시작한다.
+
+    refine이 있으면 경계 보정 뒤에 단어별 화자를 한 번 더 고친다(목소리 특징으로 문장 다시 확인).
+    """
     utterances: list[Utterance] = []
     current: list[Word] = []
     current_speaker: str | None = None
@@ -142,6 +209,8 @@ def merge(words: Sequence[Word], turns: Sequence[Turn], smooth: bool = True) -> 
     speakers = [speaker_for(w, turns) for w in ordered]
     if smooth:
         speakers = smooth_speakers(ordered, speakers)
+    if refine is not None and ordered:
+        speakers = refine(ordered, speakers)
 
     for word, speaker in zip(ordered, speakers):
         if speaker != current_speaker:

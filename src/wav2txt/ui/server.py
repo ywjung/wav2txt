@@ -95,6 +95,29 @@ def parse_options(query: dict[str, list[str]]):
     )
 
 
+# 타임라인 막대: 같은 화자의 단어 사이가 이 값(초) 이하로 비면 한 막대로 잇는다
+SPAN_GAP = 0.5
+
+
+def speech_spans(utterances: Any, max_gap: float = SPAN_GAP) -> list[dict[str, Any]]:
+    """대본 단어의 시간과 최종 화자로 타임라인 막대를 만든다.
+
+    화자 분리 원본 구간은 대본과 화자가 다를 수 있고(경계 보정) 0.1초짜리 조각이 많아, 막대가 대본·소리와
+    어긋나 보인다. 막대는 대본에 적힌 말이 실제로 나온 시간만 그린다.
+    """
+    spans: list[dict[str, Any]] = []
+    for u in utterances:
+        words = u.words or ()
+        times = [(w.start, w.end) for w in words] or [(u.start, u.end)]
+        for start, end in times:
+            last = spans[-1] if spans else None
+            if last and last["speaker"] == u.speaker and start - last["end"] <= max_gap:
+                last["end"] = max(last["end"], end)
+            else:
+                spans.append({"speaker": u.speaker, "start": start, "end": end})
+    return [{**x, "start": round(float(x["start"]), 3), "end": round(float(x["end"]), 3)} for x in spans]
+
+
 def result_to_json(result: Any) -> dict[str, Any]:
     def r(x: float) -> float:
         return round(float(x), 3)
@@ -114,6 +137,7 @@ def result_to_json(result: Any) -> dict[str, Any]:
             for u in result.utterances
         ],
         "turns": [{"speaker": t.speaker, "start": r(t.start), "end": r(t.end)} for t in result.turns],
+        "spans": speech_spans(result.utterances),
         "word_count": len(result.words),
         "timings": {k: round(v, 2) for k, v in result.timings.items()},
         "rtf": round(processing / result.duration, 3) if result.duration else None,

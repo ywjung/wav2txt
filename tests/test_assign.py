@@ -1,4 +1,14 @@
-from wav2txt.assign import DEFAULT_SPEAKER, merge, phrases, rename_speakers, smooth_speakers, speaker_for
+import numpy as np
+
+from wav2txt.assign import (
+    DEFAULT_SPEAKER,
+    merge,
+    phrases,
+    reassign_sentences,
+    rename_speakers,
+    smooth_speakers,
+    speaker_for,
+)
 from wav2txt.models import Turn, Utterance, Word
 
 TURNS = [Turn(0.0, 2.0, "A"), Turn(2.0, 4.0, "B"), Turn(6.0, 8.0, "A")]
@@ -127,3 +137,67 @@ def test_head_fragment_without_pause_is_kept():
     words = words_of("I didn't quite understand.", 0.0) + words_of("Do you mean like we have the right click menu", 1.6)
     turns = [Turn(0.0, 2.8, "A"), Turn(2.8, 5.6, "B")]  # understand.(1.6) 바로 뒤 Do(1.6): 쉼 0초
     assert [(s, t.split()[0]) for s, t in speakers_of(merge(words, turns))] == [("A", "I"), ("B", "like")]
+
+
+# ---------------------------------------------------------------- 문장 단위 목소리 확인
+
+VOICE = {"A": np.array([1.0, 0.0]), "B": np.array([0.0, 1.0]), "C": np.array([0.7, 0.7])}
+
+
+def voice_of(spans):
+    """[(시작, 끝, 목소리 벡터)] → embed 함수. 문장 구간과 가장 많이 겹치는 벡터를 돌려준다."""
+
+    def one(start, end):
+        best = max(spans, key=lambda s: min(end, s[1]) - max(start, s[0]))
+        return np.asarray(best[2], dtype=float)
+
+    return lambda pairs: [one(a, b) for a, b in pairs]
+
+
+def two_sentences():
+    # 문장1(0~1.6초, 마침표로 끝남) / 문장2(2.0~3.6초)
+    return [Word("하나", 0.0, 0.5), Word("둘", 0.6, 1.0), Word("셋.", 1.1, 1.6),
+            Word("넷", 2.0, 2.5), Word("다섯", 2.6, 3.0), Word("여섯.", 3.1, 3.6)]
+
+
+def test_reassign_whole_sentence_to_closer_voice():
+    words = two_sentences()
+    embed = voice_of([(0.0, 1.6, VOICE["A"]), (2.0, 3.6, VOICE["A"])])  # 둘 다 실제로는 A 목소리
+    assert reassign_sentences(words, ["A"] * 3 + ["B"] * 3, embed, VOICE) == ["A"] * 6
+
+
+def test_reassign_unifies_mixed_sentence_to_present_speaker():
+    words = two_sentences()
+    embed = voice_of([(0.0, 1.6, VOICE["A"]), (2.0, 3.6, VOICE["B"])])
+    assert reassign_sentences(words, ["B", "A", "B", "B", "B", "B"], embed, VOICE) == ["A", "A", "A", "B", "B", "B"]
+
+
+def test_reassign_skips_mixed_sentence_when_voice_points_to_absent_speaker():
+    words = two_sentences()
+    embed = voice_of([(0.0, 1.6, [0.6, 0.8]), (2.0, 3.6, VOICE["B"])])  # 겹친 말: A·B가 섞여 C에 가깝게 나옴
+    centroids = {"A": VOICE["A"], "B": np.array([0.0, 1.0]), "C": np.array([0.6, 0.8])}
+    speakers = ["A", "B", "A", "B", "B", "B"]
+    assert reassign_sentences(words, speakers, embed, centroids) == speakers
+
+
+def test_reassign_keeps_short_sentences_and_small_margins():
+    words = [Word("네.", 0.0, 0.4), Word("좋아요", 1.0, 1.6), Word("그래요.", 1.7, 2.3)]
+    # 짧은 문장(0.4초)은 A 목소리가 분명해도 그대로, 긴 문장은 A가 더 가깝지만 차이(약 0.09)가 0.2 미만이라 그대로
+    embed = voice_of([(0.0, 0.4, VOICE["A"]), (1.0, 2.3, [0.75, 0.66])])
+    assert reassign_sentences(words, ["B", "B", "B"], embed, {"A": VOICE["A"], "B": VOICE["B"]}) == ["B", "B", "B"]
+    assert reassign_sentences(words, ["B", "B", "B"], embed, {"A": VOICE["A"], "B": VOICE["B"]}, margin=0.05) == ["B", "A", "A"]
+
+
+def test_reassign_without_voice_changes_nothing():
+    words = two_sentences()
+    speakers = ["A"] * 3 + ["B"] * 3
+    assert reassign_sentences(words, speakers, lambda pairs: [None] * len(pairs), VOICE) == speakers
+    assert reassign_sentences(words, speakers, voice_of([(0, 4, VOICE["A"])]), {}) == speakers
+
+
+def test_merge_applies_refine_after_smoothing():
+    words = two_sentences()
+    turns = [Turn(0.0, 1.8, "A"), Turn(1.8, 3.8, "B")]
+    embed = voice_of([(0.0, 1.6, VOICE["A"]), (2.0, 3.6, VOICE["A"])])
+    utts = merge(words, turns, refine=lambda ws, sp: reassign_sentences(ws, sp, embed, VOICE))
+    assert [(u.speaker, u.text) for u in utts] == [("A", "하나 둘 셋. 넷 다섯 여섯.")]

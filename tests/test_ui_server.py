@@ -12,7 +12,7 @@ from scipy.io import wavfile
 
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.pipeline import Result
-from wav2txt.ui.server import App, make_handler
+from wav2txt.ui.server import App, make_handler, speech_spans
 
 
 class FakePipeline:
@@ -92,6 +92,10 @@ def test_job_roundtrip(server):
     assert result["utterances"][0]["words"][0]["text"] == "안녕하세요"
     assert result["txt"].startswith("[00:00:00 - 00:00:00] 화자1: 안녕하세요")
     assert result["rtf"] == 1.0  # 처리 1초(모델 로딩 제외) / 오디오 1초
+    assert result["spans"] == [
+        {"speaker": "화자1", "start": 0.1, "end": 0.6},
+        {"speaker": "화자2", "start": 0.8, "end": 1.0},
+    ]
 
     samples, options = pipeline.calls[0]
     assert samples == 16000  # 44.1kHz → 16kHz로 변환되어 전달
@@ -202,3 +206,18 @@ def test_resolve_testsets_dir(tmp_path, monkeypatch):
     monkeypatch.setenv(TESTSETS_ENV, str(tmp_path / "env"))
     assert resolve_testsets_dir(None) == tmp_path / "env"
     assert resolve_testsets_dir(str(tmp_path / "cli")) == tmp_path / "cli"
+
+
+def test_speech_spans_follow_transcript_words():
+    a1, a2, a3 = Word("하나", 0.0, 0.4), Word("둘", 0.7, 1.0), Word("셋", 2.0, 2.3)  # 0.3초 쉼은 잇고 1초 쉼은 끊음
+    b1 = Word("네", 2.5, 2.7)
+    utts = [Utterance("A", 0.0, 2.3, "하나 둘 셋", (a1, a2, a3)), Utterance("B", 2.5, 2.7, "네", (b1,))]
+    assert speech_spans(utts) == [
+        {"speaker": "A", "start": 0.0, "end": 1.0},
+        {"speaker": "A", "start": 2.0, "end": 2.3},
+        {"speaker": "B", "start": 2.5, "end": 2.7},  # 쉼이 짧아도 화자가 바뀌면 새 막대
+    ]
+
+
+def test_speech_spans_without_word_times_use_utterance():
+    assert speech_spans([Utterance("A", 1.0, 2.0, "텍스트")]) == [{"speaker": "A", "start": 1.0, "end": 2.0}]

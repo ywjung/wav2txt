@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from wav2txt.assign import merge, speaker_name_map
+from wav2txt.assign import merge, reassign_sentences, speaker_name_map
 from wav2txt.audio import duration_seconds
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.offline import ModelPaths
@@ -102,16 +102,23 @@ class Wav2TxtPipeline:
 
             progress("화자 분리 중")
             t = time.perf_counter()
-            turns = self._diarizer.diarize(
+            diarization = self._diarizer.diarize(
                 audio,
                 num_speakers=options.num_speakers,
                 min_speakers=options.min_speakers,
                 max_speakers=options.max_speakers,
                 progress=lambda step: progress(f"화자 분리 중 · {step}"),
             )
-            timings["diarize"] = time.perf_counter() - t
+            turns = diarization.turns
 
-            raw = merge(words, turns)
+            # 문장마다 목소리 특징으로 화자를 다시 확인한다 (화자 분리 시간에 포함)
+            refine = None
+            if diarization.centroids:
+                progress("화자 분리 중 · 문장별 화자 확인")
+                embed = self._diarizer.embedder(audio)
+                refine = lambda ws, sp: reassign_sentences(ws, sp, embed, diarization.centroids)  # noqa: E731
+            raw = merge(words, turns, refine=refine)
+            timings["diarize"] = time.perf_counter() - t
             names = speaker_name_map(raw, turns)
             utterances = [replace(u, speaker=names[u.speaker]) for u in raw]
             turns = [replace(t, speaker=names[t.speaker]) for t in turns]
