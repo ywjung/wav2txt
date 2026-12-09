@@ -95,6 +95,25 @@
   .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--spinner-track); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  /* 변환 진행 창: 화면 가운데. 변환 중에는 다른 조작이 막혀 있으므로 뒤를 흐리게 덮는다 */
+  .overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: rgb(0 0 0 / .35); }
+  .prog-card { width: min(440px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 22px 18px; box-shadow: 0 12px 40px rgb(0 0 0 / .25); }
+  .prog-head { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+  .prog-head .spinner { width: 16px; height: 16px; margin: 0; }
+  .prog-file { margin-top: 4px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .steps { display: flex; gap: 4px; list-style: none; margin: 16px 0 12px; padding: 0; }
+  .steps li { flex: 1; text-align: center; font-size: 12px; color: var(--muted); padding-top: 6px; border-top: 3px solid var(--line); }
+  .steps li.done { color: var(--text); border-top-color: var(--accent); }
+  .steps li.now { color: var(--accent); border-top-color: var(--accent); font-weight: 600; }
+  .prog-stage { font-size: 14px; min-height: 21px; }
+  .bar { position: relative; height: 6px; margin: 8px 0 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .bar.unknown > div { width: 30%; position: absolute; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { left: -30%; } to { left: 100%; } }
+  .prog-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .prog-card button.secondary { margin-top: 14px; }
+  .prog-card .hint { margin: 6px 0 0; text-align: center; }
+
   .empty { text-align: center; color: var(--muted); padding: 80px 20px; }
   .empty p { margin: 4px 0; }
 
@@ -241,7 +260,6 @@
         </select>
       </label>
       <button class="primary" id="run" disabled>변환 시작</button>
-      <button class="secondary hidden" id="cancel" title="도는 중인 변환을 멈춥니다. 받아쓰기 중이면 지금 구간(최대 10분 분량)을 마친 뒤 멈춥니다">변환 취소</button>
       <button class="secondary" id="reset" title="파일, 옵션, 결과를 처음 상태로 되돌립니다">초기화</button>
       <div class="status" id="status"></div>
     </section>
@@ -292,6 +310,19 @@
     </div>
   </section>
 </main>
+
+<div class="overlay hidden" id="progress" role="dialog" aria-modal="true" aria-labelledby="progTitle" aria-describedby="progStage">
+  <div class="prog-card">
+    <div class="prog-head"><span class="spinner"></span><strong id="progTitle">변환 중</strong></div>
+    <div class="prog-file" id="progFile"></div>
+    <ol class="steps" id="progSteps"></ol>
+    <div class="prog-stage" id="progStage" aria-live="polite"></div>
+    <div class="bar unknown" id="progBar"><div></div></div>
+    <div class="prog-meta"><span id="progPct"></span><span id="progElapsed"></span></div>
+    <button class="secondary" id="progStop">변환 중지</button>
+    <p class="hint" id="progHint">받아쓰기 중에 멈추면 지금 구간(최대 10분 분량)을 마친 뒤 멈춥니다</p>
+  </div>
+</div>
 
 <script>
 (() => {
@@ -439,6 +470,10 @@
     clearFile();
     OPTION_IDS.forEach((id) => ($(id).value = DEFAULTS[id]));
     $("speakerMode").dispatchEvent(new Event("change"));
+    clearResult();
+  }
+  // 지난 결과·상태 문구를 지운다 (초기화, 변환·녹음 시작 때). 파일과 옵션은 그대로 둔다
+  function clearResult() {
     setStatus("");
     const a = $("audio");
     a.pause(); a.removeAttribute("src"); a.load();
@@ -469,45 +504,106 @@
   }
   $("run").addEventListener("click", async () => {
     const params = optionParams();
-
+    clearResult();  // 지난 결과를 지우고 새로 시작한다
     state.busy = true; updateRun();
-    setStatus('<span class="spinner"></span>업로드 중');
+    openProgress(state.file.name, FILE_STEPS);
     try {
-      const res = await fetch(`/api/jobs?${params}`, {
-        method: "POST", body: state.file,
-        headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(state.file.name) },
-      });
-      const job = await res.json();
-      if (!res.ok) throw new Error(job.error || res.statusText);
+      const job = await upload(`/api/jobs?${params}`, state.file);
+      if (job === null) { setStatus("변환을 취소했습니다 (업로드 중)"); return; }
       await waitJob(job.id);
     } catch (e) {
       setStatus(escapeHtml(String(e.message || e)), true);
     } finally {
+      closeProgress();
       state.busy = false; updateRun();
     }
   });
 
-  // 기다리는 작업의 취소 버튼. 작업이 끝나거나 취소되면 숨긴다
-  let waitingJob = null;
-  $("cancel").addEventListener("click", async () => {
-    if (!waitingJob) return;
-    $("cancel").disabled = true; $("cancel").textContent = "취소하는 중…";
-    try { await fetch(`/api/jobs/${waitingJob}/cancel`, { method: "POST" }); } catch (e) { /* 다음 확인에서 상태를 본다 */ }
-  });
-  function showCancel(id) {
-    waitingJob = id;
-    const b = $("cancel");
-    b.classList.toggle("hidden", !id); b.disabled = false; b.textContent = "변환 취소";
+  // 파일을 올리며 진행률을 보여 준다(큰 파일은 몇 초~몇십 초). 중지하면 null
+  function upload(url, file) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      prog.abort = () => xhr.abort();
+      xhr.open("POST", url);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+      xhr.responseType = "json";
+      xhr.upload.onprogress = (e) => e.lengthComputable && showStage("업로드 중", e.loaded / e.total);
+      // 다 보냈으면 서버가 작업을 만들고 있으므로 끊지 않는다. 이때 중지하면 작업 번호를 받자마자 취소한다(waitJob)
+      xhr.upload.onload = () => { prog.abort = null; };
+      xhr.onload = () => {
+        prog.abort = null;
+        const body = xhr.response || {};
+        if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+        else reject(new Error(body.error || `업로드 실패 (${xhr.status})`));
+      };
+      xhr.onerror = () => { prog.abort = null; reject(new Error("서버에 연결하지 못했습니다")); };
+      xhr.onabort = () => { prog.abort = null; resolve(null); };
+      xhr.send(file);
+    });
   }
+
+  // ---------- 변환 진행 창 (화면 가운데) ----------
+  const FILE_STEPS = ["업로드", "오디오 읽기", "받아쓰기", "화자 분리"];
+  const LIVE_STEPS = ["남은 말 받아쓰기", "화자 분리"];
+  const prog = { job: null, abort: null, steps: FILE_STEPS, started: 0, timer: null };
+  function openProgress(name, steps) {
+    Object.assign(prog, { job: null, abort: null, stopping: false, steps, started: performance.now() });
+    $("progTitle").textContent = steps === LIVE_STEPS ? "녹음 마무리 중" : "변환 중";
+    $("progFile").textContent = name || "";
+    $("progSteps").replaceChildren(...steps.map((t) => el("li", null, t)));
+    const stop = $("progStop"); stop.disabled = false; stop.textContent = steps === LIVE_STEPS ? "화자 붙이기 중지" : "변환 중지";
+    $("progHint").classList.toggle("hidden", steps === LIVE_STEPS);
+    showStage(steps === LIVE_STEPS ? "남은 말 받아쓰는 중" : "업로드 중");
+    const tick = () => ($("progElapsed").textContent = fmt((performance.now() - prog.started) / 1000));
+    tick(); clearInterval(prog.timer); prog.timer = setInterval(tick, 500);
+    $("progress").classList.remove("hidden");
+    stop.focus();
+  }
+  function closeProgress() {
+    clearInterval(prog.timer);
+    Object.assign(prog, { job: null, abort: null });
+    $("progress").classList.add("hidden");
+  }
+  // 서버 단계 문구 → 단계 번호와 진행률(0~1, 모르면 null)
+  function stepOf(stage) {
+    const live = prog.steps === LIVE_STEPS;
+    if (/화자 분리|화자 분리 모델/.test(stage)) return live ? 1 : 3;
+    if (/받아쓰|남은 말/.test(stage)) return live ? 0 : 2;
+    if (/오디오 읽는/.test(stage)) return 1;
+    if (/업로드/.test(stage)) return 0;
+    return -1;  // "다른 작업이 끝나기를 기다리는 중" 등: 단계 표시는 그대로
+  }
+  function fractionOf(stage) {
+    const pct = stage.match(/(\d+)%/);
+    if (pct) return Number(pct[1]) / 100;
+    const part = stage.match(/\((\d+)\/(\d+)\)/);
+    return part ? Number(part[1]) / Number(part[2]) : null;
+  }
+  function showStage(stage, fraction = fractionOf(stage)) {
+    if (prog.stopping) return;
+    const step = stepOf(stage);
+    if (step >= 0) [...$("progSteps").children].forEach((li, i) => { li.classList.toggle("done", i < step); li.classList.toggle("now", i === step); });
+    $("progStage").textContent = stage;
+    const bar = $("progBar");
+    bar.classList.toggle("unknown", fraction == null);
+    bar.firstElementChild.style.width = fraction == null ? "" : `${Math.round(fraction * 100)}%`;
+    $("progPct").textContent = fraction == null ? "" : `${Math.round(fraction * 100)}%`;
+  }
+  $("progStop").addEventListener("click", async () => {
+    const stop = $("progStop");
+    stop.disabled = true; stop.textContent = "멈추는 중…"; prog.stopping = true;
+    $("progStage").textContent = "멈추는 중… (지금 하던 부분을 마치면 멈춥니다)";
+    if (prog.abort) { prog.abort(); return; }  // 아직 업로드 중
+    if (!prog.job) return;
+    try { await fetch(`/api/jobs/${prog.job}/cancel`, { method: "POST" }); } catch (e) { /* 다음 확인에서 상태를 본다 */ }
+  });
 
   // 작업이 끝날 때까지 진행 상황을 보여 준다. 끝나면 "done", 취소되면 "cancelled"
   async function waitJob(id, beforeShow = null) {
-    showCancel(id);
-    try {
-      return await pollJob(id, beforeShow);
-    } finally {
-      showCancel(null);
-    }
+    prog.job = id;
+    if (prog.stopping) fetch(`/api/jobs/${id}/cancel`, { method: "POST" }).catch(() => {});
+    return await pollJob(id, beforeShow);
   }
   async function pollJob(id, beforeShow) {
     for (;;) {
@@ -528,6 +624,7 @@
       }
       if (job.status === "error") throw new Error(job.error);
       setStatus(`<span class="spinner"></span>${escapeHtml(job.stage)} · ${job.elapsed}초`);
+      showStage(job.stage);
       await new Promise((r) => setTimeout(r, 700));
     }
   }
@@ -594,7 +691,7 @@
       setStatus(escapeHtml(denied ? "마이크 권한이 없습니다. 브라우저 주소창의 사이트 설정에서 마이크를 허용해 주세요." : `마이크를 시작하지 못했습니다: ${e.message || e}`), true);
       return;
     }
-    clearTestset(); clearFile();
+    clearTestset(); clearFile(); clearResult();
     $("liveLines").replaceChildren(el("div", "wait", "듣는 중…"));
     $("liveTitle").textContent = "실시간 받아쓰기";
     showLive(true);
@@ -656,6 +753,7 @@
     $("rec").classList.remove("on"); $("recLabel").textContent = "녹음 시작"; $("meter").classList.add("hidden");
     $("liveTitle").textContent = "녹음 마침 · 화자 붙이는 중";
     updateRun();
+    openProgress(`마이크 녹음 ${$("liveClock").textContent}`, LIVE_STEPS);
     try {
       await live.sender;  // 보내던 묶음이 끝나기를 기다린 뒤
       await sendPending();  // 남은 소리를 보낸다
@@ -683,6 +781,7 @@
     } catch (e) {
       setStatus(escapeHtml(`녹음을 마치지 못했습니다: ${e.message || e}`), true);
     } finally {
+      closeProgress();
       state.busy = false; updateRun();
     }
   }
