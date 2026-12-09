@@ -362,6 +362,18 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_file(self, path: Path, content_type: str) -> None:
+            """파일을 조금씩 읽어 보낸다(긴 시험 녹음을 메모리에 통째로 올리지 않는다)."""
+            with open(path, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile, UPLOAD_READ_BYTES)
+
         def _json(self, status: int, payload: dict[str, Any]) -> None:
             self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
@@ -400,7 +412,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 if audio is None:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "시험 녹음을 찾을 수 없습니다"})
                 else:
-                    self._send(HTTPStatus.OK, audio.read_bytes(), "audio/wav")
+                    self._send_file(audio, "audio/wav")
             elif path.startswith("/api/jobs/") and path.endswith("/recording.wav"):
                 wav = app.live_recording_wav(path.split("/")[3])
                 if wav is None:

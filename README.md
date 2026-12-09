@@ -193,7 +193,7 @@ uv run pytest -m integration -o addopts=""      # 실제 모델로 오프라인 
 개발용이라 `eval` 의존성 그룹(pyarrow)을 쓰며 오프라인 번들에는 들어가지 않습니다.
 
 ```bash
-uv run --group eval python scripts/fetch_test_audio.py   # [온라인] 약 170MB 받기
+uv run --group eval python scripts/fetch_test_audio.py   # [온라인] 약 170MB 받기 (긴 회의 두 세트는 같은 받은 자료로 만듦)
 uv run --group eval python scripts/evaluate.py           # [오프라인] samples/testsets/REPORT.md 생성
 ```
 
@@ -203,11 +203,12 @@ uv run --group eval python scripts/evaluate.py           # [오프라인] sample
 | `ami-EN2002a` | 영어 실제 회의(자유 토론), 4명, 말 겹침 많음, 앞 10분 | AMI Meeting Corpus |
 | `ko-2spk` / `ko-3spk` | 한국어 2명·3명 대화, 깨끗한 음질 | Zeroth-Korean 낭독 문장을 이어 붙여 합성 |
 | `ko-4spk-noisy` | 한국어 4명 대화, 짧은 말 겹침 + 잡음(SNR 15dB) | 〃 |
+| `ko-long-4spk` / `ko-long-10spk` | 한국어 긴 회의 4명 약 35분 · 10명 약 62분, 턴의 10% 짧게 겹침. 문장을 한 번씩만 써서 되풀이 없음 | 〃 |
 
 상업적 이용이 가능한 한국어 실제 회의 녹음(화자 정답 포함)은 찾지 못해, 한국어는 실제 사람 10명의 낭독 문장으로 대화를 합성했습니다.
 실제 회의의 말투·말 겹침·원거리 마이크는 AMI(영어)로 확인합니다.
 
-2026-12-09 결과 (Apple silicon, MPS):
+2026-12-09 결과 (Apple silicon, MPS. 긴 회의 두 세트는 2026-12-10에 추가, 나머지 세트 점수는 그대로):
 
 | 세트 | 화자(추정/정답) | DER | 단어 화자 정확도 | CER | 처리 속도 |
 |---|---:|---:|---:|---:|---:|
@@ -216,6 +217,8 @@ uv run --group eval python scripts/evaluate.py           # [오프라인] sample
 | ko-2spk | 2/2 | 9.0% | 100.0% | 5.7% | 2분 → 약 3초 |
 | ko-3spk | 3/3 | 6.1% | 100.0% | 3.5% | 4분 → 약 6초 |
 | ko-4spk-noisy | 4/4 | 9.7% | 97.9% | 7.6% | 5분 → 약 7.5초 |
+| ko-long-4spk | 4/4 | 6.9% | 100.0% | 4.8% | 35분 → 약 58초 |
+| ko-long-10spk | 10/10 | 9.0% | 99.8% | 5.0% | 62분 → 약 89초 |
 
 - AMI의 DER은 대부분 "놓침"(21~25%)입니다. 이 회의들은 말의 15~24%가 겹치는데, TXT에는 한 시점에 한 사람만 적으므로 겹친 두 번째 목소리가 놓침으로 계산됩니다. 화자 혼동 자체는 1~2%입니다.
 - 한국어 CER의 상당 부분은 표기 차이입니다(정답 "이천 육 년" ↔ 결과 "2006년").

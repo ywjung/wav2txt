@@ -121,3 +121,29 @@ def test_word_speaker_accuracy():
     acc, counted = ev.word_speaker_accuracy(result, ref, {"화자1": "A", "화자2": "B"})
     assert counted == 3
     assert acc == pytest.approx(2 / 3)
+
+
+def test_edit_distance_matches_table_method():
+    import random
+
+    def table(a, b):  # 칸마다 채우는 원래 방식
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            cur = [i]
+            for j, cb in enumerate(b, 1):
+                cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+            prev = cur
+        return prev[-1]
+
+    rng = random.Random(0)
+    for _ in range(500):
+        alpha = rng.choice(["ab", "가나다", "abcdefg안녕"])
+        a = "".join(rng.choice(alpha) for _ in range(rng.randrange(0, 70)))
+        b = "".join(rng.choice(alpha) for _ in range(rng.randrange(0, 70)))
+        assert ev.edit_distance(a, b) == table(a, b) == ev.edit_distance(b, a)
+
+
+def test_long_korean_sets_use_every_sentence_once():
+    long_sets = [s for s in fetch.KOREAN_SETS if s.all_sentences]
+    assert {s.name for s in long_sets} == {"ko-long-4spk", "ko-long-10spk"}
+    assert all(s.overlap_prob == 0.1 and s.snr_db is None for s in long_sets)

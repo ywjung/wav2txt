@@ -62,15 +62,35 @@ def normalize_chars(text: str) -> str:
 
 
 def edit_distance(a: str, b: str) -> int:
+    """레벤시테인 거리. 비트 병렬 방식(Myers/Hyyrö)이라 글자 수만 번 큰 정수 연산으로 끝난다.
+
+    표를 칸마다 채우는 방식은 글자 수의 제곱이라 1시간 대화(약 2만 5천 자)에서 몇 분이 걸렸다. 답은 같다.
+    """
     if len(a) < len(b):
         a, b = b, a
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
+    m = len(b)
+    if m == 0:
+        return len(a)
+    positions: dict[str, int] = {}
+    for i, ch in enumerate(b):
+        positions[ch] = positions.get(ch, 0) | (1 << i)
+    mask, top = (1 << m) - 1, 1 << (m - 1)
+    pv, mv, score = mask, 0, m
+    for ch in a:
+        eq = positions.get(ch, 0)
+        xv = eq | mv
+        xh = ((((eq & pv) + pv) & mask) ^ pv) | eq
+        ph = (mv | ~(xh | pv)) & mask
+        mh = pv & xh
+        if ph & top:
+            score += 1
+        elif mh & top:
+            score -= 1
+        ph = ((ph << 1) | 1) & mask
+        mh = (mh << 1) & mask
+        pv = (mh | ~(xv | ph)) & mask
+        mv = ph & xv
+    return score
 
 
 def cer(reference: str, hypothesis: str) -> float | None:

@@ -10,6 +10,7 @@
   - Zeroth-Korean 시험 세트: 실제 한국인 10명이 읽은 문장
       이 문장들을 이어 붙여 정답을 아는 한국어 대화를 합성한다.
       ko-2spk(2명, 깨끗함) · ko-3spk(3명, 깨끗함) · ko-4spk-noisy(4명, 짧은 말 겹침 + 잡음)
+      긴 회의: ko-long-4spk(4명, 약 35분) · ko-long-10spk(10명, 약 62분). 문장을 한 번씩만 써서 같은 소리가 되풀이되지 않는다
 
 사용법:
   uv run --group eval python scripts/fetch_test_audio.py [--only ko-3spk ami-ES2004a] [--ami-minutes 10]
@@ -72,12 +73,16 @@ class KoreanSpec:
     snr_db: float | None
     seed: int
     description: str
+    # True면 문장이 가장 많은 화자 speakers명의 문장을 모두 한 번씩 쓴다(minutes는 무시, 길이는 문장 양으로 정해짐)
+    all_sentences: bool = False
 
 
 KOREAN_SETS = [
     KoreanSpec("ko-2spk", 2, 2.0, 0.0, None, 1, "한국어 2명 대화(합성), 깨끗한 음질"),
     KoreanSpec("ko-3spk", 3, 4.0, 0.0, None, 2, "한국어 3명 대화(합성), 깨끗한 음질"),
     KoreanSpec("ko-4spk-noisy", 4, 5.0, 0.2, 15.0, 3, "한국어 4명 대화(합성), 턴의 20%가 앞말 끝과 짧게 겹침 + 잡음(SNR 15dB)"),
+    KoreanSpec("ko-long-4spk", 4, 0, 0.1, None, 11, "한국어 4명 긴 회의(합성, 약 35분), 턴의 10%가 짧게 겹침, 문장 되풀이 없음", True),
+    KoreanSpec("ko-long-10spk", 10, 0, 0.1, None, 11, "한국어 10명 긴 회의(합성, 약 62분), 턴의 10%가 짧게 겹침, 문장 되풀이 없음", True),
 ]
 AMI_SETS = {
     "ami-ES2004a": ("ES2004a", "영어 실제 회의(역할극), 4명"),
@@ -298,9 +303,13 @@ def load_zeroth(out: Path) -> dict[int, list[tuple[str, bytes, str]]]:
 def build_korean(out: Path, spec: KoreanSpec, zeroth: dict[int, list[tuple[str, bytes, str]]]) -> None:
     rng = np.random.default_rng(spec.seed)
     ranked = sorted(zeroth, key=lambda s: len(zeroth[s]), reverse=True)
-    chosen = [int(s) for s in rng.choice(ranked[: max(spec.speakers + 2, 6)], spec.speakers, replace=False)]
-    # 대화에 필요한 만큼만 디코딩한다(발화 평균 약 9초)
-    per_speaker = int(spec.minutes * 60 / 8 / spec.speakers) + 4
+    if spec.all_sentences:  # 긴 회의: 문장이 가장 많은 화자들의 문장을 모두 쓴다
+        chosen = [int(s) for s in ranked[: spec.speakers]]
+        per_speaker = max(len(zeroth[s]) for s in chosen)
+    else:
+        chosen = [int(s) for s in rng.choice(ranked[: max(spec.speakers + 2, 6)], spec.speakers, replace=False)]
+        # 대화에 필요한 만큼만 디코딩한다(발화 평균 약 9초)
+        per_speaker = int(spec.minutes * 60 / 8 / spec.speakers) + 4
     blobs, texts = {}, {}
     for spk in chosen:
         for uid, blob, text in zeroth[spk][:per_speaker]:
@@ -310,7 +319,8 @@ def build_korean(out: Path, spec: KoreanSpec, zeroth: dict[int, list[tuple[str, 
     for uid, audio in decoded.items():
         spk, text = texts[uid]
         utterances.setdefault(f"zeroth_{spk}", []).append((trim_silence(audio), text))
-    mix, turns = compose_conversation(utterances, spec.minutes, spec.overlap_prob, spec.snr_db, spec.seed)
+    minutes = float("inf") if spec.all_sentences else spec.minutes
+    mix, turns = compose_conversation(utterances, minutes, spec.overlap_prob, spec.snr_db, spec.seed)
     write_set(
         out,
         spec.name,
