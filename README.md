@@ -195,14 +195,16 @@ uv run pytest -m integration -o addopts=""      # 실제 모델로 오프라인 
 개발용이라 `eval` 의존성 그룹(pyarrow)을 쓰며 오프라인 번들에는 들어가지 않습니다.
 
 ```bash
-uv run --group eval python scripts/fetch_test_audio.py   # [온라인] 약 170MB 받기 (긴 회의 두 세트는 같은 받은 자료로 만듦)
+uv run --group eval python scripts/fetch_test_audio.py   # [온라인] 약 650MB 받기 (VoxConverse 묶음 485MB 포함, 긴 회의 두 세트는 같은 받은 자료로 만듦)
 uv run --group eval python scripts/evaluate.py           # [오프라인] samples/testsets/REPORT.md 생성
+uv run --group eval python scripts/evaluate.py --only vox-udjij   # 일부만 다시 평가 (다른 세트의 지난 결과는 남김)
 ```
 
 | 세트 | 내용 | 출처 (모두 CC BY 4.0) |
 |---|---|---|
 | `ami-ES2004a` | 영어 실제 회의(역할극), 4명, 앞 10분 | AMI Meeting Corpus |
 | `ami-EN2002a` | 영어 실제 회의(자유 토론), 4명, 말 겹침 많음, 앞 10분 | AMI Meeting Corpus |
+| `vox-udjij` / `vox-nfqjx` | 영어 실제 대화(유튜브 토론·패널) 5명 9분 · 6명 13분 | VoxConverse (dev). 원본 유튜브 영상 저작권은 원래 주인에게 있어 **내부 시험용으로만** 씀 |
 | `ko-2spk` / `ko-3spk` | 한국어 2명·3명 대화, 깨끗한 음질 | Zeroth-Korean 낭독 문장을 이어 붙여 합성 |
 | `ko-4spk-noisy` | 한국어 4명 대화, 짧은 말 겹침 + 잡음(SNR 15dB) | 〃 |
 | `ko-long-4spk` / `ko-long-10spk` | 한국어 긴 회의 4명 약 35분 · 10명 약 62분, 턴의 10% 짧게 겹침. 문장을 한 번씩만 써서 되풀이 없음 | 〃 |
@@ -210,12 +212,14 @@ uv run --group eval python scripts/evaluate.py           # [오프라인] sample
 상업적 이용이 가능한 한국어 실제 회의 녹음(화자 정답 포함)은 찾지 못해, 한국어는 실제 사람 10명의 낭독 문장으로 대화를 합성했습니다.
 실제 회의의 말투·말 겹침·원거리 마이크는 AMI(영어)로 확인합니다.
 
-2026-12-09 결과 (Apple silicon, MPS. 긴 회의 두 세트는 2026-12-10에 추가, 나머지 세트 점수는 그대로):
+2026-12-09 결과 (Apple silicon, MPS. 긴 회의 두 세트와 VoxConverse 두 세트는 2026-12-10에 추가, 나머지 세트 점수는 그대로):
 
 | 세트 | 화자(추정/정답) | DER | 단어 화자 정확도 | CER | 처리 속도 |
 |---|---:|---:|---:|---:|---:|
 | ami-ES2004a | 4/4 (지정 시 4/4) | 24.8% (24.7%) | 99.3% (99.4%) | - | 10분 → 약 12초 |
 | ami-EN2002a | 4/4 | 28.3% | 97.7% | - | 10분 → 약 14초 |
+| vox-udjij | 5/5 | 14.0% | 97.7% | - | 9분 → 약 13초 |
+| vox-nfqjx | 6/6 | 5.5% | 99.6% | - | 13분 → 약 17초 |
 | ko-2spk | 2/2 | 9.0% | 100.0% | 5.7% | 2분 → 약 3초 |
 | ko-3spk | 3/3 | 6.1% | 100.0% | 3.5% | 4분 → 약 6초 |
 | ko-4spk-noisy | 4/4 | 9.7% | 97.9% | 7.6% | 5분 → 약 7.5초 |

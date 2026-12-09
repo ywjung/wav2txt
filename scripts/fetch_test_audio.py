@@ -7,6 +7,9 @@
   - AMI Meeting Corpus: 실제 영어 회의 녹음 + 사람이 단 화자 구간
       ami-ES2004a: 역할극 회의(4명), ami-EN2002a: 자유 토론(4명, 말 겹침 많음)
       화자 정답: pyannote/AMI-diarization-setup (only_words)
+  - VoxConverse (dev): 유튜브 토론·패널·뉴스 영상에서 뽑은 영어 대화 + 사람이 단 화자 구간
+      vox-udjij(5명, 9분) · vox-nfqjx(6명, 13분). 원본 영상 저작권은 원래 주인에게 있다 → 내부 시험용으로만 쓴다
+      소리·정답: diarizers-community/voxconverse(Hugging Face, 원본 joonson/voxconverse)
   - Zeroth-Korean 시험 세트: 실제 한국인 10명이 읽은 문장
       이 문장들을 이어 붙여 정답을 아는 한국어 대화를 합성한다.
       ko-2spk(2명, 깨끗함) · ko-3spk(3명, 깨끗함) · ko-4spk-noisy(4명, 짧은 말 겹침 + 잡음)
@@ -44,6 +47,17 @@ AMI_LICENSE = "CC BY 4.0"
 AMI_ATTRIBUTION = (
     "AMI Meeting Corpus (University of Edinburgh 외 AMI Consortium), https://groups.inf.ed.ac.uk/ami/corpus/ · "
     "화자 정답: pyannote/AMI-diarization-setup"
+)
+
+VOX_FILE = "dev-00000-of-00005.parquet"  # 녹음 44개 묶음(485MB). 녹음 하나만 받을 수는 없다
+VOX_URL = (
+    "https://huggingface.co/datasets/diarizers-community/voxconverse/resolve/"
+    "3acfa1b45ca4b7419aee999d67d94c617f9c9d47/data/" + VOX_FILE
+)
+VOX_LICENSE = "CC BY 4.0"
+VOX_ATTRIBUTION = (
+    "VoxConverse (Chung et al., Oxford VGG), https://github.com/joonson/voxconverse · "
+    "원본 유튜브 영상의 저작권은 원래 주인에게 있음 · 내부 시험용"
 )
 
 ZEROTH_REPO = "kresnik/zeroth_korean"
@@ -88,7 +102,11 @@ AMI_SETS = {
     "ami-ES2004a": ("ES2004a", "영어 실제 회의(역할극), 4명"),
     "ami-EN2002a": ("EN2002a", "영어 실제 회의(자유 토론), 4명, 말 겹침 많음"),
 }
-ALL_SETS = [s.name for s in KOREAN_SETS] + list(AMI_SETS)
+VOX_SETS = {
+    "vox-udjij": ("udjij", "영어 실제 대화(유튜브 토론·패널), 5명"),
+    "vox-nfqjx": ("nfqjx", "영어 실제 대화(유튜브 토론·패널), 6명"),
+}
+ALL_SETS = [s.name for s in KOREAN_SETS] + list(AMI_SETS) + list(VOX_SETS)
 
 
 # ---------------------------------------------------------------- 공통
@@ -169,7 +187,8 @@ def write_set(out: Path, name: str, audio: np.ndarray, turns: list[RefTurn], met
         **meta,
     }
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"  → {d.relative_to(ROOT)}  ({meta['duration']:.0f}초, 화자 {meta['num_speakers']}명)", file=sys.stderr)
+    shown = d.relative_to(ROOT) if d.is_relative_to(ROOT) else d  # --output이 프로젝트 밖이어도 된다
+    print(f"  → {shown}  ({meta['duration']:.0f}초, 화자 {meta['num_speakers']}명)", file=sys.stderr)
 
 
 # ---------------------------------------------------------------- AMI (실제 회의)
@@ -198,6 +217,43 @@ def build_ami(out: Path, name: str, minutes: float) -> None:
             "source": AMI_AUDIO.format(m=meeting),
         },
     )
+
+
+# ---------------------------------------------------------------- VoxConverse (유튜브 대화)
+
+
+def build_voxconverse(out: Path, names: list[str]) -> None:
+    import pyarrow.parquet as pq
+
+    path = download(VOX_URL, out / "_downloads" / "voxconverse" / VOX_FILE)
+    wanted = {VOX_SETS[n][0] + ".wav": n for n in names}
+    table = pq.read_table(path, columns=["audio", "timestamps_start", "timestamps_end", "speakers"])
+    for row in table.to_pylist():
+        name = wanted.get(row["audio"]["path"])
+        if name is None:
+            continue
+        audio = read_wav_float(io.BytesIO(row["audio"]["bytes"]))
+        turns = sorted(
+            (RefTurn(spk, s, e) for s, e, spk in zip(row["timestamps_start"], row["timestamps_end"], row["speakers"])),
+            key=lambda t: (t.start, t.end),
+        )
+        write_set(
+            out,
+            name,
+            audio,
+            crop_turns(turns, len(audio) / SR),
+            {
+                "description": f"{VOX_SETS[name][1]} ({len(audio) / SR / 60:.0f}분)",
+                "language": "en",
+                "kind": "real",
+                "license": VOX_LICENSE,
+                "attribution": VOX_ATTRIBUTION,
+                "source": VOX_URL + f" ({row['audio']['path']})",
+            },
+        )
+        del wanted[row["audio"]["path"]]
+    if wanted:
+        sys.exit(f"VoxConverse 묶음에 없는 녹음: {sorted(wanted)}")
 
 
 # ---------------------------------------------------------------- 한국어 (Zeroth 문장으로 대화 합성)
@@ -360,6 +416,10 @@ def main(argv: list[str] | None = None) -> int:
         if name in wanted:
             print(f"[{name}] {AMI_SETS[name][1]}", file=sys.stderr)
             build_ami(args.output, name, args.ami_minutes)
+    vox = [n for n in VOX_SETS if n in wanted]
+    if vox:
+        print(f"[{', '.join(vox)}] VoxConverse", file=sys.stderr)
+        build_voxconverse(args.output, vox)
     print("완료. 정확도 측정: uv run --group eval python scripts/evaluate.py", file=sys.stderr)
     return 0
 

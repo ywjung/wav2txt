@@ -228,7 +228,8 @@ def render_report(rows: list[dict], load_timings: dict, device: str) -> str:
         )
     lines += [
         "",
-        "출처: AMI Meeting Corpus (CC BY 4.0), Zeroth-Korean (CC BY 4.0). 한국어 세트는 낭독 문장을 이어 붙인 합성 대화이다.",
+        "출처: AMI Meeting Corpus (CC BY 4.0), Zeroth-Korean (CC BY 4.0), VoxConverse (CC BY 4.0, 원본 유튜브 영상 저작권은 원래 주인에게 있어 내부 시험용). "
+        "한국어 세트는 낭독 문장을 이어 붙인 합성 대화이다.",
         "",
     ]
     return "\n".join(lines)
@@ -258,7 +259,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{d.name}]", file=sys.stderr)
         rows.extend(evaluate_set(pipeline, d, args.modes))
 
-    (args.sets / "results.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    results = args.sets / "results.json"
+    if args.only and results.is_file():  # 일부만 평가했으면 다른 세트의 지난 결과는 남긴다
+        done = {d.name for d in set_dirs}
+        kept = [r for r in json.loads(results.read_text(encoding="utf-8")) if r["set"] not in done]
+        rows = sorted(kept + rows, key=lambda r: r["set"])
+    results.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     report = render_report(rows, load_timings, str(pipeline.device))
     (args.sets / "REPORT.md").write_text(report, encoding="utf-8")
     print(report)

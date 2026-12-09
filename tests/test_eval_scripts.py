@@ -1,6 +1,7 @@
 """scripts/fetch_test_audio.py, scripts/evaluate.py의 순수 함수 시험 (네트워크·모델 없이)."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -147,3 +148,36 @@ def test_long_korean_sets_use_every_sentence_once():
     long_sets = [s for s in fetch.KOREAN_SETS if s.all_sentences]
     assert {s.name for s in long_sets} == {"ko-long-4spk", "ko-long-10spk"}
     assert all(s.overlap_prob == 0.1 and s.snr_db is None for s in long_sets)
+
+
+def test_voxconverse_sets_are_built_from_the_bundle(tmp_path, monkeypatch):
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from scipy.io import wavfile
+
+    def wav(seconds):
+        buf = io.BytesIO()
+        wavfile.write(buf, 16000, np.zeros(int(seconds * 16000), dtype=np.int16))
+        return buf.getvalue()
+
+    bundle = tmp_path / "bundle.parquet"
+    pq.write_table(
+        pa.table({
+            "audio": [{"bytes": wav(3.0), "path": "udjij.wav"}, {"bytes": wav(1.0), "path": "other.wav"}],
+            "timestamps_start": [[1.5, 0.2, 2.5], [0.0]],
+            "timestamps_end": [[2.0, 1.0, 9.0], [1.0]],
+            "speakers": [["spk01", "spk00", "spk01"], ["spk00"]],
+        }),
+        bundle,
+    )
+    monkeypatch.setattr(fetch, "download", lambda url, dest: bundle)  # 인터넷 없이
+    fetch.build_voxconverse(tmp_path, ["vox-udjij"])
+    rttm = (tmp_path / "vox-udjij" / "reference.rttm").read_text().splitlines()
+    assert [line.split()[3] for line in rttm] == ["0.200", "1.500", "2.500"]  # 시작 순서로 정렬
+    assert rttm[-1].split()[4] == "0.500"  # 녹음 끝(3초)에서 자른다
+    meta = json.loads((tmp_path / "vox-udjij" / "meta.json").read_text())
+    assert meta["num_speakers"] == 2 and meta["language"] == "en" and "내부 시험용" in meta["attribution"]
+    with pytest.raises(SystemExit):
+        fetch.build_voxconverse(tmp_path, ["vox-nfqjx"])  # 묶음에 없는 녹음은 알린다
