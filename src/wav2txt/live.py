@@ -31,7 +31,7 @@ SPLIT_SEARCH_SECONDS = 5.0
 FLOOR_RISE_DB_PER_SECOND = 0.3
 SPEECH_ABOVE_FLOOR = 10 ** (10 / 20)  # 10dB
 MIN_SPEECH_RMS = 0.001  # 약 -60dBFS. 완전히 조용한 입력에서 작은 잡음을 말로 보지 않게 (0.003이면 AMI 원거리 말소리를 놓쳤다)
-MAX_LIVE_SECONDS = 2 * 3600  # 한 녹음의 최대 길이(메모리: 16kHz float32로 약 460MB)
+MAX_LIVE_SECONDS = 4 * 3600  # 한 녹음의 최대 길이(메모리: 16kHz float32로 약 920MB). 넘으면 녹음을 마치고 화자를 붙인다
 
 Transcribe = Callable[[np.ndarray], list[Word]]
 

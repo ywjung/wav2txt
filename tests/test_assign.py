@@ -201,3 +201,49 @@ def test_merge_applies_refine_after_smoothing():
     embed = voice_of([(0.0, 1.6, VOICE["A"]), (2.0, 3.6, VOICE["A"])])
     utts = merge(words, turns, refine=lambda ws, sp: reassign_sentences(ws, sp, embed, VOICE))
     assert [(u.speaker, u.text) for u in utts] == [("A", "하나 둘 셋. 넷 다섯 여섯.")]
+
+
+def _brute_force_speaker(word, turns):
+    """모든 구간을 훑는 원래 방식 (TurnIndex가 같은 답을 내는지 비교용)."""
+    from wav2txt.assign import DEFAULT_SPEAKER, _distance, _overlap
+
+    if not turns:
+        return DEFAULT_SPEAKER
+    best = max(turns, key=lambda t: _overlap(word.start, word.end, t.start, t.end))
+    if _overlap(word.start, word.end, best.start, best.end) > 0:
+        return best.speaker
+    middle = (word.start + word.end) / 2
+    return min(turns, key=lambda t: _distance(middle, t)).speaker
+
+
+def test_turn_index_matches_scanning_every_turn():
+    import random
+
+    from wav2txt.assign import TurnIndex
+
+    rng = random.Random(7)
+    for _ in range(100):
+        turns, t = [], rng.choice([0.0, 0.5])
+        for _ in range(rng.randrange(0, 30)):
+            t += rng.choice([0, 0.5, rng.uniform(0, 3)])
+            d = rng.choice([0.5, 1.0, rng.uniform(0.1, 20)])
+            turns.append(Turn(t, t + d, f"S{rng.randrange(4)}"))
+            t += d - (rng.uniform(0, d) if rng.random() < 0.2 else 0)  # 가끔 겹치는 구간
+        if rng.random() < 0.3:
+            rng.shuffle(turns)
+        index = TurnIndex(turns)
+        for _ in range(100):  # 구간 안·경계·빈 곳·길이 0인 단어, 같은 점수(앞 구간을 고름)까지
+            a = rng.choice([round(rng.uniform(-2, t + 3), 1), rng.uniform(-2, t + 3)])
+            word = Word("x", a, a + rng.choice([0, 0.1, 0.5, rng.uniform(0, 3)]))
+            assert index.speaker_for(word) == _brute_force_speaker(word, turns)
+
+
+def test_merge_stays_fast_for_a_three_hour_meeting():
+    import time
+
+    words = [Word(f"w{i}.", i / 3, i / 3 + 0.25) for i in range(3 * 3 * 3600)]  # 3시간, 초당 3단어
+    turns = [Turn(s, s + 2.8, f"S{k % 4}") for k, s in enumerate(range(0, 3 * 3600, 3))]
+    started = time.perf_counter()
+    utterances = merge(words, turns)
+    assert time.perf_counter() - started < 3.0  # 모든 구간을 훑던 방식은 10초 넘게 걸렸다
+    assert len(utterances) > 3000

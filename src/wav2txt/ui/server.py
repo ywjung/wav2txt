@@ -14,7 +14,9 @@ import argparse
 import io
 import json
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -33,11 +35,12 @@ import numpy as np
 from wav2txt.audio import SAMPLE_RATE
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 
-MAX_UPLOAD_BYTES = 1024**3  # 1 GiB
+MAX_UPLOAD_BYTES = 4 * 1024**3  # 4 GiB: WAV 파일 형식의 최대 크기 (44.1kHz 스테레오 16비트로 약 6시간)
+UPLOAD_READ_BYTES = 8 * 1024**2  # 올린 파일을 이만큼씩 받아 임시 파일에 쓴다(메모리에 통째로 두지 않음)
 MAX_JOBS_KEPT = 20
 MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양 (16kHz float32로 약 4분)
 MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 가장 오래된 것을 버린다)
-MAX_LIVE_AUDIO_KEPT = 1  # 끝난 마이크 녹음 소리를 화면이 받아 갈 때까지 들고 있을 개수 (2시간이면 int16으로 약 230MB)
+MAX_LIVE_AUDIO_KEPT = 1  # 끝난 마이크 녹음 소리를 화면이 받아 갈 때까지 들고 있을 개수 (4시간이면 int16으로 약 460MB)
 TESTSETS_ENV = "WAV2TXT_TESTSETS_DIR"
 # 이 컴퓨터에서만 열었을 때 받아들일 Host 이름. 다른 이름이면 DNS 리바인딩(외부 웹페이지가 이 서버를 자기 주소처럼 부름)으로 본다
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -208,10 +211,11 @@ class App:
             return None
         return self.testsets_dir / name / "audio.wav"
 
-    def submit(self, data: bytes, filename: str, query: dict[str, list[str]]) -> Job:
+    def submit(self, upload: Path, filename: str, query: dict[str, list[str]]) -> Job:
+        """upload(임시 폴더 안의 파일)를 변환한다. 그 임시 폴더는 작업이 끝나면 지운다(거절할 때는 부른 쪽이 지운다)."""
         options = parse_options(query)  # 잘못된 값은 여기서 ValueError
         job = self._new_job(filename, options)
-        threading.Thread(target=self._run, args=(job, data, options), daemon=True).start()
+        threading.Thread(target=self._run, args=(job, upload, options), daemon=True).start()
         return job
 
     def _new_job(self, filename: str, options: Any) -> Job:
@@ -309,7 +313,7 @@ class App:
         finally:
             job.finished = time.time()
 
-    def _run(self, job: Job, data: bytes, options: Any) -> None:
+    def _run(self, job: Job, upload: Path, options: Any) -> None:
         from wav2txt.audio import load_audio
 
         def progress(stage: str) -> None:
@@ -318,7 +322,8 @@ class App:
         try:
             job.status = "running"
             job.stage = "오디오 읽는 중"
-            audio = load_audio(io.BytesIO(data), filename=job.filename)
+            audio = load_audio(upload)
+            shutil.rmtree(upload.parent, ignore_errors=True)  # 소리를 읽었으면 원본은 필요 없다(디스크 바로 비움)
             job.stage = "다른 작업이 끝나기를 기다리는 중"
             result = self.pipeline.run(audio, options, progress=progress)
             job.result = result_to_json(result)
@@ -329,6 +334,7 @@ class App:
             job.error = f"{type(err).__name__}: {err}"
             job.stage = "오류"
         finally:
+            shutil.rmtree(upload.parent, ignore_errors=True)
             job.finished = time.time()
 
 
@@ -425,15 +431,30 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 self._json(HTTPStatus.BAD_REQUEST, {"error": "오디오 파일이 비어 있습니다"})
                 return
             if length > MAX_UPLOAD_BYTES:
-                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "파일이 너무 큽니다 (최대 1GB)"})
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "파일이 너무 큽니다 (최대 4GB)"})
                 return
-            data = self.rfile.read(length)
             filename = unquote(self.headers.get("X-Filename") or "audio.wav")
+            folder = Path(tempfile.mkdtemp(prefix="wav2txt-upload-"))
+            # 확장자는 afconvert가 형식을 알아보는 힌트로만 쓴다 (파일 이름 자체는 경로에 쓰지 않는다)
+            suffix = Path(filename).suffix
+            upload = folder / ("input" + (suffix if suffix[1:].isalnum() and len(suffix) <= 6 else ""))
             try:
-                job = app.submit(data, filename, parse_qs(url.query))
+                with open(upload, "wb") as f:
+                    left = length
+                    while left > 0:
+                        chunk = self.rfile.read(min(UPLOAD_READ_BYTES, left))
+                        if not chunk:
+                            raise ValueError("파일을 끝까지 받지 못했습니다")
+                        f.write(chunk)
+                        left -= len(chunk)
+                job = app.submit(upload, filename, parse_qs(url.query))
             except ValueError as err:
+                shutil.rmtree(folder, ignore_errors=True)
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
                 return
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
             self._json(HTTPStatus.ACCEPTED, job.to_json())
 
         def _live(self, url: Any) -> None:

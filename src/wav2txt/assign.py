@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
@@ -38,21 +39,50 @@ def _distance(point: float, turn: Turn) -> float:
     return min(abs(point - turn.start), abs(point - turn.end))
 
 
+class TurnIndex:
+    """화자 구간을 시작 시각으로 정렬해 두고, 단어 근처의 구간만 살펴 화자를 고른다.
+
+    단어마다 모든 구간을 훑으면 녹음 길이의 제곱으로 느려진다(3시간 회의에서 단어 3만 개 × 구간 3천 개).
+    근처만 보아도 결과는 모든 구간을 훑을 때와 같다(같은 점수면 앞 구간을 고르는 것까지).
+    """
+
+    def __init__(self, turns: Sequence[Turn]) -> None:
+        self.turns = list(turns)
+        self.order = sorted(range(len(self.turns)), key=lambda i: self.turns[i].start)
+        self.starts = [self.turns[i].start for i in self.order]
+        self.longest = max((t.end - t.start for t in self.turns), default=0.0)
+
+    def _starting_between(self, low: float, high: float) -> list[int]:
+        """시작 시각이 [low, high]인 구간 번호(원래 순서)."""
+        return sorted(self.order[bisect_left(self.starts, low) : bisect_right(self.starts, high)])
+
+    def speaker_for(self, word: Word) -> str:
+        if not self.turns:
+            return DEFAULT_SPEAKER
+        turns = self.turns
+        # 단어와 겹치는 구간은 단어 끝 전에 시작하고, 가장 긴 구간 길이보다 앞에서 시작하지 않는다
+        best, best_overlap = None, 0.0
+        for i in self._starting_between(word.start - self.longest - 1e-6, word.end):
+            overlap = _overlap(word.start, word.end, turns[i].start, turns[i].end)
+            if overlap > best_overlap:
+                best, best_overlap = i, overlap
+        if best is not None:
+            return turns[best].speaker
+
+        middle = (word.start + word.end) / 2
+        k = bisect_left(self.starts, middle)
+        bound = min(_distance(middle, turns[self.order[j]]) for j in (k - 1, k) if 0 <= j < len(self.order))
+        near = self._starting_between(middle - bound - self.longest - 1e-6, middle + bound + 1e-6)
+        return turns[min(near, key=lambda i: _distance(middle, turns[i]))].speaker
+
+
 def speaker_for(word: Word, turns: Sequence[Turn]) -> str:
     """단어와 시간이 가장 많이 겹치는 화자를 고른다.
 
     겹치는 구간이 없으면(화자 분리가 무음으로 본 곳) 단어 중앙과 가장 가까운 구간의 화자,
-    화자 구간이 아예 없으면 DEFAULT_SPEAKER를 돌려준다.
+    화자 구간이 아예 없으면 DEFAULT_SPEAKER를 돌려준다. 단어가 많으면 TurnIndex를 한 번 만들어 쓴다.
     """
-    if not turns:
-        return DEFAULT_SPEAKER
-
-    best = max(turns, key=lambda t: _overlap(word.start, word.end, t.start, t.end))
-    if _overlap(word.start, word.end, best.start, best.end) > 0:
-        return best.speaker
-
-    middle = (word.start + word.end) / 2
-    return min(turns, key=lambda t: _distance(middle, t)).speaker
+    return TurnIndex(turns).speaker_for(word)
 
 
 def phrases(words: Sequence[Word], pause: float = PHRASE_PAUSE) -> list[range]:
@@ -206,7 +236,8 @@ def merge(
             )
 
     ordered = [w for w in sorted(words, key=lambda w: (w.start, w.end)) if w.text.strip()]
-    speakers = [speaker_for(w, turns) for w in ordered]
+    index = TurnIndex(turns)
+    speakers = [index.speaker_for(w) for w in ordered]
     if smooth:
         speakers = smooth_speakers(ordered, speakers)
     if refine is not None and ordered:

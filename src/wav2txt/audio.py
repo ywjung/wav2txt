@@ -12,6 +12,7 @@ afconvert가 없는 환경(macOS 외)에서는 WAV만 받는다.
 from __future__ import annotations
 
 import io
+import math
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +23,7 @@ from typing import BinaryIO
 import numpy as np
 
 SAMPLE_RATE = 16_000
+BLOCK_SECONDS = 600  # 긴 녹음은 이만큼씩 바꿔 메모리를 아낀다 (3시간 44.1kHz 스테레오 WAV: 한꺼번에 13.2GB)
 
 
 class UnsupportedAudioError(ValueError):
@@ -57,23 +59,69 @@ def _convert_to_wav(path: Path) -> np.ndarray:
 def _read_wav(source) -> np.ndarray:
     from scipy.io import wavfile
 
-    try:
+    def read(mmap: bool):
         with warnings.catch_warnings():
             # afconvert 등이 넣는 부가 청크(FLLR, LIST…)는 건너뛰어도 되므로 경고를 숨긴다
             warnings.simplefilter("ignore", wavfile.WavFileWarning)
-            sr, data = wavfile.read(source)
+            return wavfile.read(source, mmap=mmap)
+
+    try:
+        # 파일 경로면 디스크에 둔 채(mmap) 조금씩 읽는다. 24비트처럼 mmap이 안 되는 형식은 한꺼번에 읽는다
+        try:
+            sr, data = read(mmap=isinstance(source, (str, Path)))
+        except ValueError:
+            if not isinstance(source, (str, Path)):
+                raise
+            sr, data = read(mmap=False)
     except ValueError as err:
         raise UnsupportedAudioError(f"WAV 파일을 읽을 수 없습니다 ({err})") from err
 
-    audio = _to_float32(np.asarray(data))
-    if audio.ndim == 2:
-        audio = audio.mean(axis=1)
-    if sr != SAMPLE_RATE and len(audio):
-        import torch
-        import torchaudio.functional as F
+    if len(data) == 0:
+        return np.zeros(0, dtype=np.float32)
+    if sr == SAMPLE_RATE:
+        return _mono_float32(data, 0, len(data))
+    return _resample(data, sr)
 
-        audio = F.resample(torch.from_numpy(np.ascontiguousarray(audio)), sr, SAMPLE_RATE).numpy()
-    return np.ascontiguousarray(audio, dtype=np.float32)
+
+def _mono_float32(data: np.ndarray, a: int, b: int) -> np.ndarray:
+    """data[a:b]를 [-1, 1] float32 mono로 바꾼다(다채널은 평균). 큰 정수 배열을 통째로 float로 바꾸지 않게 나눠 바꾼다."""
+    out = np.empty(b - a, dtype=np.float32)
+    step = 1 << 22
+    for i in range(a, b, step):
+        part = _to_float32(np.asarray(data[i : min(i + step, b)]))
+        out[i - a : i - a + len(part)] = part.mean(axis=1) if part.ndim == 2 else part
+    return out
+
+
+def _resample(data: np.ndarray, rate: int, block_seconds: float = BLOCK_SECONDS) -> np.ndarray:
+    """rate의 WAV 샘플(정수·다채널 그대로) → 16kHz float32 mono.
+
+    긴 소리는 앞뒤 1초씩 겹쳐 블록별로 mono·16kHz로 바꾸고 겹친 부분을 버린다(한꺼번에 바꾼 것과 같은 값).
+    블록 경계를 rate/gcd 샘플의 배수에 맞춰 출력 샘플 위치가 정확히 맞물리게 한다.
+    원래 샘플 속도의 float 사본을 녹음 전체만큼 만들지 않는다(3시간 44.1kHz면 1.9GB).
+    """
+    import torch
+    import torchaudio.functional as F
+
+    n = len(data)
+    g = math.gcd(rate, SAMPLE_RATE)
+    step_in, step_out = rate // g, SAMPLE_RATE // g
+    block = max(1, int(block_seconds * rate) // step_in) * step_in
+    pad = max(1, rate // step_in) * step_in  # 약 1초 (거르개 폭은 수십 샘플)
+    if n <= block + 2 * pad:
+        return F.resample(torch.from_numpy(_mono_float32(data, 0, n)), rate, SAMPLE_RATE).numpy()
+
+    total = math.ceil(n * SAMPLE_RATE / rate)
+    out = np.empty(total, dtype=np.float32)
+    for start in range(0, n, block):
+        end = min(start + block, n)
+        a, b = max(0, start - pad), min(n, end + pad)
+        y = F.resample(torch.from_numpy(_mono_float32(data, a, b)), rate, SAMPLE_RATE).numpy()
+        first = start // step_in * step_out
+        last = total if end == n else end // step_in * step_out
+        skip = (start - a) // step_in * step_out
+        out[first:last] = y[skip : skip + last - first]
+    return out
 
 
 def _to_float32(data: np.ndarray) -> np.ndarray:

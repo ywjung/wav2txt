@@ -194,13 +194,24 @@ class Diarizer:
             out: list[np.ndarray | None] = [None] * len(spans)
             if model is None:
                 return out
-            items = [(i, c) for i, c in ((i, crop(*span)) for i, span in enumerate(spans)) if c is not None]
-            for k in range(0, len(items), batch_size):
-                batch = items[k : k + batch_size]
+
+            def run(batch: list[tuple[int, np.ndarray]]) -> None:
                 waveforms = torch.from_numpy(np.stack([c for _, c in batch]))[:, None, :]
                 vectors = np.asarray(model(waveforms))
                 for (i, _), vector in zip(batch, vectors):
                     out[i] = vector if np.all(np.isfinite(vector)) else None
+
+            # 잘라 낸 소리는 한 묶음씩만 들고 있는다 (3시간 회의 문장 수천 개를 한꺼번에 자르면 창 하나 640KB라 GB 단위가 된다)
+            batch: list[tuple[int, np.ndarray]] = []
+            for i, span in enumerate(spans):
+                c = crop(*span)
+                if c is not None:
+                    batch.append((i, c))
+                if len(batch) == batch_size:
+                    run(batch)
+                    batch = []
+            if batch:
+                run(batch)
             return out
 
         return embed

@@ -90,3 +90,27 @@ def test_without_converter_only_wav_is_accepted(monkeypatch):
     monkeypatch.setattr(audio_mod, "find_converter", lambda: None)
     with pytest.raises(UnsupportedAudioError, match="WAV 파일만"):
         load_audio(io.BytesIO(b"ID3" + b"\0" * 100), filename="a.mp3")
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 22050, 8000])
+def test_long_resample_in_blocks_matches_one_pass(rate):
+    import torch
+    import torchaudio.functional as F
+
+    from wav2txt.audio import _resample
+
+    rng = np.random.default_rng(rate)
+    stereo = (rng.normal(0, 0.2, (int(7.3 * rate), 2)) * 32767).astype(np.int16)
+    whole = F.resample(torch.from_numpy(stereo.astype(np.float32).mean(axis=1) / 32768.0), rate, SAMPLE_RATE).numpy()
+    blocks = _resample(stereo, rate, block_seconds=1.0)  # 1초 블록 + 앞뒤 1초 겹침으로 나눠 바꾼다
+    assert len(blocks) == len(whole)
+    np.testing.assert_allclose(blocks, whole, atol=1e-6)
+
+
+def test_wav_path_is_read_without_loading_all_at_once(tmp_path):
+    # 경로로 읽으면 디스크에 둔 채(mmap) 블록별로 바꾼다. 결과는 파일 객체로 읽은 것과 같다
+    rng = np.random.default_rng(1)
+    stereo = (rng.normal(0, 0.2, (3 * 48000, 2)) * 32767).astype(np.int16)
+    path = tmp_path / "a.wav"
+    wavfile.write(path, 48000, stereo)
+    np.testing.assert_array_equal(load_audio(path), load_audio(wav(stereo, 48000)))

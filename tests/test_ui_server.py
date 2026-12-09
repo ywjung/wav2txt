@@ -4,6 +4,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+from urllib.parse import quote
 from http.server import ThreadingHTTPServer
 
 import numpy as np
@@ -396,3 +398,25 @@ def test_rejects_min_greater_than_max(server):
     base, pipeline = server
     status, body = request(base + "/api/jobs?min_speakers=3&max_speakers=2", data=wav_bytes(1.0))
     assert status == 400 and "최대 화자 수" in json.loads(body)["error"] and pipeline.calls == []
+
+
+def test_upload_is_streamed_to_a_temp_file_that_is_removed(server, monkeypatch):
+    import tempfile
+
+    base, pipeline = server
+    made = []
+    real = tempfile.mkdtemp
+
+    def spy(*args, **kwargs):
+        made.append(Path(real(*args, **kwargs)))
+        return str(made[-1])
+
+    monkeypatch.setattr(tempfile, "mkdtemp", spy)
+    status, body = request(base + "/api/jobs", data=wav_bytes(2.0), headers={"X-Filename": quote("회의 녹음.WAV")})  # 화면처럼 이름을 인코딩해 보낸다
+    assert status == 202
+    job = wait_job(base, json.loads(body)["id"])
+    assert job["status"] == "done" and job["filename"] == "회의 녹음.WAV"
+    assert len(made) == 1 and not made[0].exists()  # 변환이 끝나면 임시 파일을 지운다
+    # 잘못된 옵션으로 거절할 때도 지운다
+    status, _ = request(base + "/api/jobs?num_speakers=abc", data=wav_bytes(1.0))
+    assert status == 400 and len(made) == 2 and not made[1].exists()
