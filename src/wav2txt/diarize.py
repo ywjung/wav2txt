@@ -81,6 +81,37 @@ def _join_touching(turns: list[Turn]) -> list[Turn]:
     return out
 
 
+class SkipSilentEmbedding:
+    """pyannote 임베딩 모델을 감싸, 말이 한 프레임도 없는 (창, 화자 칸)의 목소리 특징은 계산하지 않고 NaN으로 채운다.
+
+    pyannote는 10초 창마다 화자 칸 3개의 특징을 모두 구하는데, 시험 녹음에서 38~51%가 그 창에서 말하지 않은 빈 칸이었다.
+    빈 칸은 화자 묶기에 쓰이지 않고(말한 프레임이 적은 칸은 학습에서 빠지고, 배정에서는 가장 낮은 점수로 덮인다)
+    NaN은 pyannote가 "특징 없음"으로 다루는 값이라, 결과(화자 구간·평균 목소리)는 그대로이고 시간만 준다
+    (10분 녹음 화자 분리 10.5초 → 6.4초, claudedocs 19절).
+    """
+
+    def __init__(self, model: Any) -> None:
+        self.model = model
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "model":  # 초기화 전(복사 등)에 무한 재귀를 막는다
+            raise AttributeError(name)
+        return getattr(self.model, name)
+
+    def __call__(self, waveforms: torch.Tensor, masks: torch.Tensor | None = None) -> np.ndarray:
+        if masks is None:  # 문장 특징(Diarizer.embedder)은 마스크 없이 부른다
+            return self.model(waveforms)
+        keep = masks.sum(dim=1) > 0
+        if bool(keep.all()):
+            return self.model(waveforms, masks=masks)
+        if not bool(keep.any()):
+            return np.full((len(keep), self.model.dimension), np.nan, dtype=np.float32)
+        vectors = np.asarray(self.model(waveforms[keep], masks=masks[keep]))
+        out = np.full((len(keep), vectors.shape[1]), np.nan, dtype=vectors.dtype)
+        out[keep.numpy()] = vectors
+        return out
+
+
 class Diarizer:
     def __init__(self, pipeline_path: Path, device: torch.device) -> None:
         # wav2txt import 시점에 PYANNOTE_METRICS_ENABLED=0 이 설정되어 있다. 한 번 더 확실히 끈다.
@@ -92,6 +123,8 @@ class Diarizer:
         if self.pipeline is None:
             raise RuntimeError(f"화자 분리 모델을 불러오지 못했습니다: {pipeline_path}")
         self.pipeline.to(device)
+        if getattr(self.pipeline, "_embedding", None) is not None:  # pyannote 내부 속성. 없으면 그대로 둔다
+            self.pipeline._embedding = SkipSilentEmbedding(self.pipeline._embedding)
 
     def diarize(
         self,

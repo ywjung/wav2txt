@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from wav2txt.audio import SAMPLE_RATE
-from wav2txt.diarize import EMBED_WINDOW, Diarization, Diarizer, merge_small_speakers
+from wav2txt.diarize import EMBED_WINDOW, Diarization, Diarizer, SkipSilentEmbedding, merge_small_speakers
 from wav2txt.models import Turn
 
 
@@ -95,3 +95,46 @@ def test_merge_never_goes_below_min_speakers():
     assert len(merge_small_speakers(tiny).centroids) == 1
     assert len(merge_small_speakers(tiny, min_speakers=2).centroids) == 2
     assert merge_small_speakers(Diarization([Turn(0.0, 1.0, "A")], {})).turns == [Turn(0.0, 1.0, "A")]
+
+
+class MaskedEmbedding:
+    """pyannote 임베딩 모델 흉내: 특징 = 소리 평균. 받은 묶음 크기를 기록한다."""
+
+    dimension = 1
+
+    def __init__(self):
+        self.batch_sizes = []
+
+    def __call__(self, waveforms: torch.Tensor, masks=None) -> np.ndarray:
+        self.batch_sizes.append(len(waveforms))
+        return waveforms[:, 0, :].mean(dim=1, keepdim=True).numpy()
+
+
+def masked_batch(active: list[bool]):
+    waveforms = torch.arange(len(active), dtype=torch.float32)[:, None, None].repeat(1, 1, 4)
+    masks = torch.tensor([[1.0, 0.0] if a else [0.0, 0.0] for a in active])
+    return waveforms, masks
+
+
+def test_silent_slots_are_not_computed_and_come_back_as_nan():
+    model = MaskedEmbedding()
+    out = SkipSilentEmbedding(model)(*masked_batch([True, False, True, False]))
+    assert model.batch_sizes == [2]
+    assert out[0, 0] == 0.0 and out[2, 0] == 2.0
+    assert np.isnan(out[1]).all() and np.isnan(out[3]).all()
+
+
+def test_all_silent_batch_skips_the_model():
+    model = MaskedEmbedding()
+    out = SkipSilentEmbedding(model)(*masked_batch([False, False]))
+    assert model.batch_sizes == [] and out.shape == (2, 1) and np.isnan(out).all()
+
+
+def test_without_masks_or_silence_the_model_is_called_as_is():
+    model = MaskedEmbedding()
+    wrapper = SkipSilentEmbedding(model)
+    waveforms, masks = masked_batch([True, True])
+    assert wrapper(waveforms, masks).tolist() == [[0.0], [1.0]]
+    assert wrapper(waveforms).tolist() == [[0.0], [1.0]]  # Diarizer.embedder는 마스크 없이 부른다
+    assert model.batch_sizes == [2, 2]
+    assert wrapper.dimension == 1  # 나머지 속성은 원래 모델 것을 그대로 보인다
