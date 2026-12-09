@@ -357,3 +357,42 @@ def test_recording_wav_only_for_finished_live_jobs(server):
     job = json.loads(request(base + "/api/jobs", data=wav_bytes(1.0))[1])
     wait_job(base, job["id"])
     assert request(f"{base}/api/jobs/{job['id']}/recording.wav")[0] == 404
+
+
+# ---------- 다른 사이트에서 온 요청 막기 ----------
+def test_rejects_foreign_host(server):
+    base, _ = server
+    port = base.rsplit(":", 1)[1]
+    assert request(base + "/api/info", headers={"Host": f"evil.example:{port}"})[0] == 403  # DNS 리바인딩
+    assert request(base + "/api/info", headers={"Host": f"localhost:{port}"})[0] == 200
+    assert request(base + "/api/info", headers={"Host": f"[::1]:{port}"})[0] == 200
+
+
+def test_rejects_cross_site_posts(server):
+    base, pipeline = server
+    status, body = request(base + "/api/jobs", data=wav_bytes(1.0), headers={"Origin": "https://evil.example"})
+    assert status == 403 and pipeline.calls == []
+    assert request(base + "/api/live", data=b"", headers={"Origin": "null"})[0] == 403
+    host = base.split("//", 1)[1]
+    assert request(base + "/api/live", data=b"", headers={"Origin": f"http://{host}"})[0] == 201  # 같은 사이트
+    assert request(base + "/api/live", data=b"")[0] == 201  # Origin 없음(명령줄 도구 등)
+
+
+def test_network_mode_accepts_other_host_names_but_not_cross_site_posts():
+    app = App(FakePipeline(), {})
+    app.preload()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, allowed_hosts=None))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_port}"
+    try:
+        assert request(base + "/api/info", headers={"Host": f"192.168.0.5:{httpd.server_port}"})[0] == 200
+        assert request(base + "/api/live", data=b"", headers={"Origin": "https://evil.example"})[0] == 403
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_rejects_min_greater_than_max(server):
+    base, pipeline = server
+    status, body = request(base + "/api/jobs?min_speakers=3&max_speakers=2", data=wav_bytes(1.0))
+    assert status == 400 and "최대 화자 수" in json.loads(body)["error"] and pipeline.calls == []

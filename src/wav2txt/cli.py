@@ -72,6 +72,20 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     output = args.output or args.input.with_suffix(".txt")
 
+    from wav2txt.pipeline import Options  # torch 등 무거운 라이브러리는 불러오지 않는다
+
+    try:  # 모델·오디오를 불러오기 전에 옵션부터 확인한다
+        options = Options(
+            language=None if args.language == "auto" else args.language,
+            num_speakers=args.num_speakers,
+            min_speakers=args.min_speakers,
+            max_speakers=args.max_speakers,
+            transcript_mode=args.transcript_mode,
+        )
+    except ValueError as err:
+        log(str(err))
+        return 2
+
     try:
         paths = find_models(resolve_model_dir(args.model_dir))
     except ModelsNotFoundError as err:
@@ -80,20 +94,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # 무거운 라이브러리는 인자 확인이 끝난 뒤에 불러온다
     from wav2txt.audio import load_audio
-    from wav2txt.pipeline import Options, Wav2TxtPipeline
+    from wav2txt.pipeline import Wav2TxtPipeline
 
     started = time.perf_counter()
     audio = load_audio(args.input)
     pipeline = Wav2TxtPipeline(paths, device=args.device)
     log(f"오디오 {len(audio) / 16000:.1f}초 · 장치 {pipeline.device}")
 
-    options = Options(
-        language=None if args.language == "auto" else args.language,
-        num_speakers=args.num_speakers,
-        min_speakers=args.min_speakers,
-        max_speakers=args.max_speakers,
-        transcript_mode=args.transcript_mode,
-    )
     result = pipeline.run(audio, options, progress=ProgressLog())
     output.write_text(result.txt, encoding="utf-8")
 

@@ -26,6 +26,15 @@ class Options:
     max_speakers: int | None = None
     transcript_mode: str = "verbatim"
 
+    def __post_init__(self) -> None:
+        """잘못된 화자 수는 받아쓰기를 시작하기 전에 알린다 (그대로 두면 받아쓰기를 다 한 뒤 pyannote가 알아보기 어려운 오류를 낸다)."""
+        for name in ("num_speakers", "min_speakers", "max_speakers"):
+            value = getattr(self, name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+                raise ValueError(f"화자 수는 1 이상의 정수여야 합니다 ({name}={value})")
+        if self.min_speakers is not None and self.max_speakers is not None and self.min_speakers > self.max_speakers:
+            raise ValueError(f"최소 화자 수({self.min_speakers})가 최대 화자 수({self.max_speakers})보다 큽니다")
+
 
 @dataclass
 class Result:

@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 import numpy as np
 
@@ -39,6 +39,8 @@ MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양
 MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 가장 오래된 것을 버린다)
 MAX_LIVE_AUDIO_KEPT = 1  # 끝난 마이크 녹음 소리를 화면이 받아 갈 때까지 들고 있을 개수 (2시간이면 int16으로 약 230MB)
 TESTSETS_ENV = "WAV2TXT_TESTSETS_DIR"
+# 이 컴퓨터에서만 열었을 때 받아들일 Host 이름. 다른 이름이면 DNS 리바인딩(외부 웹페이지가 이 서버를 자기 주소처럼 부름)으로 본다
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 TESTSET_FIELDS = ("name", "description", "language", "kind", "duration", "num_speakers", "license", "attribution")
 
 
@@ -330,7 +332,8 @@ class App:
             job.finished = time.time()
 
 
-def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
+def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS) -> type[BaseHTTPRequestHandler]:
+    """allowed_hosts가 None이면(--host로 네트워크에 연 경우) Host 이름은 확인하지 않는다. Origin 확인은 항상 한다."""
     index_file = resources.files("wav2txt.ui").joinpath("index.html")
 
     class Handler(BaseHTTPRequestHandler):
@@ -356,7 +359,25 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def _json(self, status: int, payload: dict[str, Any]) -> None:
             self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
+        def _refuse_foreign(self, post: bool) -> bool:
+            """다른 사이트에서 온 요청이면 403으로 답하고 True.
+
+            - Host가 이 컴퓨터 이름이 아니면 거절: 외부 웹페이지가 DNS 리바인딩으로 이 서버의 대본을 읽어 가지 못하게.
+            - POST에 다른 사이트의 Origin이 붙어 있으면 거절: 다른 웹사이트가 몰래 변환·녹음 요청을 보내지 못하게.
+            """
+            host = self.headers.get("Host") or ""
+            if allowed_hosts is not None and (urlsplit(f"//{host}").hostname or "") not in allowed_hosts:
+                self._json(HTTPStatus.FORBIDDEN, {"error": "이 컴퓨터 주소(127.0.0.1, localhost)로만 접속할 수 있습니다"})
+                return True
+            origin = self.headers.get("Origin")
+            if post and origin is not None and origin.lower() != f"http://{host}".lower():
+                self._json(HTTPStatus.FORBIDDEN, {"error": "다른 사이트에서 온 요청은 받지 않습니다"})
+                return True
+            return False
+
         def do_GET(self) -> None:  # noqa: N802
+            if self._refuse_foreign(post=False):
+                return
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
                 self._send(HTTPStatus.OK, index_file.read_bytes(), "text/html; charset=utf-8")
@@ -390,6 +411,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
 
         def do_POST(self) -> None:  # noqa: N802
+            if self._refuse_foreign(post=True):
+                return
             url = urlparse(self.path)
             if url.path == "/api/live" or url.path.startswith("/api/live/"):
                 self._live(url)
@@ -486,7 +509,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)
     threading.Thread(target=app.preload, daemon=True).start()
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
+    loopback = args.host in ("127.0.0.1", "localhost", "::1")
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(app, LOOPBACK_HOSTS if loopback else None))
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{server.server_port}"
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print(f"[ui] 주의: {args.host}로 열면 같은 네트워크의 다른 컴퓨터도 접속할 수 있습니다.", file=sys.stderr)

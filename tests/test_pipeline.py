@@ -1,6 +1,7 @@
 """Wav2TxtPipeline.run의 흐름을 실제 모델 없이 확인한다."""
 
 import numpy as np
+import pytest
 
 from wav2txt.audio import SAMPLE_RATE
 from wav2txt.diarize import Diarization
@@ -41,3 +42,32 @@ def test_auto_speaker_count_merges_tiny_speaker():
 def test_given_speaker_count_is_respected():
     assert len(run(Options(num_speakers=2)).speakers) == 2
     assert len(run(Options(min_speakers=2)).speakers) == 2
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"num_speakers": 0}, {"num_speakers": -1}, {"min_speakers": 0}, {"max_speakers": 2.5}, {"num_speakers": True},
+     {"min_speakers": 3, "max_speakers": 2}],
+)
+def test_invalid_speaker_counts_are_rejected_up_front(kwargs):
+    with pytest.raises(ValueError):
+        Options(**kwargs)
+
+
+def test_valid_speaker_counts_are_accepted():
+    Options(num_speakers=1)
+    Options(min_speakers=2, max_speakers=2)
+    Options(min_speakers=2)
+
+
+def test_cli_rejects_bad_counts_before_loading_models(tmp_path, monkeypatch, capsys):
+    from wav2txt import cli
+
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(b"RIFF")
+    monkeypatch.setattr(cli, "find_models", lambda *a: pytest.fail("모델을 찾기 전에 멈춰야 합니다"))
+    monkeypatch.setattr(cli, "block_network", lambda: None)  # 진짜로 막으면 이 프로세스의 뒤 테스트(로컬 서버)가 모두 막힌다
+    assert cli.main([str(wav), "--min-speakers", "3", "--max-speakers", "2"]) == 2
+    assert cli.main([str(wav), "--num-speakers", "0"]) == 2
+    err = capsys.readouterr().err
+    assert "최소 화자 수(3)가 최대 화자 수(2)보다 큽니다" in err and "1 이상의 정수" in err
