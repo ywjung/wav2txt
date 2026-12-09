@@ -241,6 +241,7 @@
         </select>
       </label>
       <button class="primary" id="run" disabled>변환 시작</button>
+      <button class="secondary hidden" id="cancel" title="도는 중인 변환을 멈춥니다. 받아쓰기 중이면 지금 구간(최대 10분 분량)을 마친 뒤 멈춥니다">변환 취소</button>
       <button class="secondary" id="reset" title="파일, 옵션, 결과를 처음 상태로 되돌립니다">초기화</button>
       <div class="status" id="status"></div>
     </section>
@@ -486,16 +487,44 @@
     }
   });
 
+  // 기다리는 작업의 취소 버튼. 작업이 끝나거나 취소되면 숨긴다
+  let waitingJob = null;
+  $("cancel").addEventListener("click", async () => {
+    if (!waitingJob) return;
+    $("cancel").disabled = true; $("cancel").textContent = "취소하는 중…";
+    try { await fetch(`/api/jobs/${waitingJob}/cancel`, { method: "POST" }); } catch (e) { /* 다음 확인에서 상태를 본다 */ }
+  });
+  function showCancel(id) {
+    waitingJob = id;
+    const b = $("cancel");
+    b.classList.toggle("hidden", !id); b.disabled = false; b.textContent = "변환 취소";
+  }
+
+  // 작업이 끝날 때까지 진행 상황을 보여 준다. 끝나면 "done", 취소되면 "cancelled"
   async function waitJob(id, beforeShow = null) {
+    showCancel(id);
+    try {
+      return await pollJob(id, beforeShow);
+    } finally {
+      showCancel(null);
+    }
+  }
+  async function pollJob(id, beforeShow) {
     for (;;) {
-      const job = await (await fetch(`/api/jobs/${id}`)).json();
+      const res = await fetch(`/api/jobs/${id}`);
+      const job = await res.json();
+      if (!res.ok) throw new Error(job.error || res.statusText);
+      if (job.status === "cancelled") {
+        setStatus(`변환을 취소했습니다 · ${job.elapsed}초`);
+        return "cancelled";
+      }
       if (job.status === "done") {
         if (beforeShow) await beforeShow();
         const warnings = job.result.warnings || [];
         if (warnings.length) setStatus(escapeHtml(`완료 · ${job.elapsed}초 · 받아쓰기에 실패한 조각 ${warnings.length}개(글자 없이 소리만 남음)\n${warnings.join("\n")}`), true);
         else setStatus(`완료 · ${job.elapsed}초`);
         showResult(job.result);
-        return;
+        return "done";
       }
       if (job.status === "error") throw new Error(job.error);
       setStatus(`<span class="spinner"></span>${escapeHtml(job.stage)} · ${job.elapsed}초`);
@@ -645,7 +674,7 @@
         loaded = true;
       };
       try {
-        await waitJob(job.id, loadRecording);
+        if ((await waitJob(job.id, loadRecording)) === "cancelled") await loadRecording().catch(() => {});  // 화자 붙이기만 취소, 녹음은 받아 둔다
       } catch (e) {
         await loadRecording().catch(() => {});
         throw e;

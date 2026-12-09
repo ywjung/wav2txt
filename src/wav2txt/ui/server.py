@@ -37,7 +37,8 @@ from wav2txt.offline import ModelsNotFoundError, block_network, find_models, res
 
 MAX_UPLOAD_BYTES = 4 * 1024**3  # 4 GiB: WAV 파일 형식의 최대 크기 (44.1kHz 스테레오 16비트로 약 6시간)
 UPLOAD_READ_BYTES = 8 * 1024**2  # 올린 파일을 이만큼씩 받아 임시 파일에 쓴다(메모리에 통째로 두지 않음)
-MAX_JOBS_KEPT = 20
+MAX_JOBS_KEPT = 20  # 끝난 작업 기록을 이만큼 들고 있는다 (기다리거나 도는 작업은 지우지 않는다)
+MAX_PENDING_JOBS = 3  # 차례를 기다리거나 도는 파일 변환 작업의 최대 개수 (3시간 파일이면 변환 하나에 약 5분)
 MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양 (16kHz float32로 약 4분)
 MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 가장 오래된 것을 버린다)
 MAX_LIVE_AUDIO_KEPT = 1  # 끝난 마이크 녹음 소리를 화면이 받아 갈 때까지 들고 있을 개수 (4시간이면 int16으로 약 460MB)
@@ -54,17 +55,27 @@ class PipelineLike(Protocol):
     def attribute(self, audio: Any, words: Any, options: Any, progress: Any = ..., timings: Any = ...) -> Any: ...
 
 
+class JobCancelled(Exception):
+    """화면에서 취소한 작업. 진행 알림(progress)에서 올려 파이프라인을 멈춘다."""
+
+
 @dataclass
 class Job:
     id: str
     filename: str
     options: dict[str, Any]
-    status: str = "queued"  # queued → running → done | error
+    status: str = "queued"  # queued → running → done | error | cancelled
+    kind: str = "file"  # file: 올린 파일 변환, live: 마이크 녹음 마무리
     stage: str = "대기 중"
     created: float = field(default_factory=time.time)
     finished: float | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
+    cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    @property
+    def pending(self) -> bool:
+        return self.status in ("queued", "running")
 
     def to_json(self) -> dict[str, Any]:
         end = self.finished or time.time()
@@ -196,6 +207,8 @@ class App:
         self._jobs_lock = threading.Lock()
         self.live: OrderedDict[str, tuple[Any, Any]] = OrderedDict()  # id → (LiveSession, Options)
         self.live_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 녹음 소리(int16)
+        # 파일 변환은 하나씩: 차례가 온 작업만 소리를 읽는다(기다리는 동안은 임시 파일로만 둠)
+        self._file_turn = threading.Lock()
 
     def preload(self) -> None:
         try:
@@ -211,20 +224,65 @@ class App:
             return None
         return self.testsets_dir / name / "audio.wav"
 
+    def check_capacity(self) -> None:
+        """기다리는 파일 변환이 너무 많으면 ValueError (파일을 받기 전에 확인한다)."""
+        with self._jobs_lock:
+            pending = sum(1 for j in self.jobs.values() if j.pending and j.kind == "file")
+        if pending >= MAX_PENDING_JOBS:
+            raise ValueError(f"변환을 기다리는 작업이 {pending}개라 더 받을 수 없습니다. 하나를 취소하거나 끝난 뒤에 다시 올려 주세요")
+
     def submit(self, upload: Path, filename: str, query: dict[str, list[str]]) -> Job:
         """upload(임시 폴더 안의 파일)를 변환한다. 그 임시 폴더는 작업이 끝나면 지운다(거절할 때는 부른 쪽이 지운다)."""
         options = parse_options(query)  # 잘못된 값은 여기서 ValueError
+        self.check_capacity()
         job = self._new_job(filename, options)
         threading.Thread(target=self._run, args=(job, upload, options), daemon=True).start()
         return job
 
-    def _new_job(self, filename: str, options: Any) -> Job:
-        job = Job(id=uuid.uuid4().hex[:12], filename=filename, options=options.__dict__)
+    def _new_job(self, filename: str, options: Any, kind: str = "file") -> Job:
+        job = Job(id=uuid.uuid4().hex[:12], filename=filename, options=options.__dict__, kind=kind)
         with self._jobs_lock:
             self.jobs[job.id] = job
-            while len(self.jobs) > MAX_JOBS_KEPT:
-                self.jobs.popitem(last=False)
+            # 오래된 기록부터 지우되, 기다리거나 도는 작업은 남긴다(화면이 그 작업을 계속 확인하고 있다)
+            done = [i for i, j in self.jobs.items() if not j.pending]
+            for old in done[: max(0, len(self.jobs) - MAX_JOBS_KEPT)]:
+                del self.jobs[old]
         return job
+
+    def cancel_job(self, job_id: str) -> Job | None:
+        """작업을 취소한다. 기다리던 작업은 바로, 도는 작업은 다음 진행 알림 지점(받아쓰기 10분 구간·화자 분리 묶음)에서 멈춘다."""
+        job = self.jobs.get(job_id)
+        if job is not None and job.pending:
+            job.cancel.set()
+            job.stage = "취소하는 중"
+        return job
+
+    @staticmethod
+    def _progress(job: Job) -> Any:
+        def progress(stage: str) -> None:
+            if job.cancel.is_set():
+                raise JobCancelled
+            job.stage = stage
+
+        return progress
+
+    @staticmethod
+    def _finish(job: Job, work: Any) -> None:
+        """work()를 돌려 작업 상태를 정한다."""
+        try:
+            job.status = "running"
+            work()
+            job.status = "done"
+            job.stage = "완료"
+        except JobCancelled:
+            job.status = "cancelled"
+            job.stage = "취소됨"
+        except Exception as err:  # noqa: BLE001
+            job.status = "error"
+            job.error = f"{type(err).__name__}: {err}"
+            job.stage = "오류"
+        finally:
+            job.finished = time.time()
 
     # ---------- 마이크 실시간 받아쓰기 ----------
     def start_live(self, query: dict[str, list[str]]) -> str:
@@ -269,7 +327,7 @@ class App:
         if entry is None:
             return None
         session, options = entry
-        job = self._new_job("마이크 녹음", options)
+        job = self._new_job("마이크 녹음", options, kind="live")
         threading.Thread(target=self._finish_live, args=(job, session, options), daemon=True).start()
         return job
 
@@ -286,56 +344,48 @@ class App:
         return buffer.getvalue()
 
     def _finish_live(self, job: Job, session: Any, options: Any) -> None:
-        def progress(stage: str) -> None:
-            job.stage = stage
+        progress = self._progress(job)
 
-        try:
-            job.status = "running"
+        def work() -> None:
             job.stage = "남은 말 받아쓰는 중"
             audio = session.finish()
             with self._jobs_lock:  # 화면이 재생·다시 변환에 쓸 녹음 (브라우저가 따로 쌓아 두지 않게 서버가 준다)
                 self.live_audio_kept[job.id] = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
                 while len(self.live_audio_kept) > MAX_LIVE_AUDIO_KEPT:
                     self.live_audio_kept.popitem(last=False)
-            job.stage = "다른 작업이 끝나기를 기다리는 중"
+            progress("다른 작업이 끝나기를 기다리는 중")
             result = self.pipeline.attribute(
                 audio, session.words, options, progress=progress, timings={"transcribe": session.transcribe_seconds}
             )
             job.result = result_to_json(result)
             if session.errors:
                 job.result["warnings"] = session.errors
-            job.status = "done"
-            job.stage = "완료"
-        except Exception as err:  # noqa: BLE001
-            job.status = "error"
-            job.error = f"{type(err).__name__}: {err}"
-            job.stage = "오류"
-        finally:
-            job.finished = time.time()
+
+        self._finish(job, work)
 
     def _run(self, job: Job, upload: Path, options: Any) -> None:
         from wav2txt.audio import load_audio
 
-        def progress(stage: str) -> None:
-            job.stage = stage
+        progress = self._progress(job)
+
+        def work() -> None:
+            job.stage = "다른 작업이 끝나기를 기다리는 중"
+            while not self._file_turn.acquire(timeout=0.2):  # 기다리는 동안에도 취소를 받는다
+                progress("다른 작업이 끝나기를 기다리는 중")
+            try:
+                progress("오디오 읽는 중")
+                audio = load_audio(upload)
+                shutil.rmtree(upload.parent, ignore_errors=True)  # 소리를 읽었으면 원본은 필요 없다(디스크 바로 비움)
+                progress("받아쓰기 준비 중")
+                result = self.pipeline.run(audio, options, progress=progress)
+                job.result = result_to_json(result)
+            finally:
+                self._file_turn.release()
 
         try:
-            job.status = "running"
-            job.stage = "오디오 읽는 중"
-            audio = load_audio(upload)
-            shutil.rmtree(upload.parent, ignore_errors=True)  # 소리를 읽었으면 원본은 필요 없다(디스크 바로 비움)
-            job.stage = "다른 작업이 끝나기를 기다리는 중"
-            result = self.pipeline.run(audio, options, progress=progress)
-            job.result = result_to_json(result)
-            job.status = "done"
-            job.stage = "완료"
-        except Exception as err:  # noqa: BLE001
-            job.status = "error"
-            job.error = f"{type(err).__name__}: {err}"
-            job.stage = "오류"
+            self._finish(job, work)
         finally:
             shutil.rmtree(upload.parent, ignore_errors=True)
-            job.finished = time.time()
 
 
 def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS) -> type[BaseHTTPRequestHandler]:
@@ -435,6 +485,14 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             if url.path == "/api/live" or url.path.startswith("/api/live/"):
                 self._live(url)
                 return
+            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel"]
+            if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "cancel":
+                job = app.cancel_job(parts[3])
+                if job is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
+                else:
+                    self._json(HTTPStatus.ACCEPTED, job.to_json())
+                return
             if url.path != "/api/jobs":
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
                 return
@@ -444,6 +502,14 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 return
             if length > MAX_UPLOAD_BYTES:
                 self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "파일이 너무 큽니다 (최대 4GB)"})
+                return
+            try:  # 기다리는 작업이 많으면 파일을 저장하지 않고 거절한다
+                app.check_capacity()
+            except ValueError as err:
+                left = length  # 보내는 쪽이 응답을 읽을 수 있게 본문은 받아서 버린다
+                while left > 0 and (chunk := self.rfile.read(min(UPLOAD_READ_BYTES, left))):
+                    left -= len(chunk)
+                self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": str(err)})
                 return
             filename = unquote(self.headers.get("X-Filename") or "audio.wav")
             folder = Path(tempfile.mkdtemp(prefix="wav2txt-upload-"))

@@ -29,6 +29,9 @@ class FakePipeline:
     def run(self, audio, options, progress=lambda s: None):
         self.calls.append((len(audio), options))
         progress("받아쓰는 중")
+        gate = getattr(self, "gate", None)  # 긴 작업 흉내: gate가 열릴 때까지 진행 알림을 계속 보낸다
+        while gate is not None and not gate.wait(0.02):
+            progress("화자 분리 중 · 목소리 특징 추출 40%")
         w1, w2 = Word("안녕하세요", 0.1, 0.6), Word("네", 0.8, 1.0)
         return Result(
             utterances=[Utterance("화자1", 0.1, 0.6, "안녕하세요", (w1,)), Utterance("화자2", 0.8, 1.0, "네", (w2,))],
@@ -101,7 +104,7 @@ def test_job_roundtrip(server):
 
     for _ in range(50):
         job = json.loads(request(f"{base}/api/jobs/{job['id']}")[1])
-        if job["status"] in ("done", "error"):
+        if job["status"] in ("done", "error", "cancelled"):
             break
         time.sleep(0.05)
     assert job["status"] == "done", job["error"]
@@ -147,7 +150,7 @@ def test_broken_audio_reports_error(server):
     job = json.loads(request(base + "/api/jobs", data=b"not audio at all")[1])
     for _ in range(50):
         job = json.loads(request(f"{base}/api/jobs/{job['id']}")[1])
-        if job["status"] in ("done", "error"):
+        if job["status"] in ("done", "error", "cancelled"):
             break
         time.sleep(0.05)
     assert job["status"] == "error" and job["error"]
@@ -253,7 +256,7 @@ def speech_bytes(rate=16000) -> bytes:
 def wait_job(base, job_id):
     for _ in range(50):
         job = json.loads(request(f"{base}/api/jobs/{job_id}")[1])
-        if job["status"] in ("done", "error"):
+        if job["status"] in ("done", "error", "cancelled"):
             return job
         time.sleep(0.05)
     raise AssertionError("작업이 끝나지 않았습니다")
@@ -420,3 +423,74 @@ def test_upload_is_streamed_to_a_temp_file_that_is_removed(server, monkeypatch):
     # 잘못된 옵션으로 거절할 때도 지운다
     status, _ = request(base + "/api/jobs?num_speakers=abc", data=wav_bytes(1.0))
     assert status == 400 and len(made) == 2 and not made[1].exists()
+
+
+# ---------- 긴 작업 취소 · 대기 ----------
+def submit_job(base, seconds=1.0):
+    status, body = request(base + "/api/jobs", data=wav_bytes(seconds))
+    return status, json.loads(body)
+
+
+def wait_status(base, job_id, wanted):
+    for _ in range(100):
+        job = json.loads(request(f"{base}/api/jobs/{job_id}")[1])
+        if job["status"] == wanted:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"{wanted} 상태가 되지 않았습니다: {job['status']} / {job['stage']}")
+
+
+def test_cancel_running_and_waiting_jobs(server, monkeypatch):
+    base, pipeline = server
+    pipeline.gate = threading.Event()
+    loads = []
+    import wav2txt.audio as audio_module
+
+    real_load = audio_module.load_audio
+    monkeypatch.setattr(audio_module, "load_audio", lambda path: loads.append(path) or real_load(path))
+    _, running = submit_job(base)
+    _, waiting = submit_job(base, seconds=2.0)
+    wait_status(base, running["id"], "running")
+    time.sleep(0.1)
+    assert len(loads) == 1  # 기다리는 작업은 아직 소리를 읽지 않는다(임시 파일로만 둔다)
+
+    status, body = request(f"{base}/api/jobs/{waiting['id']}/cancel", data=b"")
+    assert status == 202
+    assert wait_status(base, waiting["id"], "cancelled")["stage"] == "취소됨"
+    request(f"{base}/api/jobs/{running['id']}/cancel", data=b"")
+    job = wait_status(base, running["id"], "cancelled")  # 도는 작업은 다음 진행 알림에서 멈춘다
+    assert job["result"] is None
+    assert len(loads) == 1 and len(pipeline.calls) == 1  # 취소한 대기 작업은 읽지도 돌리지도 않았다
+
+    pipeline.gate.set()  # 취소 뒤에도 다음 작업은 정상으로 돈다
+    _, again = submit_job(base)
+    assert wait_job(base, again["id"])["status"] == "done"
+    assert request(f"{base}/api/jobs/nope/cancel", data=b"")[0] == 404
+
+
+def test_too_many_waiting_jobs_are_refused(server):
+    from wav2txt.ui.server import MAX_PENDING_JOBS
+
+    base, pipeline = server
+    pipeline.gate = threading.Event()
+    jobs = [submit_job(base)[1] for _ in range(MAX_PENDING_JOBS)]
+    status, body = submit_job(base)
+    assert status == 429 and "기다리는 작업" in body["error"]
+    request(f"{base}/api/jobs/{jobs[-1]['id']}/cancel", data=b"")
+    wait_status(base, jobs[-1]["id"], "cancelled")
+    status, extra = submit_job(base)  # 하나를 취소하면 다시 받는다
+    assert status == 202
+    pipeline.gate.set()
+    for job in jobs[:-1] + [extra]:
+        assert wait_job(base, job["id"])["status"] == "done"
+
+
+def test_old_records_never_drop_a_waiting_job():
+    from wav2txt.pipeline import Options
+    from wav2txt.ui.server import MAX_JOBS_KEPT
+
+    app = App(FakePipeline(), {})
+    first = app._new_job("a.wav", Options())  # 기다리는 작업
+    for _ in range(MAX_JOBS_KEPT + 5):
+        app._new_job("b.wav", Options()).status = "done"
+    assert first.id in app.jobs and len(app.jobs) == MAX_JOBS_KEPT  # 가장 오래됐어도 기다리는 작업은 남는다
