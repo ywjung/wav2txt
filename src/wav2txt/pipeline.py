@@ -109,6 +109,11 @@ class Wav2TxtPipeline:
                 max_speakers=options.max_speakers,
                 progress=lambda step: progress(f"화자 분리 중 · {step}"),
             )
+            if options.num_speakers is None:
+                from wav2txt.diarize import merge_small_speakers
+
+                # 자동으로 정한 화자 수에서, 말이 아주 적은 가짜 화자를 가장 비슷한 화자에 합친다
+                diarization = merge_small_speakers(diarization, min_speakers=options.min_speakers or 1)
             turns = diarization.turns
 
             # 문장마다 목소리 특징으로 화자를 다시 확인한다 (화자 분리 시간에 포함)

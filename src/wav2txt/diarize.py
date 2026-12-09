@@ -20,12 +20,65 @@ STEP_NAMES = {"segmentation": "말소리 구간 찾기", "embeddings": "목소�
 EMBED_WINDOW = 10.0  # 초
 MIN_EMBED_SECONDS = 0.5  # 이보다 짧은 구간은 특징을 구하지 않는다
 
+# 화자 수를 자동으로 정할 때, 말한 시간이 이보다 적은 화자(두 조건 모두)는 실제 사람이 아니라
+# 한 사람이 쪼개진 것으로 보고 평균 목소리가 가장 가까운 화자에 합친다 (claudedocs 16절).
+SMALL_SPEAKER_SECONDS = 10.0
+SMALL_SPEAKER_SHARE = 0.03  # 전체 말 시간 대비
+
 
 @dataclass
 class Diarization:
     turns: list[Turn]
     # 화자 라벨 → 그 화자의 평균 목소리 특징 (pyannote가 화자를 묶을 때 쓴 중심값). 없으면 빈 dict
     centroids: dict[str, np.ndarray] = field(default_factory=dict)
+
+
+def _cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
+    return 1.0 - float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+
+
+def merge_small_speakers(
+    diarization: Diarization,
+    min_speakers: int = 1,
+    max_seconds: float = SMALL_SPEAKER_SECONDS,
+    max_share: float = SMALL_SPEAKER_SHARE,
+) -> Diarization:
+    """말한 시간이 아주 적은 화자를 평균 목소리가 가장 가까운 화자에 합친다.
+
+    화자 수를 자동으로 정하면 한 사람의 짧은 말 몇 조각이 따로 화자 하나가 되곤 한다.
+    평균 목소리 거리만으로는 이런 가짜 화자와 목소리가 비슷한 실제 두 사람을 가를 수 없어서
+    (시험 녹음에서 가짜 화자 0.59, 실제 두 사람 0.51), 말한 시간이 max_seconds초 미만이면서
+    전체의 max_share 미만인 화자만 합친다. 가장 적게 말한 화자부터 하나씩 합치고, min_speakers명 아래로는 줄이지 않는다.
+    합친 화자는 centroids에서도 빠지므로 뒤의 문장 단위 확인이 그 화자로 옮기지 않는다.
+    """
+    turns = list(diarization.turns)
+    centroids = dict(diarization.centroids)
+    while len(centroids) > max(min_speakers, 1):
+        seconds = {spk: 0.0 for spk in centroids}
+        for t in turns:
+            if t.speaker in seconds:
+                seconds[t.speaker] += t.end - t.start
+        total = sum(t.end - t.start for t in turns)
+        small = min(seconds, key=seconds.__getitem__)
+        if total <= 0 or seconds[small] >= max_seconds or seconds[small] / total >= max_share:
+            break
+        target_vector = centroids.pop(small)
+        target = min(centroids, key=lambda spk: _cosine_distance(target_vector, centroids[spk]))
+        turns = [Turn(t.start, t.end, target) if t.speaker == small else t for t in turns]
+    if len(centroids) == len(diarization.centroids):
+        return diarization
+    return Diarization(_join_touching(turns), centroids)
+
+
+def _join_touching(turns: list[Turn]) -> list[Turn]:
+    """시간 순으로 맞닿은 같은 화자 구간을 하나로 잇는다 (합친 뒤 생기는 이음매 정리)."""
+    out: list[Turn] = []
+    for t in sorted(turns, key=lambda t: t.start):
+        if out and out[-1].speaker == t.speaker and t.start - out[-1].end <= 1e-6:
+            out[-1] = Turn(out[-1].start, max(out[-1].end, t.end), t.speaker)
+        else:
+            out.append(t)
+    return out
 
 
 class Diarizer:
