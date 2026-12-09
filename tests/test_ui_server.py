@@ -18,6 +18,8 @@ from wav2txt.ui.server import App, make_handler, speech_spans
 class FakePipeline:
     def __init__(self):
         self.calls = []
+        self.chunks = []
+        self.attributed = []
 
     def load(self, progress=None):
         return {}
@@ -33,6 +35,20 @@ class FakePipeline:
             duration=len(audio) / 16000,
             timings={"load_asr": 9.0, "transcribe": 0.5, "diarize": 0.5},
         )
+
+
+    def transcribe_chunk(self, audio, options):
+        self.chunks.append((len(audio), options))
+        if getattr(self, "fail_next_chunk", False):
+            self.fail_next_chunk = False
+            raise RuntimeError("MPS out of memory")
+        return [Word("안녕하세요.", 0.3, 0.8)]
+
+    def attribute(self, audio, words, options, progress=lambda s: None, timings=None):
+        self.attributed.append((len(audio), list(words), options, timings))
+        utterances = [Utterance("화자1", w.start, w.end, w.text, (w,)) for w in words]
+        return Result(utterances, list(words), [Turn(0.0, len(audio) / 16000, "화자1")], len(audio) / 16000,
+                      {**(timings or {}), "diarize": 0.1})
 
 
 def wav_bytes(seconds=1.0, sr=44100) -> bytes:
@@ -221,3 +237,123 @@ def test_speech_spans_follow_transcript_words():
 
 def test_speech_spans_without_word_times_use_utterance():
     assert speech_spans([Utterance("A", 1.0, 2.0, "텍스트")]) == [{"speaker": "A", "start": 1.0, "end": 2.0}]
+
+
+# ---------- 마이크 실시간 받아쓰기 ----------
+def speech_bytes(rate=16000) -> bytes:
+    """조용함 0.5초 + 소리 1초 + 조용함 1초 (float32 little-endian)."""
+    t = np.arange(rate) / rate
+    tone = 0.1 * np.sin(2 * np.pi * 220 * t)
+    audio = np.concatenate([np.zeros(rate // 2), tone, np.zeros(rate)]).astype("<f4")
+    return audio.tobytes()
+
+
+def wait_job(base, job_id):
+    for _ in range(50):
+        job = json.loads(request(f"{base}/api/jobs/{job_id}")[1])
+        if job["status"] in ("done", "error"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError("작업이 끝나지 않았습니다")
+
+
+def test_live_roundtrip(server):
+    base, pipeline = server
+    status, body = request(base + "/api/live?language=en&num_speakers=3", data=b"")
+    assert status == 201
+    live_id = json.loads(body)["id"]
+
+    status, body = request(f"{base}/api/live/{live_id}/audio?rate=16000", data=speech_bytes())
+    assert status == 200
+    reply = json.loads(body)
+    assert reply["duration"] == 2.5
+    assert len(reply["lines"]) == 1 and reply["lines"][0]["text"] == "안녕하세요."
+    assert reply["lines"][0]["start"] == pytest.approx(0.5)  # 조각 시작(0.5초 - 앞 여유 0.3초) + 단어 시간(0.3초)
+    assert pipeline.chunks[0][1].language == "en"
+
+    status, body = request(f"{base}/api/live/{live_id}/finish", data=b"")
+    assert status == 202
+    job = wait_job(base, json.loads(body)["id"])
+    assert job["status"] == "done", job["error"]
+    assert job["filename"] == "마이크 녹음"
+    assert job["result"]["utterances"][0]["text"] == "안녕하세요."
+    samples, words, options, timings = pipeline.attributed[0]
+    assert samples == 40000 and len(words) == 1 and options.num_speakers == 3 and "transcribe" in timings
+
+    # 녹음 WAV는 서버가 한 번 준다 (16kHz mono 16bit)
+    status, body = request(f"{base}/api/jobs/{job['id']}/recording.wav")
+    assert status == 200
+    rate, data = wavfile.read(io.BytesIO(body))
+    assert rate == 16000 and data.dtype == np.int16 and len(data) == 40000
+    assert request(f"{base}/api/jobs/{job['id']}/recording.wav")[0] == 404
+
+    # 끝난 녹음에는 더 보낼 수 없다
+    assert request(f"{base}/api/live/{live_id}/audio", data=speech_bytes())[0] == 404
+    assert request(f"{base}/api/live/{live_id}/finish", data=b"")[0] == 404
+
+
+def test_live_resamples_other_rates(server):
+    base, pipeline = server
+    live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    reply = json.loads(request(f"{base}/api/live/{live_id}/audio?rate=48000", data=speech_bytes(48000))[1])
+    assert reply["duration"] == 2.5 and len(reply["lines"]) == 1
+
+
+def test_live_rejects_bad_input(server):
+    base, _ = server
+    live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    assert request(f"{base}/api/live/{live_id}/audio", data=b"abc")[0] == 400  # float32 배수가 아님
+    assert request(f"{base}/api/live/{live_id}/audio", data=np.array([np.nan], "<f4").tobytes())[0] == 400
+    assert request(f"{base}/api/live/{live_id}/audio?rate=10", data=speech_bytes())[0] == 400
+    assert request(f"{base}/api/live/{live_id}/audio?rate=x", data=speech_bytes())[0] == 400
+    assert request(f"{base}/api/live/nope/audio", data=speech_bytes())[0] == 404
+    assert request(f"{base}/api/live/{live_id}/other", data=b"")[0] == 404
+    assert request(base + "/api/live?num_speakers=0", data=b"")[0] == 400
+
+
+def test_live_needs_ready_model():
+    app = App(FakePipeline(), {})
+    with pytest.raises(ValueError):
+        app.start_live({})
+
+
+def test_only_recent_live_sessions_are_kept(server):
+    base, _ = server
+    ids = [json.loads(request(base + "/api/live", data=b"")[1])["id"] for _ in range(3)]
+    assert request(f"{base}/api/live/{ids[0]}/audio", data=speech_bytes())[0] == 404
+    assert request(f"{base}/api/live/{ids[2]}/audio", data=speech_bytes())[0] == 200
+
+
+def test_live_chunk_failure_is_reported_without_losing_audio(server):
+    base, pipeline = server
+    live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    pipeline.fail_next_chunk = True
+    status, body = request(f"{base}/api/live/{live_id}/audio", data=speech_bytes())
+    assert status == 200  # 실패를 알리되 연결은 정상으로 끝낸다(브라우저가 같은 소리를 다시 보내지 않게)
+    reply = json.loads(body)
+    assert reply["lines"] == [] and "MPS out of memory" in reply["errors"][0] and reply["duration"] == 2.5
+    reply = json.loads(request(f"{base}/api/live/{live_id}/audio", data=speech_bytes())[1])
+    assert len(reply["lines"]) == 1 and reply["errors"] == [] and reply["duration"] == 5.0
+    job = wait_job(base, json.loads(request(f"{base}/api/live/{live_id}/finish", data=b"")[1])["id"])
+    assert job["status"] == "done" and len(job["result"]["warnings"]) == 1
+
+
+def test_live_unexpected_error_still_answers(server, monkeypatch):
+    base, _ = server
+    live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    # 핸들러 안의 예상 못 한 오류도 응답 없이 끊지 않고 500 JSON으로 답한다
+    from wav2txt.ui import server as server_module
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(server_module.App, "live_audio", boom)
+    status, body = request(f"{base}/api/live/{live_id}/audio", data=speech_bytes())
+    assert status == 500 and "boom" in json.loads(body)["error"]
+
+
+def test_recording_wav_only_for_finished_live_jobs(server):
+    base, _ = server
+    job = json.loads(request(base + "/api/jobs", data=wav_bytes(1.0))[1])
+    wait_job(base, job["id"])
+    assert request(f"{base}/api/jobs/{job['id']}/recording.wav")[0] == 404

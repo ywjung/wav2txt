@@ -28,10 +28,16 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qs, unquote, urlparse
 
+import numpy as np
+
+from wav2txt.audio import SAMPLE_RATE
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 
 MAX_UPLOAD_BYTES = 1024**3  # 1 GiB
 MAX_JOBS_KEPT = 20
+MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양 (16kHz float32로 약 4분)
+MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 가장 오래된 것을 버린다)
+MAX_LIVE_AUDIO_KEPT = 1  # 끝난 마이크 녹음 소리를 화면이 받아 갈 때까지 들고 있을 개수 (2시간이면 int16으로 약 230MB)
 TESTSETS_ENV = "WAV2TXT_TESTSETS_DIR"
 TESTSET_FIELDS = ("name", "description", "language", "kind", "duration", "num_speakers", "license", "attribution")
 
@@ -39,6 +45,8 @@ TESTSET_FIELDS = ("name", "description", "language", "kind", "duration", "num_sp
 class PipelineLike(Protocol):
     def load(self, progress: Any = ...) -> dict[str, float]: ...
     def run(self, audio: Any, options: Any, progress: Any = ...) -> Any: ...
+    def transcribe_chunk(self, audio: Any, options: Any) -> Any: ...
+    def attribute(self, audio: Any, words: Any, options: Any, progress: Any = ..., timings: Any = ...) -> Any: ...
 
 
 @dataclass
@@ -181,6 +189,8 @@ class App:
         self.model_error: str | None = None
         self.jobs: OrderedDict[str, Job] = OrderedDict()
         self._jobs_lock = threading.Lock()
+        self.live: OrderedDict[str, tuple[Any, Any]] = OrderedDict()  # id → (LiveSession, Options)
+        self.live_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 녹음 소리(int16)
 
     def preload(self) -> None:
         try:
@@ -198,13 +208,104 @@ class App:
 
     def submit(self, data: bytes, filename: str, query: dict[str, list[str]]) -> Job:
         options = parse_options(query)  # 잘못된 값은 여기서 ValueError
+        job = self._new_job(filename, options)
+        threading.Thread(target=self._run, args=(job, data, options), daemon=True).start()
+        return job
+
+    def _new_job(self, filename: str, options: Any) -> Job:
         job = Job(id=uuid.uuid4().hex[:12], filename=filename, options=options.__dict__)
         with self._jobs_lock:
             self.jobs[job.id] = job
             while len(self.jobs) > MAX_JOBS_KEPT:
                 self.jobs.popitem(last=False)
-        threading.Thread(target=self._run, args=(job, data, options), daemon=True).start()
         return job
+
+    # ---------- 마이크 실시간 받아쓰기 ----------
+    def start_live(self, query: dict[str, list[str]]) -> str:
+        from wav2txt.live import LiveSession
+
+        if self.model_status != "ready":
+            raise ValueError("모델이 아직 준비되지 않았습니다")
+        options = parse_options(query)
+        session = LiveSession(lambda audio: self.pipeline.transcribe_chunk(audio, options))
+        with self._jobs_lock:
+            self.live[session.id] = (session, options)
+            while len(self.live) > MAX_LIVE_SESSIONS:
+                self.live.popitem(last=False)
+        return session.id
+
+    def live_audio(self, session_id: str, data: bytes, rate: int) -> dict[str, Any] | None:
+        """마이크 소리(float32 little-endian, mono)를 받아 새로 받아쓴 줄을 돌려준다. 없는 녹음이면 None."""
+        entry = self.live.get(session_id)
+        if entry is None:
+            return None
+        if len(data) % 4:
+            raise ValueError("소리 데이터 길이가 4바이트(float32)의 배수가 아닙니다")
+        samples = np.frombuffer(data, dtype="<f4").astype(np.float32)
+        if not np.all(np.isfinite(samples)):
+            raise ValueError("소리 데이터에 숫자가 아닌 값이 있습니다")
+        if rate != SAMPLE_RATE:
+            if not 8000 <= rate <= 192000:
+                raise ValueError("rate는 8000~192000 사이여야 합니다")
+            import torch
+            import torchaudio.functional as F
+
+            samples = F.resample(torch.from_numpy(samples), rate, SAMPLE_RATE).numpy()
+        session = entry[0]
+        failed = len(session.errors)
+        lines = session.feed(samples)
+        return {"lines": lines, "duration": round(session.duration, 2), "errors": session.errors[failed:]}
+
+    def finish_live(self, session_id: str) -> Job | None:
+        """녹음을 마치고, 남은 받아쓰기와 화자 분리를 작업(Job)으로 돌린다. 없는 녹음이면 None."""
+        with self._jobs_lock:
+            entry = self.live.pop(session_id, None)
+        if entry is None:
+            return None
+        session, options = entry
+        job = self._new_job("마이크 녹음", options)
+        threading.Thread(target=self._finish_live, args=(job, session, options), daemon=True).start()
+        return job
+
+    def live_recording_wav(self, job_id: str) -> bytes | None:
+        """끝난 마이크 녹음의 WAV(16kHz mono 16bit). 받아 가면 버린다."""
+        with self._jobs_lock:
+            audio = self.live_audio_kept.pop(job_id, None)
+        if audio is None:
+            return None
+        from scipy.io import wavfile
+
+        buffer = io.BytesIO()
+        wavfile.write(buffer, SAMPLE_RATE, audio)
+        return buffer.getvalue()
+
+    def _finish_live(self, job: Job, session: Any, options: Any) -> None:
+        def progress(stage: str) -> None:
+            job.stage = stage
+
+        try:
+            job.status = "running"
+            job.stage = "남은 말 받아쓰는 중"
+            audio = session.finish()
+            with self._jobs_lock:  # 화면이 재생·다시 변환에 쓸 녹음 (브라우저가 따로 쌓아 두지 않게 서버가 준다)
+                self.live_audio_kept[job.id] = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
+                while len(self.live_audio_kept) > MAX_LIVE_AUDIO_KEPT:
+                    self.live_audio_kept.popitem(last=False)
+            job.stage = "다른 작업이 끝나기를 기다리는 중"
+            result = self.pipeline.attribute(
+                audio, session.words, options, progress=progress, timings={"transcribe": session.transcribe_seconds}
+            )
+            job.result = result_to_json(result)
+            if session.errors:
+                job.result["warnings"] = session.errors
+            job.status = "done"
+            job.stage = "완료"
+        except Exception as err:  # noqa: BLE001
+            job.status = "error"
+            job.error = f"{type(err).__name__}: {err}"
+            job.stage = "오류"
+        finally:
+            job.finished = time.time()
 
     def _run(self, job: Job, data: bytes, options: Any) -> None:
         from wav2txt.audio import load_audio
@@ -236,9 +337,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         server_version = "wav2txt-ui"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # 진행 상황 조회(GET /api/jobs/<id>) 로그는 너무 많아 생략한다.
+            # 진행 상황 조회(GET /api/jobs/<id>)와 마이크 소리(POST /api/live/<id>/audio) 로그는 너무 많아 생략한다.
             # send_error()는 args에 HTTPStatus를 넘기므로 문자열로 바꿔서 확인한다.
-            if args and "/api/jobs/" in str(args[0]):
+            line = str(args[0]) if args else ""
+            if "/api/jobs/" in line or ("/api/live/" in line and "/audio" in line):
                 return
             sys.stderr.write(f"[ui] {format % args}\n")
 
@@ -272,6 +374,12 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "시험 녹음을 찾을 수 없습니다"})
                 else:
                     self._send(HTTPStatus.OK, audio.read_bytes(), "audio/wav")
+            elif path.startswith("/api/jobs/") and path.endswith("/recording.wav"):
+                wav = app.live_recording_wav(path.split("/")[3])
+                if wav is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "녹음을 찾을 수 없습니다"})
+                else:
+                    self._send(HTTPStatus.OK, wav, "audio/wav")
             elif path.startswith("/api/jobs/"):
                 job = app.jobs.get(path.rsplit("/", 1)[-1])
                 if job is None:
@@ -283,6 +391,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             url = urlparse(self.path)
+            if url.path == "/api/live" or url.path.startswith("/api/live/"):
+                self._live(url)
+                return
             if url.path != "/api/jobs":
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
                 return
@@ -301,6 +412,36 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
                 return
             self._json(HTTPStatus.ACCEPTED, job.to_json())
+
+        def _live(self, url: Any) -> None:
+            parts = url.path.split("/")  # ["", "api", "live", <id>, <action>]
+            query = parse_qs(url.query)
+            try:
+                if len(parts) == 3:
+                    self._json(HTTPStatus.CREATED, {"id": app.start_live(query)})
+                elif len(parts) == 5 and parts[4] == "audio":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length > MAX_LIVE_CHUNK_BYTES:
+                        self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "한 번에 보낸 소리가 너무 깁니다"})
+                        return
+                    data = self.rfile.read(length) if length > 0 else b""
+                    reply = app.live_audio(parts[3], data, int(query.get("rate", [SAMPLE_RATE])[0]))
+                    if reply is None:
+                        self._json(HTTPStatus.NOT_FOUND, {"error": "녹음을 찾을 수 없습니다"})
+                    else:
+                        self._json(HTTPStatus.OK, reply)
+                elif len(parts) == 5 and parts[4] == "finish":
+                    job = app.finish_live(parts[3])
+                    if job is None:
+                        self._json(HTTPStatus.NOT_FOUND, {"error": "녹음을 찾을 수 없습니다"})
+                    else:
+                        self._json(HTTPStatus.ACCEPTED, job.to_json())
+                else:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
+            except ValueError as err:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
+            except Exception as err:  # noqa: BLE001  응답 없이 끊으면 브라우저가 같은 소리를 다시 보낸다
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(err).__name__}: {err}"})
 
     return Handler
 

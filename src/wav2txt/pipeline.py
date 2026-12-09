@@ -86,7 +86,6 @@ class Wav2TxtPipeline:
     def run(self, audio: np.ndarray, options: Options = Options(), progress: Progress = _noop) -> Result:
         with self._lock:
             timings = self.load(progress)
-            duration = duration_seconds(audio)
             if len(audio) == 0:
                 return Result([], [], [], 0.0, timings)
 
@@ -99,32 +98,62 @@ class Wav2TxtPipeline:
                 progress=lambda done, total: progress(f"받아쓰는 중 ({done}/{total})" if total > 1 else "받아쓰는 중"),
             )
             timings["transcribe"] = time.perf_counter() - t
+            return self._attribute(audio, words, options, progress, timings)
 
-            progress("화자 분리 중")
-            t = time.perf_counter()
-            diarization = self._diarizer.diarize(
-                audio,
-                num_speakers=options.num_speakers,
-                min_speakers=options.min_speakers,
-                max_speakers=options.max_speakers,
-                progress=lambda step: progress(f"화자 분리 중 · {step}"),
-            )
-            if options.num_speakers is None:
-                from wav2txt.diarize import merge_small_speakers
+    def transcribe_chunk(self, audio: np.ndarray, options: Options = Options()) -> list[Word]:
+        """마이크 실시간 받아쓰기: 짧은 조각 하나를 받아쓴다(단어 시간은 조각 시작 기준). 화자는 붙이지 않는다."""
+        with self._lock:
+            self.load()
+            if len(audio) == 0:
+                return []
+            _, words = self._transcriber.transcribe(audio, language=options.language, transcript_mode=options.transcript_mode)
+            return words
 
-                # 자동으로 정한 화자 수에서, 말이 아주 적은 가짜 화자를 가장 비슷한 화자에 합친다
-                diarization = merge_small_speakers(diarization, min_speakers=options.min_speakers or 1)
-            turns = diarization.turns
+    def attribute(
+        self,
+        audio: np.ndarray,
+        words: list[Word],
+        options: Options = Options(),
+        progress: Progress = _noop,
+        timings: dict[str, float] | None = None,
+    ) -> Result:
+        """이미 받아쓴 단어(마이크 실시간 받아쓰기)에 녹음 전체의 화자 분리로 화자를 붙인다."""
+        with self._lock:
+            timings = {**self.load(progress), **(timings or {})}
+            if len(audio) == 0:
+                return Result([], [], [], 0.0, timings)
+            return self._attribute(audio, words, options, progress, timings)
 
-            # 문장마다 목소리 특징으로 화자를 다시 확인한다 (화자 분리 시간에 포함)
-            refine = None
-            if diarization.centroids:
-                progress("화자 분리 중 · 문장별 화자 확인")
-                embed = self._diarizer.embedder(audio)
-                refine = lambda ws, sp: reassign_sentences(ws, sp, embed, diarization.centroids)  # noqa: E731
-            raw = merge(words, turns, refine=refine)
-            timings["diarize"] = time.perf_counter() - t
-            names = speaker_name_map(raw, turns)
-            utterances = [replace(u, speaker=names[u.speaker]) for u in raw]
-            turns = [replace(t, speaker=names[t.speaker]) for t in turns]
-            return Result(utterances, words, turns, duration, timings)
+    def _attribute(
+        self, audio: np.ndarray, words: list[Word], options: Options, progress: Progress, timings: dict[str, float]
+    ) -> Result:
+        duration = duration_seconds(audio)
+
+        progress("화자 분리 중")
+        t = time.perf_counter()
+        diarization = self._diarizer.diarize(
+            audio,
+            num_speakers=options.num_speakers,
+            min_speakers=options.min_speakers,
+            max_speakers=options.max_speakers,
+            progress=lambda step: progress(f"화자 분리 중 · {step}"),
+        )
+        if options.num_speakers is None:
+            from wav2txt.diarize import merge_small_speakers
+
+            # 자동으로 정한 화자 수에서, 말이 아주 적은 가짜 화자를 가장 비슷한 화자에 합친다
+            diarization = merge_small_speakers(diarization, min_speakers=options.min_speakers or 1)
+        turns = diarization.turns
+
+        # 문장마다 목소리 특징으로 화자를 다시 확인한다 (화자 분리 시간에 포함)
+        refine = None
+        if diarization.centroids:
+            progress("화자 분리 중 · 문장별 화자 확인")
+            embed = self._diarizer.embedder(audio)
+            refine = lambda ws, sp: reassign_sentences(ws, sp, embed, diarization.centroids)  # noqa: E731
+        raw = merge(words, turns, refine=refine)
+        timings["diarize"] = time.perf_counter() - t
+        names = speaker_name_map(raw, turns)
+        utterances = [replace(u, speaker=names[u.speaker]) for u in raw]
+        turns = [replace(t, speaker=names[t.speaker]) for t in turns]
+        return Result(utterances, words, turns, duration, timings)

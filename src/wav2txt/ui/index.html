@@ -140,6 +140,22 @@
 
   pre.txt { background: var(--bg); padding: 12px; border-radius: 8px; white-space: pre-wrap; font-size: 13px; max-height: 360px; overflow: auto; margin: 0; }
   details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 12px 0 8px; }
+  .mic { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .mic > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  button.rec { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  button.rec.on { border-color: var(--danger); color: var(--danger); }
+  .rec .dot { background: var(--danger); }
+  .rec.on .dot { animation: blink 1s steps(2, start) infinite; }
+  @keyframes blink { to { visibility: hidden; } }
+  .hint.tip { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--warn-bg); border: 1px solid var(--warn-line); }
+  .hint.tip strong { color: var(--warn); font-weight: 600; }
+  .meter { height: 4px; background: var(--bg); border-radius: 2px; margin-top: 8px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .1s; }
+  .live-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .live-head strong { font-size: 15px; }
+  .live-lines { max-height: calc(100vh - 220px); min-height: 240px; overflow-y: auto; border-top: 1px solid var(--line); }
+  .live-lines .utt { grid-template-columns: 76px 1fr; }
+  .live-lines .wait { color: var(--muted); padding: 10px 6px; font-size: 13px; }
   .kbd { font-size: 11px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
 
   /* 좁은 화면: 한 줄 배치. 다른 규칙보다 뒤에 두어야 적용된다 */
@@ -182,6 +198,14 @@
           <select id="testset"><option value="">선택 안 함</option></select>
         </label>
         <div class="hint hidden" id="testsetHint"></div>
+      </div>
+      <div class="mic" id="micBox">
+        <span>또는 마이크로 녹음하며 바로 받아쓰기</span>
+        <button class="rec" id="rec" disabled><i class="dot"></i><span id="recLabel">녹음 시작</span></button>
+        <div class="meter hidden" id="meter"><i id="meterBar"></i></div>
+        <div class="hint" id="micHint">말이 잠깐 끊길 때마다 문장이 나옵니다. 화자는 녹음을 끝내면 붙습니다. 옵션은 녹음 시작 때 값을 씁니다.</div>
+        <div class="hint tip" id="micTip"><strong>1분 이하로 짧게 녹음한다면</strong> 아래 옵션의 화자 수를 "정확히 지정"으로 정하세요.
+          자동으로 두면 짧은 녹음에서는 화자를 실제보다 적게 찾기 쉽습니다.</div>
       </div>
     </section>
 
@@ -226,6 +250,15 @@
     <div class="empty" id="empty">
       <p><strong>결과가 여기에 표시됩니다</strong></p>
       <p>파일을 고르고 변환을 시작하세요. 대본의 단어나 시간을 누르면 그 위치부터 재생됩니다.</p>
+    </div>
+
+    <div class="hidden" id="live">
+      <div class="live-head">
+        <strong id="liveTitle">실시간 받아쓰기</strong>
+        <span class="pill" id="liveClock">00:00</span>
+        <span class="hint">화자 이름은 녹음을 끝낸 뒤 녹음 전체를 보고 붙습니다</span>
+      </div>
+      <div class="live-lines" id="liveLines"></div>
     </div>
 
     <div class="hidden" id="result">
@@ -276,6 +309,8 @@
     try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
   });
   const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {} };
+  // 마이크 녹음 상태 (아래 "마이크 실시간 받아쓰기")
+  const live = { recording: false, id: null, ctx: null, stream: null, node: null, rate: 16000, pending: [], started: 0, clock: null, sender: null, lines: 0 };
   // 초기화할 때 되돌릴 옵션 기본값 (페이지를 처음 열었을 때의 값)
   const OPTION_IDS = ["language", "speakerMode", "numSpeakers", "minSpeakers", "maxSpeakers", "mode"];
   const DEFAULTS = Object.fromEntries(OPTION_IDS.map((id) => [id, document.getElementById(id).value]));
@@ -296,7 +331,9 @@
     $("run").disabled = !(state.file && state.modelReady && !state.busy);
     $("reset").disabled = state.busy;  // 변환 중에는 결과를 기다려야 하므로 막는다
     $("testset").disabled = state.busy;
+    $("rec").disabled = !(state.modelReady && micSupported() && (!state.busy || live.recording));
   };
+  const micSupported = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioWorkletNode);
 
   // ---------- 서버 상태 ----------
   async function pollInfo() {
@@ -407,6 +444,7 @@
     state.result = null; state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
     ["stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
     $("result").classList.add("hidden");
+    $("live").classList.add("hidden");
     $("empty").classList.remove("hidden");
   }
   $("reset").addEventListener("click", resetAll);
@@ -421,11 +459,15 @@
   });
 
   // ---------- 변환 ----------
-  $("run").addEventListener("click", async () => {
+  function optionParams() {
     const params = new URLSearchParams({ language: $("language").value, transcript_mode: $("mode").value });
     const sm = $("speakerMode").value;
     if (sm === "exact") params.set("num_speakers", $("numSpeakers").value);
     if (sm === "range") { params.set("min_speakers", $("minSpeakers").value); params.set("max_speakers", $("maxSpeakers").value); }
+    return params;
+  }
+  $("run").addEventListener("click", async () => {
+    const params = optionParams();
 
     state.busy = true; updateRun();
     setStatus('<span class="spinner"></span>업로드 중');
@@ -444,11 +486,14 @@
     }
   });
 
-  async function waitJob(id) {
+  async function waitJob(id, beforeShow = null) {
     for (;;) {
       const job = await (await fetch(`/api/jobs/${id}`)).json();
       if (job.status === "done") {
-        setStatus(`완료 · ${job.elapsed}초`);
+        if (beforeShow) await beforeShow();
+        const warnings = job.result.warnings || [];
+        if (warnings.length) setStatus(escapeHtml(`완료 · ${job.elapsed}초 · 받아쓰기에 실패한 조각 ${warnings.length}개(글자 없이 소리만 남음)\n${warnings.join("\n")}`), true);
+        else setStatus(`완료 · ${job.elapsed}초`);
         showResult(job.result);
         return;
       }
@@ -456,6 +501,166 @@
       setStatus(`<span class="spinner"></span>${escapeHtml(job.stage)} · ${job.elapsed}초`);
       await new Promise((r) => setTimeout(r, 700));
     }
+  }
+
+  // ---------- 마이크 실시간 받아쓰기 ----------
+  // 소리는 AudioWorklet으로 받아 1초쯤마다 서버로 보낸다(16kHz float32). 서버가 쉼에서 잘라 받아쓴 줄을 돌려준다.
+  // 녹음을 끝내면 서버가 녹음 전체로 화자를 붙이고, 화면은 파일 변환 결과와 같은 모양으로 바뀐다.
+  const SEND_EVERY_MS = 1000;
+  const TAP_WORKLET = `class Tap extends AudioWorkletProcessor {
+    process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+  }
+  registerProcessor("wav2txt-tap", Tap);`;
+
+  const concat = (parts) => {
+    const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  function showLive(on) {
+    $("live").classList.toggle("hidden", !on);
+    if (on) { $("empty").classList.add("hidden"); $("result").classList.add("hidden"); }
+  }
+  function addLiveLines(lines) {
+    const box = $("liveLines");
+    box.querySelector(".wait")?.remove();
+    lines.forEach((l) => {
+      const row = el("div", "utt");
+      row.append(el("div", "time", `${fmt(l.start)} – ${fmt(l.end)}`), el("div", "text", l.text));
+      box.append(row);
+      live.lines++;
+    });
+    box.append(el("div", "wait", live.recording ? "듣는 중…" : ""));
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function startRecording() {
+    if (state.busy) return;
+    const params = optionParams();
+    state.busy = true; live.recording = true; updateRun();
+    setStatus('<span class="spinner"></span>마이크 준비 중');
+    try {
+      live.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      try { live.ctx = new AudioContext({ sampleRate: 16000 }); } catch (_) { live.ctx = new AudioContext(); }
+      live.rate = live.ctx.sampleRate;
+      await live.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP_WORKLET], { type: "text/javascript" })));
+      const res = await fetch(`/api/live?${params}`, { method: "POST" });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || res.statusText);
+      live.id = body.id; live.pending = []; live.lines = 0;
+      const source = live.ctx.createMediaStreamSource(live.stream);
+      live.node = new AudioWorkletNode(live.ctx, "wav2txt-tap");
+      live.node.port.onmessage = (e) => {
+        live.pending.push(e.data);
+        let peak = 0; for (const x of e.data) peak = Math.max(peak, Math.abs(x));
+        $("meterBar").style.width = `${Math.min(100, Math.sqrt(peak) * 100)}%`;
+      };
+      const mute = live.ctx.createGain(); mute.gain.value = 0;  // 그래프가 돌도록 출력에 잇되 소리는 내지 않는다
+      source.connect(live.node).connect(mute).connect(live.ctx.destination);
+    } catch (e) {
+      stopTracks(); live.recording = false; state.busy = false; updateRun();
+      const denied = e && (e.name === "NotAllowedError" || e.name === "SecurityError");
+      setStatus(escapeHtml(denied ? "마이크 권한이 없습니다. 브라우저 주소창의 사이트 설정에서 마이크를 허용해 주세요." : `마이크를 시작하지 못했습니다: ${e.message || e}`), true);
+      return;
+    }
+    clearTestset(); clearFile();
+    $("liveLines").replaceChildren(el("div", "wait", "듣는 중…"));
+    $("liveTitle").textContent = "실시간 받아쓰기";
+    showLive(true);
+    $("rec").classList.add("on"); $("recLabel").textContent = "녹음 끝내기"; $("meter").classList.remove("hidden");
+    live.started = performance.now();
+    live.clock = setInterval(() => ($("liveClock").textContent = fmt((performance.now() - live.started) / 1000)), 500);
+    setStatus("녹음 중 · 말을 멈추면 문장이 나옵니다");
+    live.sender = sendLoop();
+    updateRun();
+  }
+
+  async function sendPending() {
+    if (!live.pending.length) return;
+    const samples = concat(live.pending); live.pending = [];
+    let res;
+    try {
+      res = await fetch(`/api/live/${live.id}/audio?rate=${live.rate}`, {
+        method: "POST", body: samples.buffer, headers: { "Content-Type": "application/octet-stream" },
+      });
+    } catch (e) {
+      live.pending.unshift(samples);  // 연결 실패: 서버가 받지 못했으므로 다음에 다시 보낸다(녹음이 끊기지 않게)
+      throw e;
+    }
+    const body = await res.json();
+    if (!res.ok) throw Object.assign(new Error(body.error || res.statusText), { fatal: true });
+    if (body.lines.length) addLiveLines(body.lines);
+    if (body.errors && body.errors.length) {  // 이 조각은 글자 없이 넘어가고 녹음은 계속된다
+      setStatus(escapeHtml(`${body.errors.join("\n")}\n녹음은 계속됩니다`), true);
+    }
+  }
+  async function sendLoop() {
+    // 하나씩 차례로 보낸다. 서버가 느리면 다음 묶음이 저절로 커진다
+    while (live.recording) {
+      await new Promise((r) => setTimeout(r, SEND_EVERY_MS));
+      try { await sendPending(); }
+      catch (e) {
+        if (e.fatal) {  // 서버가 거절함(예: 최대 길이 초과) → 여기까지로 녹음을 마친다
+          setStatus(escapeHtml(`녹음을 더 받을 수 없습니다: ${e.message}`), true);
+          live.pending = [];  // 서버가 받지 않은 소리는 버린다
+          setTimeout(stopRecording, 0);
+          return;
+        }
+        setStatus(escapeHtml(`서버 연결 실패(다시 시도합니다): ${e.message || e}`), true);
+      }
+    }
+  }
+  function stopTracks() {
+    live.stream?.getTracks().forEach((t) => t.stop());
+    live.node?.port && (live.node.port.onmessage = null);
+    live.ctx?.close().catch(() => {});
+    live.stream = live.ctx = live.node = null;
+  }
+
+  async function stopRecording() {
+    if (!live.recording) return;
+    live.recording = false;
+    clearInterval(live.clock);
+    stopTracks();
+    $("rec").classList.remove("on"); $("recLabel").textContent = "녹음 시작"; $("meter").classList.add("hidden");
+    $("liveTitle").textContent = "녹음 마침 · 화자 붙이는 중";
+    updateRun();
+    try {
+      await live.sender;  // 보내던 묶음이 끝나기를 기다린 뒤
+      await sendPending();  // 남은 소리를 보낸다
+      const res = await fetch(`/api/live/${live.id}/finish`, { method: "POST" });
+      const job = await res.json();
+      if (!res.ok) throw new Error(job.error || res.statusText);
+      // 녹음 WAV는 서버가 만든다(브라우저에 긴 녹음을 따로 쌓아 두지 않게). 화자 붙이기가 실패해도 녹음은 받아 둔다
+      let loaded = false;
+      const loadRecording = async () => {
+        if (loaded) return;
+        const r = await fetch(`/api/jobs/${job.id}/recording.wav`);
+        if (!r.ok) return;
+        const d = new Date(), two = (x) => String(x).padStart(2, "0");
+        const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
+        pickFile(new File([await r.blob()], `마이크-${stamp}.wav`, { type: "audio/wav" }));
+        loaded = true;
+      };
+      try {
+        await waitJob(job.id, loadRecording);
+      } catch (e) {
+        await loadRecording().catch(() => {});
+        throw e;
+      }
+      showLive(false);
+    } catch (e) {
+      setStatus(escapeHtml(`녹음을 마치지 못했습니다: ${e.message || e}`), true);
+    } finally {
+      state.busy = false; updateRun();
+    }
+  }
+  $("rec").addEventListener("click", () => (live.recording ? stopRecording() : startRecording()));
+  if (!micSupported()) {
+    $("micHint").textContent = "이 주소에서는 브라우저가 마이크를 열지 않습니다. http://127.0.0.1 또는 localhost 주소로 열어 주세요.";
+    $("micTip").classList.add("hidden");
   }
 
   // ---------- 결과 표시 ----------
