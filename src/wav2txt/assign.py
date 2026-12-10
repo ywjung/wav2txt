@@ -271,3 +271,62 @@ def rename_speakers(utterances: Sequence[Utterance], prefix: str = "화자") -> 
     """SPEAKER_00 같은 라벨을 처음 말한 순서대로 '화자1', '화자2'로 바꾼다."""
     names = speaker_name_map(utterances, prefix=prefix)
     return [replace(u, speaker=names[u.speaker]) for u in utterances]
+
+
+# 겹친 말 표시 (mark_overlaps): 다른 화자가 발화 도중 이만큼(초) 이상 함께 말했다고 화자 분리가 판단하면 표시한다
+OVERLAP_MIN_SECONDS = 1.0
+
+
+def overlap_regions(speech: Sequence[Turn]) -> list[Turn]:
+    """화자 구간(겹침 포함)에서 두 명 이상이 함께 말하는 부분만 화자별로 잘라 돌려준다.
+
+    결과의 Turn은 '이 화자가 다른 누군가와 함께 말한 구간'이다. 같은 화자의 맞닿은 조각은 잇는다.
+    """
+    events: list[tuple[float, int, str]] = []
+    for t in speech:
+        if t.end > t.start:
+            events += [(t.start, 1, t.speaker), (t.end, -1, t.speaker)]
+    events.sort(key=lambda e: (e[0], e[1]))
+    active: dict[str, int] = {}
+    pieces: dict[str, list[list[float]]] = {}
+    previous = None
+    for time, delta, speaker in events:
+        if previous is not None and time > previous:
+            current = [s for s, n in active.items() if n > 0]
+            if len(current) >= 2:
+                for s in current:
+                    runs = pieces.setdefault(s, [])
+                    if runs and runs[-1][1] >= previous - 1e-9:
+                        runs[-1][1] = time
+                    else:
+                        runs.append([previous, time])
+        active[speaker] = active.get(speaker, 0) + delta
+        previous = time
+    return sorted((Turn(a, b, s) for s, runs in pieces.items() for a, b in runs), key=lambda t: (t.start, t.speaker))
+
+
+def mark_overlaps(
+    utterances: Sequence[Utterance], regions: Sequence[Turn], min_seconds: float = OVERLAP_MIN_SECONDS
+) -> list[Utterance]:
+    """발화마다, 그 발화 시간 안에서 다른 화자가 함께 말한 시간이 min_seconds초 이상이면 그 화자를 overlap에 적는다.
+
+    받아쓰기는 섞인 소리에서 주로 큰 목소리 한 사람의 말만 적으므로, 함께 말한 사람의 말은 대본에서 빠졌을 수 있다.
+    그 사람 말이 따로 받아써져 자기 발화가 되었다면 그 시간은 이 발화 밖에 있어 세지 않는다.
+    """
+    if not regions:
+        return list(utterances)
+    ordered = sorted(regions, key=lambda t: t.start)
+    starts = [t.start for t in ordered]
+    longest = max(t.end - t.start for t in ordered)
+    out: list[Utterance] = []
+    for u in utterances:
+        seconds: dict[str, float] = {}
+        for t in ordered[bisect_left(starts, u.start - longest) : bisect_right(starts, u.end)]:
+            if t.speaker == u.speaker:
+                continue
+            shared = _overlap(u.start, u.end, t.start, t.end)
+            if shared > 0:
+                seconds[t.speaker] = seconds.get(t.speaker, 0.0) + shared
+        others = tuple(s for s, v in seconds.items() if v >= min_seconds)  # 먼저 겹친 화자부터
+        out.append(replace(u, overlap=others) if others else u)
+    return out

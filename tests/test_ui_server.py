@@ -240,6 +240,16 @@ def test_speech_spans_follow_transcript_words():
     ]
 
 
+def test_result_json_carries_overlap_speakers():
+    from wav2txt.pipeline import Result
+    from wav2txt.ui.server import result_to_json
+
+    utts = [Utterance("화자1", 0.0, 5.0, "말", overlap=("화자2",)), Utterance("화자2", 6.0, 7.0, "네")]
+    data = result_to_json(Result(utts, [], [], 7.0))
+    assert [u["overlap"] for u in data["utterances"]] == [["화자2"], []]
+    assert "(동시 발화: 화자2)" in data["txt"]
+
+
 def test_speech_spans_without_word_times_use_utterance():
     assert speech_spans([Utterance("A", 1.0, 2.0, "텍스트")]) == [{"speaker": "A", "start": 1.0, "end": 2.0}]
 

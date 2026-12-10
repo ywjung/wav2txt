@@ -10,6 +10,7 @@ import torch
 
 from wav2txt.audio import SAMPLE_RATE
 from wav2txt.models import Word
+from wav2txt.runtime import is_out_of_memory, release_cache
 
 # 긴 오디오는 이 길이(초)씩 나눠 받아쓴다. processor는 오디오를 35초 조각으로 나눈 뒤 모든 조각을 한 번에
 # 모델에 넣으므로, 통째로 넣으면 메모리가 길이에 비례해 커진다(M4 Max 측정, 60분 녹음: GPU 24.5GB).
@@ -17,6 +18,14 @@ from wav2txt.models import Word
 # 5분으로 줄이면 7.0GB지만 10% 정도 느려진다.
 WINDOW_SECONDS = 600.0
 SPLIT_SEARCH_SECONDS = 10.0  # 경계 직전 이 구간에서 가장 조용한 곳을 골라 자른다(말 중간을 자르지 않도록)
+# 나눈 구간은 앞뒤로 이만큼(초) 더 넣어 받아쓰고, 겹친 부분에서 두 구간 모두 단어가 없는 지점을 골라 잇는다.
+# 겹치지 않고 자르면 경계에서 짧은 말이 빠지고("Yep.") 문장이 끝난 것처럼 마침표가 붙었다("주총과. 금융기관").
+# 시험 회의 녹음의 경계 18곳에서 빠졌던 말 2곳이 돌아오고 끼어든 마침표 5곳이 사라졌다. 처리 시간은 약 4% 늘어난다 (claudedocs 30절).
+WINDOW_OVERLAP_SECONDS = 15.0
+_JOIN_STEP = 0.02  # 잇는 지점을 찾는 간격(초)
+# GPU 메모리가 모자라 구간을 받아쓰지 못하면 구간을 반씩 줄여 다시 받아쓴다. 이보다 짧게는 줄이지 않는다
+# (앞뒤로 겹쳐 받는 15초씩에 비해 구간이 너무 짧아지면 같은 소리를 여러 번 받아쓰게 된다)
+MIN_WINDOW_SECONDS = 60.0
 _QUIET_FRAME = int(0.1 * SAMPLE_RATE)
 
 WindowProgress = Callable[[int, int], None]
@@ -46,6 +55,40 @@ def split_points(audio: np.ndarray, window: float = WINDOW_SECONDS, search: floa
     return points
 
 
+def join_point(before: list[Word], after: list[Word], cut: float, reach: float) -> float:
+    """앞 구간 단어(before)와 뒤 구간 단어(after)를 이을 시각을 cut ± reach초 안에서 고른다.
+
+    두 구간 모두 그 시각에 걸친 단어가 없고(한 단어가 양쪽에 들어가거나 빠지지 않게), 가장 가까운 단어 끝과
+    가장 멀리 떨어진 곳을 고른다. 같으면 cut에 가까운 곳. 그런 곳이 없으면(쉼 없이 이어진 말) cut을 쓴다.
+    """
+    # 범위 끝 바로 바깥의 단어까지 넣어야 범위 끝이 단어와 붙어 있는지 안다
+    near = [w for w in (*before, *after) if w.end > cut - 2 * reach and w.start < cut + 2 * reach]
+    if not near:
+        return cut
+    starts = np.array([w.start for w in near])
+    ends = np.array([w.end for w in near])
+    edges = np.concatenate([starts, ends])
+    times = cut + np.arange(-reach, reach + _JOIN_STEP / 2, _JOIN_STEP)
+    inside = (starts[None, :] < times[:, None]) & (times[:, None] < ends[None, :])
+    free = ~inside.any(axis=1)
+    if not free.any():
+        return cut
+    clearance = np.where(free, np.abs(times[:, None] - edges[None, :]).min(axis=1), -1.0)
+    best = np.flatnonzero(clearance == clearance.max())
+    return float(times[best[np.argmin(np.abs(times[best] - cut))]])
+
+
+def join_windows(pieces: list[list[Word]], cuts: list[float], reach: float) -> list[Word]:
+    """겹쳐 받아쓴 구간들의 단어(원래 시간 기준)를 이어 붙인다. cuts[i]는 i번째와 i+1번째 구간을 나눈 시각."""
+    if len(pieces) == 1:
+        return list(pieces[0])
+    joins = [join_point(pieces[i], pieces[i + 1], cut, reach) for i, cut in enumerate(cuts)]
+    bounds = [float("-inf"), *joins, float("inf")]
+    return [
+        w for i, part in enumerate(pieces) for w in part if bounds[i] <= (w.start + w.end) / 2 < bounds[i + 1]
+    ]
+
+
 class Transcriber:
     def __init__(self, model_path: Path, device: torch.device, dtype: torch.dtype) -> None:
         from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
@@ -67,25 +110,49 @@ class Transcriber:
     ) -> tuple[str, list[Word]]:
         """16kHz mono 배열을 받아 (전체 텍스트, 단어 목록)을 돌려준다.
 
-        window초보다 길면 조용한 지점에서 나눠 차례로 받아쓰고 단어 시간을 원래 위치로 옮겨 합친다.
+        window초보다 길면 조용한 지점에서 나눠, 앞뒤로 WINDOW_OVERLAP_SECONDS초씩 더 넣어 차례로 받아쓰고
+        단어 시간을 원래 위치로 옮긴 뒤 겹친 부분에서 이어 붙인다(join_windows).
         progress(완료한 구간 수, 전체 구간 수)로 진행 상황을 알린다. window=None이면 통째로 넣는다.
         """
         points = split_points(audio, window) if window else [0, len(audio)]
         total = len(points) - 1
-        texts: list[str] = []
-        words: list[Word] = []
+        if total == 1:
+            if progress:
+                progress(0, 1)
+            text, words = self._window(audio, language, transcript_mode, window)
+            if progress:
+                progress(1, 1)
+            return text.strip(), words
+        extra = int(WINDOW_OVERLAP_SECONDS * SAMPLE_RATE)
+        pieces: list[list[Word]] = []
         for i, (start, end) in enumerate(zip(points, points[1:])):
             if progress:
                 progress(i, total)
-            text, part = self._transcribe_window(audio[start:end], language, transcript_mode)
-            offset = start / SAMPLE_RATE
-            texts.append(text.strip())
-            words.extend(Word(w.text, w.start + offset, w.end + offset) for w in part)
-            if total > 1 and self.model.device.type == "mps":
-                torch.mps.empty_cache()  # 다음 구간·화자 분리가 쓸 수 있게 캐시를 돌려준다
+            lo, hi = max(0, start - extra), min(len(audio), end + extra)
+            _, part = self._window(audio[lo:hi], language, transcript_mode, window)
+            offset = lo / SAMPLE_RATE
+            pieces.append([Word(w.text, w.start + offset, w.end + offset) for w in part])
+            release_cache(self.model.device)  # 다음 구간·화자 분리가 쓸 수 있게 GPU 캐시를 돌려준다
         if progress:
             progress(total, total)
-        return " ".join(t for t in texts if t), words
+        # 잇는 지점은 원래 경계 ± 겹친 길이의 절반 안에서 고른다 (양쪽 구간 모두 앞뒤 문맥이 있는 곳)
+        words = join_windows(pieces, [p / SAMPLE_RATE for p in points[1:-1]], WINDOW_OVERLAP_SECONDS / 2)
+        return " ".join(w.text.strip() for w in words if w.text.strip()), words
+
+    def _window(
+        self, audio: np.ndarray, language: str | None, transcript_mode: str, window: float | None
+    ) -> tuple[str, list[Word]]:
+        """한 구간을 받아쓴다. GPU 메모리가 모자라면 구간을 반으로 줄여 나눠 받아쓴다 (MIN_WINDOW_SECONDS까지)."""
+        try:
+            return self._transcribe_window(audio, language, transcript_mode)
+        except Exception as err:
+            if not is_out_of_memory(err):
+                raise
+            release_cache(self.model.device)
+            smaller = min(window or float("inf"), len(audio) / SAMPLE_RATE) / 2
+            if smaller < MIN_WINDOW_SECONDS:
+                raise
+            return self.transcribe(audio, language, transcript_mode, window=smaller)
 
     def _transcribe_window(
         self, audio: np.ndarray, language: str | None, transcript_mode: str

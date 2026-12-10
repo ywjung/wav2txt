@@ -4,9 +4,11 @@
 WAV 읽기는 scipy.io.wavfile, 리샘플링은 torchaudio.functional.resample.
 (LGPL인 libsndfile/soxr, GPL일 수 있는 ffmpeg에 의존하지 않는다)
 
-WAV가 아닌 파일(m4a·mp3·aac·flac·aiff·caf 등)은 macOS에 기본으로 들어 있는 afconvert로 16kHz mono WAV로
-바꿔 읽는다. 별도 프로세스로 실행하는 운영체제 도구라 번들에 포함·배포하지 않고, 네트워크도 쓰지 않는다.
-afconvert가 없는 환경(macOS 외)에서는 WAV만 받는다.
+WAV가 아닌 파일(m4a·mp3·aac·flac·aiff·caf 등)은 컴퓨터에 이미 있는 변환 도구로 16kHz mono WAV로 바꿔 읽는다.
+  1. afconvert: macOS에 기본으로 들어 있다.
+  2. ffmpeg: 사용자가 따로 설치한 경우(주로 Linux 서버). 번들에 넣지 않고 설치된 프로그램을 부르기만 한다.
+     파일 안의 주소(재생 목록 등)를 따라 네트워크에 접속하지 못하도록 로컬 파일만 열게 한다(-protocol_whitelist).
+둘 다 별도 프로세스로 실행하며 번들에 포함·배포하지 않는다. 둘 다 없으면 WAV만 받는다.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
@@ -34,22 +37,42 @@ def _is_wav(head: bytes) -> bool:
     return head[:4] in (b"RIFF", b"RF64") and head[8:12] == b"WAVE"
 
 
-def find_converter() -> str | None:
-    return shutil.which("afconvert") or ("/usr/bin/afconvert" if Path("/usr/bin/afconvert").is_file() else None)
+@dataclass(frozen=True)
+class Converter:
+    name: str  # afconvert | ffmpeg
+    path: str
+
+    def command(self, src: Path, out: Path) -> list[str]:
+        """src를 16kHz mono 16비트 WAV(out)로 바꾸는 명령."""
+        if self.name == "afconvert":
+            return [self.path, "-f", "WAVE", "-d", f"LEI16@{SAMPLE_RATE}", "-c", "1", str(src), str(out)]
+        return [
+            self.path, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-protocol_whitelist", "file",  # 로컬 파일만 연다 (재생 목록 속 URL 등으로 접속하지 않게)
+            "-i", str(src),
+            "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", "-f", "wav", str(out),
+        ]
 
 
-def _convert_to_wav(path: Path) -> np.ndarray:
-    """afconvert로 16kHz mono 16비트 WAV로 바꿔 읽는다."""
-    converter = find_converter()
+def find_converter() -> Converter | None:
+    """afconvert(macOS) → ffmpeg 순서로 찾는다. 둘 다 없으면 None."""
+    afconvert = shutil.which("afconvert") or ("/usr/bin/afconvert" if Path("/usr/bin/afconvert").is_file() else None)
+    if afconvert:
+        return Converter("afconvert", afconvert)
+    ffmpeg = shutil.which("ffmpeg")
+    return Converter("ffmpeg", ffmpeg) if ffmpeg else None
+
+
+def _convert_to_wav(path: Path, converter: Converter | None = None) -> np.ndarray:
+    """afconvert나 ffmpeg로 16kHz mono 16비트 WAV로 바꿔 읽는다."""
+    converter = converter or find_converter()
     if converter is None:
-        raise UnsupportedAudioError("WAV 파일만 지원합니다 (이 컴퓨터에는 다른 형식을 바꿀 afconvert가 없습니다)")
+        raise UnsupportedAudioError(
+            "WAV 파일만 지원합니다 (이 컴퓨터에는 다른 형식을 바꿀 afconvert나 ffmpeg가 없습니다)"
+        )
     with tempfile.TemporaryDirectory(prefix="wav2txt-") as tmp:
         out = Path(tmp) / "converted.wav"
-        proc = subprocess.run(
-            [converter, "-f", "WAVE", "-d", f"LEI16@{SAMPLE_RATE}", "-c", "1", str(path), str(out)],
-            capture_output=True,
-            text=True,
-        )
+        proc = subprocess.run(converter.command(path, out), capture_output=True, text=True)
         if proc.returncode != 0 or not out.is_file():
             detail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or ["알 수 없는 오류"]
             raise UnsupportedAudioError(f"읽을 수 없는 오디오 파일입니다 ({detail[0]})")
@@ -140,7 +163,7 @@ def _to_float32(data: np.ndarray) -> np.ndarray:
 def load_audio(source: str | Path | BinaryIO, filename: str | None = None) -> np.ndarray:
     """오디오(경로 또는 파일 객체)를 16kHz mono float32 1차원 배열로 돌려준다. 다채널은 평균해 mono로 만든다.
 
-    WAV는 바로 읽고, 다른 형식은 afconvert로 바꿔 읽는다. 파일 객체일 때 filename은 확장자 힌트로만 쓴다.
+    WAV는 바로 읽고, 다른 형식은 afconvert나 ffmpeg로 바꿔 읽는다. 파일 객체일 때 filename은 확장자 힌트로만 쓴다.
     """
     if hasattr(source, "read"):
         data = source.read()

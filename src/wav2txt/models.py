@@ -32,3 +32,5 @@ class Utterance:
     end: float
     text: str
     words: tuple[Word, ...] = field(default=(), compare=False)  # 테스트 UI의 단어 강조용
+    # 이 발화 도중 함께 말한 다른 화자(화자 분리가 겹친 말로 찾은 경우). 그 사람 말은 받아쓰기에서 빠졌을 수 있다
+    overlap: tuple[str, ...] = ()

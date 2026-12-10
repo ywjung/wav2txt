@@ -2,11 +2,17 @@
 # [오프라인 전용] wav2txt 번들을 인터넷 없이 설치한다.
 #
 #   ./install_offline.sh [설치 폴더]        (기본: ~/wav2txt)
+#   ./install_offline.sh --check            설치하지 않고 이 컴퓨터에 맞는 번들인지만 점검
 #   PYTHON=/opt/homebrew/bin/python3.12 ./install_offline.sh   # 파이썬을 직접 지정할 때
+#   WAV2TXT_ALLOW_CPU=1 ./install_offline.sh                   # NVIDIA GPU가 없는 Linux에 CUDA 번들을 CPU용으로 설치
 #
-# 하는 일: 번들 손상 확인 → 가상환경 생성 → wheels 폴더에서만 패키지 설치(--no-index)
-#          → 모델 복사 → 실행 명령(bin/wav2txt, bin/wav2txt-ui) 생성
+# 하는 일: 플랫폼·파이썬·NVIDIA 드라이버 점검 → 번들 손상 확인 → 가상환경 생성
+#          → wheels 폴더에서만 패키지 설치(--no-index) → 모델 복사 → 실행 명령(bin/wav2txt, bin/wav2txt-ui) 생성
+#          → 환경 점검(wav2txt --doctor)
 set -euo pipefail
+
+CHECK_ONLY=0
+if [ "${1:-}" = "--check" ]; then CHECK_ONLY=1; shift; fi
 
 BUNDLE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="${1:-$HOME/wav2txt}"
@@ -15,17 +21,60 @@ REQUIRED_PY="$(cat "$BUNDLE/PYTHON_VERSION")"   # 번들을 만든 파이썬 maj
 
 say() { printf '[install] %s\n' "$*"; }
 die() { printf '[install] 오류: %s\n' "$*" >&2; exit 1; }
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }   # $1 >= $2
+
+# GPU가 없을 때: 허용했으면 경고만, 터미널에서 설치 중이면 물어보고, 아니면 멈춘다
+no_gpu() {
+  if [ "${WAV2TXT_ALLOW_CPU:-}" = 1 ]; then say "주의: $1. CPU로 동작해 매우 느립니다."; return; fi
+  if [ "$CHECK_ONLY" = 0 ] && [ -t 0 ]; then
+    printf '[install] %s. CPU로 동작해 매우 느립니다. 그래도 설치할까요? [y/N] ' "$1"
+    read -r answer
+    case "$answer" in y|Y|yes) return ;; esac
+  fi
+  die "$1. GPU 없이 설치하려면 WAV2TXT_ALLOW_CPU=1 로 실행하세요."
+}
 
 # 1) 파이썬 버전 확인: wheel은 번들을 만든 파이썬 버전용이다
 command -v "$PYTHON" >/dev/null || die "$PYTHON 을 찾을 수 없습니다. Python $REQUIRED_PY 를 설치하거나 PYTHON=경로 로 지정하세요."
 HAVE_PY="$("$PYTHON" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
 [ "$HAVE_PY" = "$REQUIRED_PY" ] || die "이 번들은 Python $REQUIRED_PY 용입니다 (현재 $PYTHON = $HAVE_PY). PYTHON=python$REQUIRED_PY 처럼 지정하세요."
 
-# 2) 복사 중 손상 확인
-say "번들 파일 확인 중 (모델이 커서 1분 정도 걸릴 수 있습니다)"
-(cd "$BUNDLE" && shasum -a 256 -c --quiet MANIFEST.sha256) || die "번들 파일이 손상되었거나 빠졌습니다. 다시 복사하세요."
+# 2) 플랫폼 확인: 번들은 만든 컴퓨터와 같은 OS·CPU 전용이다 (PLATFORM.json이 없는 예전 번들은 건너뜀)
+if [ -f "$BUNDLE/PLATFORM.json" ]; then
+  read -r B_OS B_MACHINE B_CUDA B_DRIVER < <("$PYTHON" -c '
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print(d["os"], d["machine"], d.get("cuda") or "-", d.get("min_driver") or "-")' "$BUNDLE/PLATFORM.json")
+  case "$(uname -s)" in Darwin) HOST_OS=darwin ;; Linux) HOST_OS=linux ;; *) HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')" ;; esac
+  HOST_MACHINE="$(uname -m)"
+  [ "$HOST_OS/$HOST_MACHINE" = "$B_OS/$B_MACHINE" ] \
+    || die "이 번들은 $B_OS/$B_MACHINE 용입니다 (이 컴퓨터: $HOST_OS/$HOST_MACHINE). 이 컴퓨터와 같은 종류의 컴퓨터에서 번들을 다시 만드세요."
+  say "플랫폼: $HOST_OS/$HOST_MACHINE · Python $HAVE_PY"
 
-# 3) 가상환경과 패키지 (인터넷 사용 안 함: --no-index)
+  # 3) CUDA 번들이면 NVIDIA 드라이버 확인
+  if [ "$B_CUDA" != "-" ]; then
+    DRIVER=""
+    if command -v nvidia-smi >/dev/null; then
+      DRIVER="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1 | tr -d ' ' || true)"
+    fi
+    if [ -z "$DRIVER" ]; then
+      no_gpu "NVIDIA 드라이버(nvidia-smi)를 찾지 못했습니다"
+    elif [ "$B_DRIVER" != "-" ] && ! version_ge "$DRIVER" "$B_DRIVER"; then
+      die "NVIDIA 드라이버 $DRIVER 은(는) 이 번들(CUDA $B_CUDA)에 너무 오래되었습니다. $B_DRIVER 이상으로 올리세요."
+    else
+      say "NVIDIA 드라이버 $DRIVER (CUDA $B_CUDA 번들${B_DRIVER:+, 필요: $B_DRIVER 이상})"
+    fi
+  fi
+fi
+
+if [ "$CHECK_ONLY" = 1 ]; then say "점검 통과: 이 컴퓨터에 설치할 수 있는 번들입니다"; exit 0; fi
+
+# 4) 복사 중 손상 확인
+say "번들 파일 확인 중 (모델이 커서 1분 정도 걸릴 수 있습니다)"
+if command -v shasum >/dev/null; then SHA=(shasum -a 256 -c --quiet); else SHA=(sha256sum -c --quiet); fi
+(cd "$BUNDLE" && "${SHA[@]}" MANIFEST.sha256) || die "번들 파일이 손상되었거나 빠졌습니다. 다시 복사하세요."
+
+# 5) 가상환경과 패키지 (인터넷 사용 안 함: --no-index)
 mkdir -p "$TARGET"
 TARGET="$(cd "$TARGET" && pwd)"
 say "가상환경 만드는 중: $TARGET/venv"
@@ -35,7 +84,7 @@ say "패키지 설치 중 (wheels 폴더만 사용)"
 "${PIP[@]}" install --quiet --no-index --find-links "$BUNDLE/wheels" -r "$BUNDLE/requirements.lock.txt"
 "${PIP[@]}" install --quiet --no-index --no-deps "$BUNDLE"/wheels/wav2txt-*.whl
 
-# 4) 모델과 라이선스 문서
+# 6) 모델과 라이선스 문서
 say "모델 복사 중: $TARGET/models"
 rm -rf "$TARGET/models"
 cp -R "$BUNDLE/models" "$TARGET/models"
@@ -43,7 +92,7 @@ rm -rf "$TARGET/licenses"
 cp -R "$BUNDLE/licenses" "$TARGET/licenses"
 cp "$BUNDLE/README.md" "$TARGET/README.md"
 
-# 5) 실행 명령: 모델 폴더를 지정해 두어 어디서 실행해도 동작하게 한다
+# 7) 실행 명령: 모델 폴더를 지정해 두어 어디서 실행해도 동작하게 한다
 mkdir -p "$TARGET/bin"
 for cmd in wav2txt wav2txt-ui; do
   cat > "$TARGET/bin/$cmd" <<EOF
@@ -53,6 +102,10 @@ exec "$TARGET/venv/bin/$cmd" "\$@"
 EOF
   chmod +x "$TARGET/bin/$cmd"
 done
+
+# 8) 환경 점검: 장치·변환 도구·모델·오프라인 설정
+say "환경 점검 (wav2txt --doctor)"
+"$TARGET/bin/wav2txt" --doctor || say "주의: 환경 점검에서 문제가 나왔습니다 (위 내용 참고)"
 
 say "완료"
 say "  변환:    $TARGET/bin/wav2txt 회의.wav --num-speakers 2"

@@ -260,15 +260,22 @@ def build_voxconverse(out: Path, names: list[str]) -> None:
 
 
 def decode_flac(blobs: dict[str, bytes]) -> dict[str, np.ndarray]:
-    """macOS 내장 afconvert로 FLAC → 16kHz WAV. 개발용 단계라 추가 라이브러리를 쓰지 않는다."""
-    if shutil.which("afconvert") is None:
-        sys.exit("afconvert가 없습니다(macOS 전용). FLAC을 풀 수 없습니다.")
+    """FLAC → 16kHz WAV. macOS 내장 afconvert, 없으면(Linux) 설치된 ffmpeg를 쓴다.
+    개발용 단계라 추가 라이브러리를 쓰지 않는다. (이 스크립트는 네트워크를 써야 해서 wav2txt 패키지를 import하지 않는다)"""
+    afconvert, ffmpeg = shutil.which("afconvert"), shutil.which("ffmpeg")
+    if afconvert is None and ffmpeg is None:
+        sys.exit("afconvert(macOS)나 ffmpeg가 없습니다. FLAC을 풀 수 없습니다.")
     result = {}
     with tempfile.TemporaryDirectory() as tmp:
         for key, blob in blobs.items():
             src, dst = Path(tmp) / f"{key}.flac", Path(tmp) / f"{key}.wav"
             src.write_bytes(blob)
-            subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{SR}", str(src), str(dst)], check=True)
+            if afconvert:
+                cmd = [afconvert, "-f", "WAVE", "-d", f"LEI16@{SR}", str(src), str(dst)]
+            else:
+                cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", str(src),
+                       "-ar", str(SR), "-c:a", "pcm_s16le", str(dst)]
+            subprocess.run(cmd, check=True)
             result[key] = read_wav_float(io.BytesIO(dst.read_bytes()))
     return result
 

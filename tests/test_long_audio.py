@@ -1,9 +1,12 @@
 """긴 오디오 분할(transcribe.split_points)과 CLI 진행·시간 표시 시험 (모델 없이)."""
 
 import numpy as np
+import pytest
+import torch
 
 from wav2txt.cli import ProgressLog, timing_summary
-from wav2txt.transcribe import SAMPLE_RATE, split_points
+from wav2txt.models import Word
+from wav2txt.transcribe import SAMPLE_RATE, WINDOW_OVERLAP_SECONDS, Transcriber, join_point, join_windows, split_points
 
 SR = SAMPLE_RATE
 
@@ -49,3 +52,83 @@ def test_progress_log_throttles_percent_updates():
 def test_timing_summary_lists_each_stage():
     text = timing_summary({"load_asr": 2.0, "load_diarization": 1.0, "transcribe": 5.5, "diarize": 11.2}, 20.4)
     assert text == "모델 불러오기 3.0초 · 받아쓰기(TXT 변환) 5.5초 · 화자 분리 11.2초 · 합계 20.4초"
+
+
+def test_join_point_avoids_words_in_either_window():
+    before = [Word("a", 85.0, 99.0), Word("b", 99.2, 100.6)]
+    after = [Word("b", 99.3, 100.7), Word("c", 101.5, 109.0)]
+    t = join_point(before, after, cut=100.0, reach=7.5)
+    assert 100.7 < t < 101.5  # 두 구간 모두 단어가 없는 곳 (b와 c 사이)
+    assert join_point([], [], cut=100.0, reach=7.5) == 100.0
+    speech = [Word("x", 90.0, 110.0)]  # 쉼 없이 이어진 말이면 원래 경계
+    assert join_point(speech, speech, cut=100.0, reach=7.5) == 100.0
+
+
+def test_join_windows_keeps_each_word_once():
+    before = [Word("하나", 90.0, 91.0), Word("둘", 99.0, 99.8), Word("셋", 102.0, 103.0)]  # 셋: 뒤 구간 몫
+    after = [Word("둘", 99.1, 99.9), Word("셋", 102.1, 103.0), Word("넷", 110.0, 111.0)]
+    words = join_windows([before, after], [100.0], reach=7.5)
+    assert [w.text for w in words] == ["하나", "둘", "셋", "넷"]
+
+
+class WindowedFake(Transcriber):
+    """모델 없이: 구간마다 받은 소리의 (시작, 끝) 시각과, 1초마다 단어 하나(원래 시각 이름)를 돌려준다."""
+
+    def __init__(self):
+        self.calls = []
+        self.model = type("M", (), {"device": type("D", (), {"type": "cpu"})()})()
+
+    def _transcribe_window(self, audio, language, transcript_mode):
+        self.calls.append(len(audio) / SR)
+        return "", [Word("w", t + 0.2, t + 0.8) for t in range(int(len(audio) / SR))]
+
+
+def test_long_audio_windows_overlap_and_words_are_not_doubled():
+    fake = WindowedFake()
+    audio = noise(25 * 60)
+    _, words = fake.transcribe(audio, window=600)
+    assert len(fake.calls) == 3
+    # 가운데 구간은 앞뒤로, 첫·끝 구간은 한쪽으로만 더 받아쓴다
+    assert fake.calls[1] > fake.calls[0] and abs(fake.calls[1] - (600 + 2 * WINDOW_OVERLAP_SECONDS)) < 10
+    starts = [w.start for w in words]
+    assert starts == sorted(starts) and abs(len(words) - 25 * 60) <= 2
+    gaps = np.diff(starts)  # 구간마다 단어 위치가 조금 어긋나도, 이은 곳에서 겹치거나(<0.4초) 빠지지(>1.6초) 않는다
+    assert gaps.min() >= 0.4 and gaps.max() <= 1.6
+
+
+class OutOfMemoryFake(WindowedFake):
+    """GPU 메모리가 limit초보다 긴 구간을 받아쓰지 못하는 것처럼 동작한다 (CUDA처럼 torch.OutOfMemoryError)."""
+
+    def __init__(self, limit):
+        super().__init__()
+        self.limit = limit
+
+    def _transcribe_window(self, audio, language, transcript_mode):
+        if len(audio) / SR > self.limit:
+            self.calls.append(-1)
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return super()._transcribe_window(audio, language, transcript_mode)
+
+
+def test_window_is_halved_when_gpu_memory_runs_out():
+    fake = OutOfMemoryFake(limit=400)
+    _, words = fake.transcribe(noise(25 * 60), window=600)
+    assert -1 in fake.calls  # 한 번 이상 메모리가 모자랐고
+    assert all(c <= 400 for c in fake.calls if c > 0)  # 줄인 구간으로 다시 받아썼다
+    starts = [w.start for w in words]
+    assert starts == sorted(starts) and abs(len(words) - 25 * 60) <= 4
+    gaps = np.diff(starts)
+    assert gaps.min() >= 0.4 and gaps.max() <= 1.6
+
+
+def test_out_of_memory_is_raised_when_window_cannot_shrink_more():
+    fake = OutOfMemoryFake(limit=30)
+    with pytest.raises(torch.OutOfMemoryError):
+        fake.transcribe(noise(5 * 60), window=600)
+
+
+def test_other_errors_are_not_retried():
+    fake = WindowedFake()
+    fake._transcribe_window = lambda *a: (_ for _ in ()).throw(ValueError("bad input"))
+    with pytest.raises(ValueError):
+        fake.transcribe(noise(60), window=600)

@@ -157,6 +157,7 @@ def result_to_json(result: Any) -> dict[str, Any]:
                 "end": r(u.end),
                 "text": u.text,
                 "words": [{"text": w.text, "start": r(w.start), "end": r(w.end)} for w in u.words],
+                "overlap": list(u.overlap),
             }
             for u in result.utterances
         ],
@@ -599,10 +600,23 @@ def main(argv: list[str] | None = None) -> int:
     from wav2txt.pipeline import Wav2TxtPipeline
 
     pipeline = Wav2TxtPipeline(paths, device=args.device)
+    try:
+        runtime = pipeline.runtime  # 이 컴퓨터의 장치·정밀도를 알아낸다
+    except RuntimeError as err:
+        print(err, file=sys.stderr)
+        return 2
     testsets_dir = resolve_testsets_dir(args.testsets)
     from wav2txt.audio import find_converter
 
-    info = {**model_info(model_dir), "device": str(pipeline.device), "converter": find_converter() is not None}
+    converter = find_converter()
+    info = {
+        **model_info(model_dir),
+        "device": runtime.summary(),
+        "runtime": runtime.as_dict(),
+        "converter": converter is not None,
+        "converter_name": converter.name if converter else None,
+    }
+    print(f"[ui] 장치: {runtime.summary()} · 오디오 변환: {converter.name if converter else '없음(WAV만)'}", file=sys.stderr)
     app = App(pipeline, info, testsets_dir)
     if testsets_dir is not None:
         print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)

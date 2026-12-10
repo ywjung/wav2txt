@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from wav2txt.assign import merge, reassign_sentences, speaker_name_map
+from wav2txt.assign import mark_overlaps, merge, overlap_regions, reassign_sentences, speaker_name_map
 from wav2txt.audio import duration_seconds
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.offline import ModelPaths
@@ -65,23 +65,39 @@ class Wav2TxtPipeline:
         self.requested_device = device
         self._transcriber = None
         self._diarizer = None
+        self._runtime = None
         self._lock = threading.Lock()
 
     @property
-    def device(self):
-        from wav2txt.device import pick_device
+    def runtime(self):
+        """이 컴퓨터의 장치·정밀도 (처음 물을 때 한 번 알아낸다)."""
+        if self._runtime is None:
+            from wav2txt.runtime import detect_runtime
 
-        return pick_device(self.requested_device)
+            self._runtime = detect_runtime(self.requested_device)
+        return self._runtime
+
+    @property
+    def device(self):
+        return self.runtime.torch_device
 
     def load(self, progress: Progress = _noop) -> dict[str, float]:
         timings: dict[str, float] = {}
         if self._transcriber is None:
-            from wav2txt.device import model_dtype
+            from wav2txt.runtime import is_out_of_memory
             from wav2txt.transcribe import Transcriber
 
             progress("받아쓰기 모델 불러오는 중")
             t = time.perf_counter()
-            self._transcriber = Transcriber(self.paths.asr, self.device, model_dtype(self.device))
+            try:
+                self._transcriber = Transcriber(self.paths.asr, self.device, self.runtime.torch_dtype)
+            except Exception as err:
+                if not is_out_of_memory(err):
+                    raise
+                raise RuntimeError(
+                    f"GPU 메모리가 모자라 받아쓰기 모델을 올리지 못했습니다 ({self.runtime.summary()}). "
+                    "다른 프로그램이 GPU를 쓰고 있는지 확인하세요."
+                ) from err
             timings["load_asr"] = time.perf_counter() - t
         if self._diarizer is None:
             from wav2txt.diarize import Diarizer
@@ -162,7 +178,10 @@ class Wav2TxtPipeline:
             refine = lambda ws, sp: reassign_sentences(ws, sp, embed, diarization.centroids)  # noqa: E731
         raw = merge(words, turns, refine=refine)
         timings["diarize"] = time.perf_counter() - t
-        names = speaker_name_map(raw, turns)
+        names = speaker_name_map(raw, [*turns, *diarization.speech])
         utterances = [replace(u, speaker=names[u.speaker]) for u in raw]
         turns = [replace(t, speaker=names[t.speaker]) for t in turns]
+        # 다른 사람이 함께 말한 발화에 표시한다 (그 사람 말은 받아쓰기에서 빠졌을 수 있다)
+        regions = [replace(t, speaker=names[t.speaker]) for t in overlap_regions(diarization.speech)]
+        utterances = mark_overlaps(utterances, regions)
         return Result(utterances, words, turns, duration, timings)

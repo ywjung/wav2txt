@@ -16,3 +16,8 @@ def test_render_txt_lines():
 
 def test_render_empty():
     assert render_txt([]) == ""
+
+
+def test_overlap_note_is_appended():
+    text = render_txt([Utterance("화자1", 0.0, 5.0, "안녕하세요", overlap=("화자2", "화자3"))])
+    assert text == "[00:00:00 - 00:00:05] 화자1: 안녕하세요 (동시 발화: 화자2, 화자3)\n"

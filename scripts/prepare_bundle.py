@@ -2,8 +2,11 @@
 
 인터넷이 되는 컴퓨터(대상과 같은 OS·CPU·파이썬 버전)에서 실행한다:
 
-    uv run --group bundle python scripts/prepare_bundle.py --output wav2txt-bundle
-    uv run --group bundle python scripts/prepare_bundle.py --output wav2txt-bundle --models-from models  # 받아 둔 모델 재사용
+    uv run --group bundle python scripts/prepare_bundle.py
+    uv run --group bundle python scripts/prepare_bundle.py --models-from models  # 받아 둔 모델 재사용
+
+번들 폴더 이름에 대상 플랫폼이 붙는다 (예: wav2txt-bundle-macos-arm64-py3.12, wav2txt-bundle-linux-x86_64-cu13-py3.12).
+Linux CUDA 번들은 인터넷이 되는 Linux 컴퓨터에서 만든다.
 
 하는 일:
   1. 모델 2개를 준비한다 (Hugging Face에서 받거나 --models-from 폴더에서 복사, 커밋 해시 기록)
@@ -21,6 +24,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -54,6 +58,32 @@ MODELS = {
         "allow_patterns": ["README.md", "config.yaml", "embedding/*", "plda/*", "segmentation/*"],
     },
 }
+
+
+# CUDA 메이저 버전별 최소 Linux NVIDIA 드라이버 (NVIDIA CUDA Compatibility 문서의 minor version compatibility 표:
+# CUDA 12.x ≥ 525.60.13, CUDA 13.x ≥ 580). 13.x 값은 CUDA 13.0 출시 드라이버 버전이다.
+MIN_LINUX_DRIVER = {"12": "525.60.13", "13": "580.65.06"}
+
+
+def platform_info() -> dict:
+    """번들 대상 플랫폼. 번들은 만든 컴퓨터와 같은 OS·CPU·Python·torch용이다."""
+    import torch
+
+    cuda = torch.version.cuda
+    return {
+        "os": sys.platform,
+        "machine": platform.machine(),
+        "python": f"{sys.version_info[0]}.{sys.version_info[1]}",
+        "torch": torch.__version__,
+        "cuda": cuda,
+        "min_driver": MIN_LINUX_DRIVER.get(cuda.split(".")[0]) if cuda else None,
+    }
+
+
+def bundle_name(info: dict) -> str:
+    os_name = {"darwin": "macos"}.get(info["os"], info["os"])
+    gpu = f"-cu{info['cuda'].split('.')[0]}" if info.get("cuda") else ""
+    return f"wav2txt-bundle-{os_name}-{info['machine']}{gpu}-py{info['python']}"
 
 
 def log(message: str) -> None:
@@ -163,7 +193,7 @@ def write_manifest(bundle: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="오프라인 번들 만들기 (인터넷 필요)")
-    parser.add_argument("--output", type=Path, default=ROOT / "wav2txt-bundle", help="번들 폴더")
+    parser.add_argument("--output", type=Path, help="번들 폴더 (기본: ./wav2txt-bundle-<플랫폼>)")
     parser.add_argument("--models-from", type=Path, help="이미 받아 둔 models 폴더 (REVISIONS.json 포함)를 복사해 쓴다")
     parser.add_argument(
         "--models-only", action="store_true",
@@ -171,7 +201,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    bundle = args.output.resolve()
+    info = platform_info()
+    if info["cuda"] and info["min_driver"] is None:
+        log(f"주의: CUDA {info['cuda']}의 최소 드라이버 버전을 모릅니다. MIN_LINUX_DRIVER에 추가하세요 (설치 때 드라이버 점검을 건너뜀)")
+    bundle = (args.output or ROOT / bundle_name(info)).resolve()
     bundle.mkdir(parents=True, exist_ok=True)
     token = os.environ.get("HF_TOKEN") or None
 
@@ -214,11 +247,13 @@ def main() -> None:
     shutil.copy(ROOT / "scripts" / "install_offline.sh", install)
     install.chmod(0o755)
     shutil.copy(ROOT / "README.md", bundle / "README.md")
-    (bundle / "PYTHON_VERSION").write_text(f"{sys.version_info[0]}.{sys.version_info[1]}\n", encoding="utf-8")
+    (bundle / "PYTHON_VERSION").write_text(f"{info['python']}\n", encoding="utf-8")
+    (bundle / "PLATFORM.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     (bundle / "BUNDLE_INFO.txt").write_text(
         f"생성일: {date.today().isoformat()}\n"
         f"플랫폼: {sys.platform} / {os.uname().machine}\n"
         f"Python: {sys.version.split()[0]}\n"
+        f"torch: {info['torch']} (CUDA {info['cuda'] or '없음'})\n"
         + "".join(f"모델: {r['repo_id']} @ {r['revision']} ({r['license']})\n" for r in revisions.values()),
         encoding="utf-8",
     )

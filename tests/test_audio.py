@@ -114,3 +114,51 @@ def test_wav_path_is_read_without_loading_all_at_once(tmp_path):
     path = tmp_path / "a.wav"
     wavfile.write(path, 48000, stereo)
     np.testing.assert_array_equal(load_audio(path), load_audio(wav(stereo, 48000)))
+
+
+# ---------------------------------------------------------------- ffmpeg (주로 Linux 서버)
+
+import shutil  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from wav2txt.audio import Converter, _convert_to_wav  # noqa: E402
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg가 설치되어 있지 않다")
+
+
+def test_afconvert_is_preferred_then_ffmpeg(monkeypatch):
+    import wav2txt.audio as audio_mod
+
+    paths = {"afconvert": "/usr/bin/afconvert", "ffmpeg": "/usr/bin/ffmpeg"}
+    monkeypatch.setattr(audio_mod.Path, "is_file", lambda self: False)
+    monkeypatch.setattr(audio_mod.shutil, "which", lambda name: paths.get(name))
+    assert find_converter() == Converter("afconvert", "/usr/bin/afconvert")
+    del paths["afconvert"]
+    assert find_converter() == Converter("ffmpeg", "/usr/bin/ffmpeg")
+    del paths["ffmpeg"]
+    assert find_converter() is None
+
+
+def test_ffmpeg_only_opens_local_files():
+    cmd = Converter("ffmpeg", "ffmpeg").command(Path("a.m4a"), Path("b.wav"))
+    assert cmd[cmd.index("-protocol_whitelist") + 1] == "file"
+    assert cmd.index("-protocol_whitelist") < cmd.index("-i")  # 입력에 적용되는 옵션이다
+
+
+@needs_ffmpeg
+def test_ffmpeg_converts_other_formats(tmp_path):
+    src = tmp_path / "src.wav"
+    wavfile.write(src, 44100, np.stack([tone(), tone()], axis=1))
+    out = tmp_path / "voice.flac"
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(src), str(out)], check=True)
+    audio = _convert_to_wav(out, Converter("ffmpeg", shutil.which("ffmpeg")))
+    assert audio.dtype == np.float32 and abs(len(audio) / SAMPLE_RATE - 1.0) < 0.1
+    assert 0.1 < np.abs(audio).max() <= 1.0
+
+
+@needs_ffmpeg
+def test_ffmpeg_reports_unreadable_files(tmp_path):
+    bad = tmp_path / "broken.mp3"
+    bad.write_bytes(b"not really audio" * 100)
+    with pytest.raises(UnsupportedAudioError, match="읽을 수 없는 오디오"):
+        _convert_to_wav(bad, Converter("ffmpeg", shutil.which("ffmpeg")))

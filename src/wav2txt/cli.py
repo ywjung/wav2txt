@@ -5,6 +5,9 @@ from __future__ import annotations
 import wav2txt  # noqa: F401  가장 먼저 import해 오프라인 환경변수를 적용한다
 
 import argparse
+import json
+import os
+import platform
 import sys
 import time
 from pathlib import Path
@@ -17,11 +20,19 @@ def build_parser() -> argparse.ArgumentParser:
         prog="wav2txt",
         description="WAV 파일을 화자 분리된 TXT 대본으로 변환합니다. 인터넷 연결 없이 동작합니다.",
     )
-    p.add_argument("input", type=Path, help="입력 WAV 파일")
-    p.add_argument("-o", "--output", type=Path, help="출력 TXT 경로 (기본: 입력 파일명.txt)")
+    p.add_argument(
+        "inputs", type=Path, nargs="*", metavar="input",
+        help="입력 오디오 파일이나 폴더, 여러 개 가능 (WAV. afconvert·ffmpeg가 있으면 m4a·mp3 등도). "
+        "폴더는 바로 안의 오디오 파일을 모두 변환한다",
+    )
+    p.add_argument("--doctor", action="store_true", help="이 컴퓨터의 실행 환경(장치·변환 도구·모델·오프라인 설정)을 점검하고 끝낸다")
+    p.add_argument(
+        "-o", "--output", type=Path,
+        help="출력 경로. 파일 하나면 TXT 경로, 여러 개면 TXT를 모을 폴더 (기본: 입력 파일 옆에 파일명.txt)",
+    )
     p.add_argument("--model-dir", help="오프라인 번들의 models 폴더 (기본: $WAV2TXT_MODEL_DIR 또는 ./models)")
     p.add_argument("--language", default="ko", help="받아쓰기 언어 코드 (기본: ko, 자동 감지: auto)")
-    p.add_argument("--num-speakers", type=int, help="화자 수 (알고 있을 때)")
+    p.add_argument("--num-speakers", type=int, help="화자 수 (알고 있을 때, 여러 파일이면 모든 파일에 적용)")
     p.add_argument("--min-speakers", type=int, help="최소 화자 수")
     p.add_argument("--max-speakers", type=int, help="최대 화자 수")
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"], help="연산 장치")
@@ -32,6 +43,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="verbatim: 말한 그대로, clean: '음', '어' 같은 군말 제거",
     )
     return p
+
+
+# 폴더에서 고르는 확장자. WAV 외 형식은 변환 도구(afconvert·ffmpeg)가 있을 때만 고른다
+WAV_SUFFIXES = {".wav", ".wave"}
+OTHER_AUDIO_SUFFIXES = {".m4a", ".mp3", ".aac", ".flac", ".aif", ".aiff", ".caf", ".mp4", ".ogg", ".opus", ".webm"}
+
+
+class InputError(ValueError):
+    pass
+
+
+def plan_jobs(inputs: list[Path], output: Path | None, can_convert: bool) -> list[tuple[Path, Path]]:
+    """(입력 파일, 출력 TXT) 목록. 폴더는 바로 안의 오디오 파일로 펼친다. 문제가 있으면 변환을 시작하기 전에 InputError."""
+    suffixes = WAV_SUFFIXES | (OTHER_AUDIO_SUFFIXES if can_convert else set())
+    files: list[Path] = []
+    for item in inputs:
+        if item.is_dir():
+            found = sorted(f for f in item.iterdir() if f.is_file() and f.suffix.lower() in suffixes and not f.name.startswith("."))
+            if not found:
+                raise InputError(f"폴더에 변환할 오디오 파일이 없습니다: {item}")
+            files.extend(found)
+        elif item.is_file():
+            files.append(item)
+        else:
+            raise InputError(f"입력 파일이 없습니다: {item}")
+    files = list({f.resolve(): f for f in files}.values())  # 같은 파일을 두 번 넣었으면 한 번만
+
+    single_file = len(inputs) == 1 and len(files) == 1 and not inputs[0].is_dir()
+    if output is not None and single_file and not output.is_dir():
+        jobs = [(files[0], output)]
+    elif output is not None:
+        if output.exists() and not output.is_dir():
+            raise InputError(f"여러 파일을 변환할 때 -o는 폴더여야 합니다: {output}")
+        jobs = [(f, output / f"{f.stem}.txt") for f in files]
+    else:
+        jobs = [(f, f.with_suffix(".txt")) for f in files]
+
+    seen: dict[Path, Path] = {}
+    for src, dst in jobs:
+        key = dst.resolve()
+        if key == src.resolve():
+            raise InputError(f"출력이 입력 파일을 덮어씁니다: {src}")
+        if key in seen:
+            raise InputError(f"출력 파일 이름이 겹칩니다: {seen[key]}, {src} → {dst}")
+        seen[key] = src
+    return jobs
 
 
 def log(message: str) -> None:
@@ -63,14 +120,75 @@ def timing_summary(timings: dict[str, float], total: float) -> str:
     return " · ".join(f"{name} {value:.1f}초" for name, value in parts if value) + f" · 합계 {total:.1f}초"
 
 
+def doctor(args: argparse.Namespace, out=print) -> int:
+    """설치 직후나 새 서버에서 실행 환경을 점검한다. 문제가 없으면 0, 있으면 1."""
+    import torch
+
+    from wav2txt.audio import find_converter
+    from wav2txt.offline import OFFLINE_ENV
+    from wav2txt.runtime import detect_runtime
+
+    ok = True
+    cuda = f" (CUDA {torch.version.cuda})" if torch.version.cuda else ""
+    out(f"플랫폼: {sys.platform} {platform.machine()} · Python {platform.python_version()} · torch {torch.__version__}{cuda}")
+
+    try:
+        rt = detect_runtime(args.device)
+    except RuntimeError as err:
+        out(f"장치: 오류 - {err}")
+        ok = False
+    else:
+        out(f"장치: {rt.summary()}")
+        if rt.device.startswith("cuda"):
+            free = f" · 남은 메모리 {rt.gpu_free_gb:.1f}GB" if rt.gpu_free_gb is not None else ""
+            driver = f" · 드라이버 {rt.driver_version}" if rt.driver_version else ""
+            out(f"  GPU {rt.gpu_count}개 · compute capability {rt.compute_capability}{free}{driver}")
+        elif rt.device == "cpu":
+            out("  주의: GPU를 찾지 못해 CPU로 동작합니다. 긴 녹음은 매우 오래 걸립니다.")
+
+    converter = find_converter()
+    if converter:
+        out(f"오디오 변환: {converter.name} ({converter.path}) → WAV 외 형식(m4a·mp3 등)도 받습니다")
+    else:
+        out("오디오 변환: 없음 → WAV만 받습니다 (Linux에서는 ffmpeg를 설치하면 m4a·mp3 등도 받습니다)")
+
+    model_dir = resolve_model_dir(args.model_dir)
+    try:
+        find_models(model_dir)
+    except ModelsNotFoundError as err:
+        out(f"모델: 찾지 못함 - {err}")
+        ok = False
+    else:
+        revisions_file = model_dir / "REVISIONS.json"
+        revisions = json.loads(revisions_file.read_text(encoding="utf-8")) if revisions_file.is_file() else {}
+        names = ", ".join(f"{r['repo_id']}@{r['revision'][:7]}" for r in revisions.values()) or "버전 기록 없음"
+        out(f"모델: {model_dir} ({names})")
+
+    missing = [k for k, v in OFFLINE_ENV.items() if os.environ.get(k) != v]
+    out("오프라인 설정: 적용됨" if not missing else f"오프라인 설정: 빠짐 ({', '.join(missing)})")
+    ok = ok and not missing
+
+    out("결과: 사용할 수 있습니다" if ok else "결과: 위 문제를 해결해야 합니다")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     block_network()  # 라이브러리가 몰래 접속을 시도하면 기다리지 않고 즉시 실패시킨다
 
-    if not args.input.is_file():
-        log(f"입력 파일이 없습니다: {args.input}")
+    if args.doctor:
+        return doctor(args)
+    if not args.inputs:
+        parser.error("입력 파일이나 폴더를 지정하세요 (환경 점검만 하려면 --doctor)")
+
+    from wav2txt.audio import find_converter  # 표준 라이브러리만 쓴다
+
+    try:
+        jobs = plan_jobs(args.inputs, args.output, find_converter() is not None)
+    except InputError as err:
+        log(str(err))
         return 2
-    output = args.output or args.input.with_suffix(".txt")
 
     from wav2txt.pipeline import Options  # torch 등 무거운 라이브러리는 불러오지 않는다
 
@@ -97,17 +215,38 @@ def main(argv: list[str] | None = None) -> int:
     from wav2txt.pipeline import Wav2TxtPipeline
 
     started = time.perf_counter()
-    audio = load_audio(args.input)
     pipeline = Wav2TxtPipeline(paths, device=args.device)
-    log(f"오디오 {len(audio) / 16000:.1f}초 · 장치 {pipeline.device}")
+    try:
+        runtime = pipeline.runtime
+    except RuntimeError as err:
+        log(str(err))
+        return 2
+    total = len(jobs)
+    log(f"장치 {runtime.summary()}" + (f" · 파일 {total}개" if total > 1 else ""))
 
-    result = pipeline.run(audio, options, progress=ProgressLog())
-    output.write_text(result.txt, encoding="utf-8")
+    failed: list[tuple[Path, str]] = []
+    for i, (src, dst) in enumerate(jobs, 1):
+        prefix = f"[{i}/{total}] " if total > 1 else ""
+        file_started = time.perf_counter()
+        try:
+            audio = load_audio(src)
+            log(f"{prefix}{src.name} · 오디오 {len(audio) / 16000:.1f}초")
+            result = pipeline.run(audio, options, progress=ProgressLog(write=lambda m, p=prefix: log(p + m)))
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(result.txt, encoding="utf-8")
+        except Exception as err:  # 한 파일이 실패해도 나머지는 계속 변환한다
+            failed.append((src, str(err) or type(err).__name__))
+            log(f"{prefix}실패: {src} - {failed[-1][1]}")
+            continue
+        log(f"{prefix}단어 {len(result.words)}개 · 화자 {len(result.speakers)}명 · 발화 {len(result.utterances)}줄")
+        log(f"{prefix}시간: " + timing_summary(result.timings, time.perf_counter() - file_started))
+        log(f"{prefix}저장: {dst}")
 
-    log(f"단어 {len(result.words)}개 · 화자 {len(result.speakers)}명 · 발화 {len(result.utterances)}줄")
-    log("시간: " + timing_summary(result.timings, time.perf_counter() - started))
-    log(f"저장: {output}")
-    return 0
+    if total > 1:
+        log(f"완료: 성공 {total - len(failed)}개 · 실패 {len(failed)}개 · 합계 {time.perf_counter() - started:.1f}초")
+        for src, message in failed:
+            log(f"  실패: {src} - {message}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

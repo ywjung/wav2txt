@@ -83,6 +83,15 @@ def test_small_speaker_is_merged_into_closest_voice():
     assert Turn(100.0, 202.0, "B") in out.turns  # B 사이에 끼었던 X 조각이 B로 이어짐
 
 
+def test_merged_speaker_does_not_leave_a_fake_overlap():
+    talk = long_talk(4.0)
+    talk.speech = [Turn(0.0, 100.0, "A"), Turn(100.0, 152.0, "B"), Turn(150.0, 152.0, "X"), Turn(300.0, 305.0, "C")]
+
+    out = merge_small_speakers(talk)
+
+    assert out.speech == [Turn(0.0, 100.0, "A"), Turn(100.0, 152.0, "B"), Turn(300.0, 305.0, "C")]  # X가 B로 합쳐져 겹침이 사라짐
+
+
 def test_speaker_with_enough_speech_is_kept():
     quiet = Diarization([Turn(0.0, 600.0, "A"), Turn(600.0, 612.0, "X")], {"A": CENTROIDS["A"], "X": CENTROIDS["X"]})
     assert len(merge_small_speakers(quiet).centroids) == 2  # 전체의 2%여도 10초 이상 말했으면 실제 화자로 봄
@@ -138,3 +147,67 @@ def test_without_masks_or_silence_the_model_is_called_as_is():
     assert wrapper(waveforms).tolist() == [[0.0], [1.0]]  # Diarizer.embedder는 마스크 없이 부른다
     assert model.batch_sizes == [2, 2]
     assert wrapper.dimension == 1  # 나머지 속성은 원래 모델 것을 그대로 보인다
+
+
+def test_segmentation_step_moves_the_window_inference_too():
+    from types import SimpleNamespace
+
+    from wav2txt.diarize import set_segmentation_step
+
+    pipeline = SimpleNamespace(segmentation_step=0.1, _segmentation=SimpleNamespace(duration=10.0, step=1.0))
+    set_segmentation_step(pipeline, 0.2)
+    assert pipeline.segmentation_step == 0.2 and pipeline._segmentation.step == 2.0  # 10초 창을 2초씩
+    other = SimpleNamespace(_segmentation=None)  # pyannote 모양이 다르면 건드리지 않는다
+    set_segmentation_step(other, 0.2)
+    assert not hasattr(other, "segmentation_step")
+
+
+def test_only_long_recordings_use_the_wider_step():
+    from types import SimpleNamespace
+
+    from wav2txt.diarize import LONG_AUDIO_SECONDS, LONG_SEGMENTATION_STEP
+
+    steps = []
+
+    class FakePipeline:
+        segmentation_step = 0.1
+        _segmentation = SimpleNamespace(duration=10.0, step=1.0)
+
+        def __call__(self, *_args, **_kwargs):
+            steps.append(self._segmentation.step)
+            class Empty(list):  # pyannote Annotation처럼 (구간, 화자)를 돌고 labels()가 있다
+                def labels(self):
+                    return []
+
+            return SimpleNamespace(exclusive_speaker_diarization=[], speaker_diarization=Empty(), speaker_embeddings=None)
+
+    diarizer = Diarizer.__new__(Diarizer)
+    diarizer.pipeline, diarizer.default_step = FakePipeline(), 0.1
+    for seconds in (120, LONG_AUDIO_SECONDS, 60):
+        diarizer.diarize(np.zeros(int(seconds * 16000), dtype=np.float32))
+    assert steps == [1.0, LONG_SEGMENTATION_STEP * 10.0, 1.0]  # 짧은 녹음은 모델 기본값으로 되돌린다
+
+
+def test_short_recordings_with_automatic_count_use_a_higher_fa():
+    from wav2txt.diarize import SHORT_AUDIO_FA, SHORT_AUDIO_SECONDS
+
+    used = []
+
+    class FakePipeline:
+        clustering = SimpleNamespace(Fa=0.07)
+
+        def __call__(self, *_args, **_kwargs):
+            used.append(self.clustering.Fa)
+
+            class Empty(list):
+                def labels(self):
+                    return []
+
+            return SimpleNamespace(exclusive_speaker_diarization=[], speaker_diarization=Empty(), speaker_embeddings=None)
+
+    diarizer = Diarizer.__new__(Diarizer)
+    diarizer.pipeline, diarizer.default_step, diarizer.default_fa = FakePipeline(), None, 0.07
+    for seconds, count in ((30, None), (SHORT_AUDIO_SECONDS, None), (30, 2), (SHORT_AUDIO_SECONDS + 1, None)):
+        diarizer.diarize(np.zeros(int(seconds * SAMPLE_RATE), dtype=np.float32), num_speakers=count)
+    # 2분 이하·자동만 올리고, 화자 수를 지정하거나 길면 모델 기본값으로 되돌린다
+    assert used == [SHORT_AUDIO_FA, SHORT_AUDIO_FA, 0.07, 0.07]

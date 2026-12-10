@@ -2,7 +2,9 @@ import numpy as np
 
 from wav2txt.assign import (
     DEFAULT_SPEAKER,
+    mark_overlaps,
     merge,
+    overlap_regions,
     phrases,
     reassign_sentences,
     rename_speakers,
@@ -247,3 +249,33 @@ def test_merge_stays_fast_for_a_three_hour_meeting():
     utterances = merge(words, turns)
     assert time.perf_counter() - started < 3.0  # 모든 구간을 훑던 방식은 10초 넘게 걸렸다
     assert len(utterances) > 3000
+
+
+def test_overlap_regions_are_only_the_shared_time_per_speaker():
+    speech = [Turn(0.0, 10.0, "A"), Turn(4.0, 6.0, "B"), Turn(5.0, 7.0, "C"), Turn(12.0, 13.0, "B")]
+    assert overlap_regions(speech) == [
+        Turn(4.0, 7.0, "A"),  # A는 B·C와 4~7초 함께 말함
+        Turn(4.0, 6.0, "B"),
+        Turn(5.0, 7.0, "C"),
+    ]
+    assert overlap_regions([Turn(0.0, 5.0, "A"), Turn(5.0, 8.0, "B")]) == []  # 맞닿기만 하면 겹침 아님
+    assert overlap_regions([]) == []
+
+
+def test_utterance_is_marked_only_for_long_enough_overlap_by_someone_else():
+    regions = overlap_regions([Turn(0.0, 10.0, "A"), Turn(2.0, 3.5, "B"), Turn(8.0, 8.4, "C")])
+    utts = [Utterance("A", 0.0, 10.0, "길게 말함"), Utterance("D", 20.0, 21.0, "따로")]
+
+    marked = mark_overlaps(utts, regions, min_seconds=1.0)
+
+    assert marked[0].overlap == ("B",)  # B 1.5초는 표시, C 0.4초는 짧아 뺌
+    assert marked[1].overlap == ()
+    assert mark_overlaps(utts, regions, min_seconds=0.3)[0].overlap == ("B", "C")
+    assert mark_overlaps(utts, []) == utts
+
+
+def test_overlap_already_transcribed_as_its_own_utterance_is_not_marked():
+    # B의 말이 따로 받아써져 B 발화가 되면, A 발화들은 그 시간을 포함하지 않는다
+    regions = overlap_regions([Turn(0.0, 10.0, "A"), Turn(4.0, 6.0, "B")])
+    utts = [Utterance("A", 0.0, 3.9, "앞"), Utterance("B", 4.0, 6.0, "네 맞아요"), Utterance("A", 6.1, 10.0, "뒤")]
+    assert [u.overlap for u in mark_overlaps(utts, regions)] == [(), ("A",), ()]

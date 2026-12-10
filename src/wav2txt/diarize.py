@@ -25,12 +25,28 @@ MIN_EMBED_SECONDS = 0.5  # 이보다 짧은 구간은 특징을 구하지 않는
 SMALL_SPEAKER_SECONDS = 10.0
 SMALL_SPEAKER_SHARE = 0.03  # 전체 말 시간 대비
 
+# pyannote가 10초 분석 창을 옮기는 간격(창 길이 대비). 모델 기본값은 0.1(1초)이다.
+# 긴 녹음은 0.2(2초)로 넓힌다: 목소리 특징을 구할 창이 절반이 되어 화자 분리가 약 2배 빨라지고,
+# 35·62분 세트에서 점수가 그대로였다. 짧은 녹음은 얻는 시간이 1초 안팎인데 2분 세트에서 단어 화자 정확도가
+# 100→98.3%로 떨어져 모델 기본값을 쓴다 (claudedocs 29절).
+LONG_SEGMENTATION_STEP = 0.2
+LONG_AUDIO_SECONDS = 15 * 60
+
+# 짧은 녹음은 화자 수를 자동으로 정할 때 사람 수를 적게 세는 일이 많다(30초 조각 틀린 단어 13%, 녹음 전체 1.5%).
+# VBx의 Fa(목소리 근거의 무게, 모델 기본값 0.07)를 0.1로 올리면 2분 이하 조각에서 화자를 덜 합친다.
+# 정하는 데 쓴 5세트 조각과 따로 떼어 둔 4세트 조각 모두에서 30~90초 틀린 단어가 줄었고, 2분 반부터는 나빠져서
+# 2분 이하에만 쓴다. 화자 수를 지정하면 건드리지 않는다 (claudedocs 30절).
+SHORT_AUDIO_SECONDS = 120
+SHORT_AUDIO_FA = 0.1
+
 
 @dataclass
 class Diarization:
-    turns: list[Turn]
+    turns: list[Turn]  # 한 시점에 한 명만 남긴 구간 (단어에 화자를 붙일 때 쓴다)
     # 화자 라벨 → 그 화자의 평균 목소리 특징 (pyannote가 화자를 묶을 때 쓴 중심값). 없으면 빈 dict
     centroids: dict[str, np.ndarray] = field(default_factory=dict)
+    # 겹침을 그대로 둔 구간 (여러 명이 함께 말한 시간을 찾을 때 쓴다). 없으면 빈 list
+    speech: list[Turn] = field(default_factory=list)
 
 
 def _cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
@@ -52,6 +68,7 @@ def merge_small_speakers(
     합친 화자는 centroids에서도 빠지므로 뒤의 문장 단위 확인이 그 화자로 옮기지 않는다.
     """
     turns = list(diarization.turns)
+    speech = list(diarization.speech)
     centroids = dict(diarization.centroids)
     while len(centroids) > max(min_speakers, 1):
         seconds = {spk: 0.0 for spk in centroids}
@@ -65,9 +82,10 @@ def merge_small_speakers(
         target_vector = centroids.pop(small)
         target = min(centroids, key=lambda spk: _cosine_distance(target_vector, centroids[spk]))
         turns = [Turn(t.start, t.end, target) if t.speaker == small else t for t in turns]
+        speech = [Turn(t.start, t.end, target) if t.speaker == small else t for t in speech]
     if len(centroids) == len(diarization.centroids):
         return diarization
-    return Diarization(_join_touching(turns), centroids)
+    return Diarization(_join_touching(turns), centroids, _join_overlapping(speech))
 
 
 def _join_touching(turns: list[Turn]) -> list[Turn]:
@@ -77,6 +95,20 @@ def _join_touching(turns: list[Turn]) -> list[Turn]:
         if out and out[-1].speaker == t.speaker and t.start - out[-1].end <= 1e-6:
             out[-1] = Turn(out[-1].start, max(out[-1].end, t.end), t.speaker)
         else:
+            out.append(t)
+    return out
+
+
+def _join_overlapping(turns: list[Turn]) -> list[Turn]:
+    """같은 화자의 겹치거나 맞닿은 구간을 하나로 잇는다 (합친 화자가 원래 화자와 동시에 말한 것으로 남지 않게)."""
+    out: list[Turn] = []
+    last: dict[str, int] = {}
+    for t in sorted(turns, key=lambda t: t.start):
+        i = last.get(t.speaker)
+        if i is not None and t.start <= out[i].end + 1e-6:
+            out[i] = Turn(out[i].start, max(out[i].end, t.end), t.speaker)
+        else:
+            last[t.speaker] = len(out)
             out.append(t)
     return out
 
@@ -112,6 +144,19 @@ class SkipSilentEmbedding:
         return out
 
 
+def set_segmentation_step(pipeline: Any, step: float) -> None:
+    """pyannote 분석 창 간격을 바꾼다. 창을 만드는 Inference는 파이프라인을 만들 때 간격을 정하므로 둘 다 고친다.
+
+    pyannote 내부 속성이라 모양이 다르면 바꾸지 않는다(모델 기본값으로 동작).
+    """
+    inference = getattr(pipeline, "_segmentation", None)
+    duration = getattr(inference, "duration", None)
+    if not hasattr(pipeline, "segmentation_step") or not hasattr(inference, "step") or not duration:
+        return
+    pipeline.segmentation_step = step
+    inference.step = step * duration
+
+
 class Diarizer:
     def __init__(self, pipeline_path: Path, device: torch.device) -> None:
         # wav2txt import 시점에 PYANNOTE_METRICS_ENABLED=0 이 설정되어 있다. 한 번 더 확실히 끈다.
@@ -123,6 +168,9 @@ class Diarizer:
         if self.pipeline is None:
             raise RuntimeError(f"화자 분리 모델을 불러오지 못했습니다: {pipeline_path}")
         self.pipeline.to(device)
+        self.default_step = getattr(self.pipeline, "segmentation_step", None)  # 모델 설정값(0.1)
+        clustering = getattr(self.pipeline, "clustering", None)
+        self.default_fa = getattr(clustering, "Fa", None)  # 모델 설정값(0.07). VBx가 아니면 None
         if getattr(self.pipeline, "_embedding", None) is not None:  # pyannote 내부 속성. 없으면 그대로 둔다
             self.pipeline._embedding = SkipSilentEmbedding(self.pipeline._embedding)
 
@@ -147,6 +195,12 @@ class Diarizer:
             name = STEP_NAMES[step]
             progress(f"{name} {100 * completed // total}%" if total and completed is not None else name)
 
+        if self.default_step is not None:
+            long = len(audio) >= LONG_AUDIO_SECONDS * SAMPLE_RATE
+            set_segmentation_step(self.pipeline, LONG_SEGMENTATION_STEP if long else self.default_step)
+        if getattr(self, "default_fa", None) is not None:
+            short = len(audio) <= SHORT_AUDIO_SECONDS * SAMPLE_RATE and num_speakers is None
+            self.pipeline.clustering.Fa = SHORT_AUDIO_FA if short else self.default_fa
         waveform = torch.from_numpy(audio).unsqueeze(0)  # (channel=1, time)
         output = self.pipeline(
             {"waveform": waveform, "sample_rate": SAMPLE_RATE},
@@ -159,6 +213,10 @@ class Diarizer:
             Turn(start=float(segment.start), end=float(segment.end), speaker=str(speaker))
             for segment, speaker in output.exclusive_speaker_diarization
         ]
+        speech = [
+            Turn(start=float(segment.start), end=float(segment.end), speaker=str(speaker))
+            for segment, speaker in output.speaker_diarization
+        ]
         centroids: dict[str, np.ndarray] = {}
         embeddings = getattr(output, "speaker_embeddings", None)
         if embeddings is not None:
@@ -166,7 +224,7 @@ class Diarizer:
             for label, vector in zip(output.speaker_diarization.labels(), np.asarray(embeddings)):
                 if np.all(np.isfinite(vector)):
                     centroids[str(label)] = vector
-        return Diarization(turns, centroids)
+        return Diarization(turns, centroids, speech)
 
     def embedder(self, audio: np.ndarray, batch_size: int = 32) -> Callable[[list[tuple[float, float]]], list[np.ndarray | None]]:
         """audio의 여러 (시작초, 끝초) 구간 목소리 특징을 구하는 함수. 화자 분리와 같은 임베딩 모델을 쓴다.

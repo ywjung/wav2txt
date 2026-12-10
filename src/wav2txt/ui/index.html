@@ -152,6 +152,7 @@
   .utt .time:hover { color: var(--accent); text-decoration: underline; }
   .utt .who { font-size: 13px; font-weight: 700; padding-top: 1px; }
   .utt .text { font-size: 15px; line-height: 1.7; }
+  .utt .overlap { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; white-space: nowrap; cursor: help; }
   .w { cursor: pointer; border-radius: 3px; padding: 0 1px; }
   .w:hover { background: var(--hover-bg); }
   .w.now { background: var(--now-bg); color: var(--now-text); }
@@ -374,7 +375,7 @@
       const pill = $("modelPill");
       const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`).join(" · ");
       $("metaInfo").textContent = `장치 ${info.device}${rev ? " · " + rev : ""}`;
-      if (info.converter) {  // 서버가 macOS afconvert로 WAV 외 형식을 바꿀 수 있다
+      if (info.converter) {  // 서버가 afconvert(macOS)나 ffmpeg로 WAV 외 형식을 바꿀 수 있다
         $("file").accept = ".wav,.m4a,.mp3,.aac,.flac,.aif,.aiff,.caf,.mp4,audio/*";
         FILE_PROMPT.meta = "WAV · m4a(음성 메모) · mp3 · flac 등";
         if (!state.file) $("fileMeta").textContent = FILE_PROMPT.meta;
@@ -885,10 +886,15 @@
     const lines = [];
     for (const u of r.utterances) {
       const name = nameOf(u.speaker), last = lines[lines.length - 1];
-      if (last && last.name === name) { last.end = u.end; last.text += " " + u.text; }
-      else lines.push({ name, start: u.start, end: u.end, text: u.text });
+      const others = (u.overlap || []).map(nameOf);
+      if (last && last.name === name) { last.end = u.end; last.text += " " + u.text; last.others.push(...others); }
+      else lines.push({ name, start: u.start, end: u.end, text: u.text, others });
     }
-    return lines.length ? lines.map((l) => `[${hms(l.start)} - ${hms(l.end)}] ${l.name}: ${l.text}`).join("\n") + "\n" : "";
+    const note = (l) => {
+      const others = [...new Set(l.others)].filter((n) => n !== l.name);
+      return others.length ? ` (동시 발화: ${others.join(", ")})` : "";
+    };
+    return lines.length ? lines.map((l) => `[${hms(l.start)} - ${hms(l.end)}] ${l.name}: ${l.text}${note(l)}`).join("\n") + "\n" : "";
   }
 
   function drawTimeline(r) {
@@ -942,6 +948,12 @@
         if (i < words.length - 1) text.append(document.createTextNode(" "));
         state.wordEls.push({ el: span, start: w.start, end: w.end });
       });
+      const others = [...new Set((u.overlap || []).map(nameOf))].filter((n) => n !== nameOf(u.speaker));
+      if (others.length) {
+        const tag = el("span", "overlap", `동시 발화: ${others.join(", ")}`);
+        tag.title = "이 발화 도중 다른 사람도 함께 말했습니다. 그 사람의 말은 대본에서 빠졌을 수 있습니다.";
+        text.append(document.createTextNode(" "), tag);
+      }
       row.append(time, who, text);
       box.append(row);
       state.uttEls.push({ el: row, start: u.start, end: u.end });
