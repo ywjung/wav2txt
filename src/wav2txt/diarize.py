@@ -202,11 +202,14 @@ class Diarizer:
             short = len(audio) <= SHORT_AUDIO_SECONDS * SAMPLE_RATE and num_speakers is None
             self.pipeline.clustering.Fa = SHORT_AUDIO_FA if short else self.default_fa
         waveform = torch.from_numpy(audio).unsqueeze(0)  # (channel=1, time)
+        # 화자 수를 지정해도 VBx에 그 수를 강제하지 않는다. 최소 그 수로 자동으로 나눈 뒤, 말이 가장 적은 화자부터
+        # 목소리가 가장 비슷한 화자에 합쳐 그 수로 맞춘다. 전화 녹음(1인수의 견적요청)에서 2명을 강제하자 VBx가
+        # 상담원·고객을 한 명으로 묶고 6초 남짓한 배경 목소리를 둘째 화자로 남겼다(40줄 → 5줄). 시험 녹음 9세트의
+        # 화자 수 지정 점수는 그대로였다(ES2004a 단어 화자 정확도만 99.4 → 99.3%, 자동과 같은 값).
         output = self.pipeline(
             {"waveform": waveform, "sample_rate": SAMPLE_RATE},
-            num_speakers=num_speakers,
-            min_speakers=min_speakers,
-            max_speakers=max_speakers,
+            min_speakers=num_speakers or min_speakers,
+            max_speakers=None if num_speakers else max_speakers,
             hook=hook,
         )
         turns = [
@@ -224,7 +227,10 @@ class Diarizer:
             for label, vector in zip(output.speaker_diarization.labels(), np.asarray(embeddings)):
                 if np.all(np.isfinite(vector)):
                     centroids[str(label)] = vector
-        return Diarization(turns, centroids, speech)
+        result = Diarization(turns, centroids, speech)
+        if num_speakers:
+            result = merge_small_speakers(result, min_speakers=num_speakers, max_seconds=float("inf"), max_share=float("inf"))
+        return result
 
     def embedder(self, audio: np.ndarray, batch_size: int = 32) -> Callable[[list[tuple[float, float]]], list[np.ndarray | None]]:
         """audio의 여러 (시작초, 끝초) 구간 목소리 특징을 구하는 함수. 화자 분리와 같은 임베딩 모델을 쓴다.

@@ -279,3 +279,43 @@ def test_overlap_already_transcribed_as_its_own_utterance_is_not_marked():
     regions = overlap_regions([Turn(0.0, 10.0, "A"), Turn(4.0, 6.0, "B")])
     utts = [Utterance("A", 0.0, 3.9, "앞"), Utterance("B", 4.0, 6.0, "네 맞아요"), Utterance("A", 6.1, 10.0, "뒤")]
     assert [u.overlap for u in mark_overlaps(utts, regions)] == [(), ("A",), ()]
+
+
+def test_content_fragment_inside_sentence_is_fixed():
+    # 전화 녹음: 한 사람의 인사 가운데 한 단어가 다른 사람으로 잡힌 경우 (A-B-A, 맞장구 아님)
+    words = words_of("안녕하십니까 에스투비 홍길동입니다 무엇을 도와드릴까요?", 0.0)
+    turns = [Turn(0.0, 0.8, "A"), Turn(0.8, 1.6, "B"), Turn(1.6, 3.2, "A")]
+    assert speakers_of(merge(words, turns)) == [("A", "안녕하십니까 에스투비 홍길동입니다 무엇을 도와드릴까요?")]
+
+
+def test_backchannel_or_long_fragment_inside_sentence_is_kept():
+    words = words_of("그래서 이번 분기에는 네, 예산을 조금 늘리기로", 0.0)
+    turns = [Turn(0.0, 1.2, "A"), Turn(1.2, 1.6, "B"), Turn(1.6, 3.2, "A")]
+    assert [s for s, _ in speakers_of(merge(words, turns))] == ["A", "B", "A"]  # 맞장구 '네,'
+    words = words_of("그래서 이번 분기에는 예산 조정 회의를 다시 하자고 했고 결론은", 0.0)
+    turns = [Turn(0.0, 1.2, "A"), Turn(1.2, 2.6, "B"), Turn(2.6, 4.4, "A")]
+    assert [s for s, _ in speakers_of(merge(words, turns))] == ["A", "B", "A"]  # 1초보다 긴 조각
+
+
+def test_fragment_across_sentence_end_is_kept():
+    words = words_of("이 날짜가 아니라는 말씀이시죠?", 0.0) + words_of("하루가 뒤로 더 밀렸어야", 2.0)
+    turns = [Turn(0.0, 2.0, "A"), Turn(2.0, 2.4, "B"), Turn(2.4, 2.8, "A"), Turn(2.8, 4.0, "B")]
+    # 물음표 뒤는 다른 문장이므로 A-B-A가 문장 가운데가 아니다 → '하루가'는 B, '뒤로'는 짧은 머리 조각 규칙 대상 아님
+    assert speakers_of(merge(words, turns))[0] == ("A", "이 날짜가 아니라는 말씀이시죠?")
+
+
+def test_drop_trailing_commas():
+    from wav2txt.assign import drop_trailing_commas
+
+    u = Utterance("화자1", 0.0, 1.0, "네, 알겠습니다,", words=tuple(words_of("네, 알겠습니다,", 0.0)))
+    (fixed,) = drop_trailing_commas([u])
+    assert fixed.text == "네, 알겠습니다" and fixed.words[-1].text == "알겠습니다" and fixed.words[0].text == "네,"
+    keep = Utterance("화자1", 0.0, 1.0, "네.")
+    assert drop_trailing_commas([keep]) == [keep]
+
+
+def test_inside_fragment_with_three_speakers_is_kept():
+    # 셋 이상이 섞인 문장은 겹쳐 주고받는 중일 수 있어 건드리지 않는다 (AMI ES2004a)
+    words = words_of("as you can see the quality of the work today is", 0.0)
+    turns = [Turn(0.0, 1.6, "A"), Turn(1.6, 2.0, "B"), Turn(2.0, 3.6, "A"), Turn(3.6, 4.4, "C")]
+    assert [s for s, _ in speakers_of(merge(words, turns))] == ["A", "B", "A", "C"]

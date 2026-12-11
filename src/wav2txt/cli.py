@@ -37,6 +37,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-speakers", type=int, help="최대 화자 수")
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"], help="연산 장치")
     p.add_argument(
+        "--speaker-names",
+        help="화자 이름을 처음 말한 순서대로, 쉼표로 나눠 지정 (예: 상담 통화는 '상담원,고객'). 남는 화자는 화자N",
+    )
+    p.add_argument(
+        "--terms",
+        help="업무 용어 교정 사전 파일 (기본: $WAV2TXT_TERMS). 한 줄에 '바른 표기 = 틀린 표기1, 틀린 표기2'",
+    )
+    p.add_argument(
         "--transcript-mode",
         default="verbatim",
         choices=["verbatim", "clean"],
@@ -164,6 +172,16 @@ def doctor(args: argparse.Namespace, out=print) -> int:
         names = ", ".join(f"{r['repo_id']}@{r['revision'][:7]}" for r in revisions.values()) or "버전 기록 없음"
         out(f"모델: {model_dir} ({names})")
 
+    from wav2txt.terms import TermsError, load_terms
+
+    try:
+        terms = load_terms(args.terms)
+    except TermsError as err:
+        out(f"용어 사전: 오류 - {err}")
+        ok = False
+    else:
+        out(f"용어 사전: {terms.source} (틀린 표기 {len(terms)}개)" if terms else "용어 사전: 없음 (--terms 또는 $WAV2TXT_TERMS)")
+
     missing = [k for k, v in OFFLINE_ENV.items() if os.environ.get(k) != v]
     out("오프라인 설정: 적용됨" if not missing else f"오프라인 설정: 빠짐 ({', '.join(missing)})")
     ok = ok and not missing
@@ -204,6 +222,18 @@ def main(argv: list[str] | None = None) -> int:
         log(str(err))
         return 2
 
+    from wav2txt.terms import TermsError, load_terms
+
+    try:
+        terms = load_terms(args.terms)
+    except TermsError as err:
+        log(str(err))
+        return 2
+    names = [n.strip() for n in (args.speaker_names or "").split(",") if n.strip()]
+    if args.speaker_names is not None and not names:
+        log("--speaker-names에 이름이 없습니다 (예: --speaker-names 상담원,고객)")
+        return 2
+
     try:
         paths = find_models(resolve_model_dir(args.model_dir))
     except ModelsNotFoundError as err:
@@ -213,16 +243,21 @@ def main(argv: list[str] | None = None) -> int:
     # 무거운 라이브러리는 인자 확인이 끝난 뒤에 불러온다
     from wav2txt.audio import load_audio
     from wav2txt.pipeline import Wav2TxtPipeline
+    from wav2txt.render import name_speakers, render_txt
 
     started = time.perf_counter()
-    pipeline = Wav2TxtPipeline(paths, device=args.device)
+    pipeline = Wav2TxtPipeline(paths, device=args.device, terms=terms)
     try:
         runtime = pipeline.runtime
     except RuntimeError as err:
         log(str(err))
         return 2
     total = len(jobs)
-    log(f"장치 {runtime.summary()}" + (f" · 파일 {total}개" if total > 1 else ""))
+    log(
+        f"장치 {runtime.summary()}"
+        + (f" · 용어 사전 {len(terms)}개" if terms else "")
+        + (f" · 파일 {total}개" if total > 1 else "")
+    )
 
     failed: list[tuple[Path, str]] = []
     for i, (src, dst) in enumerate(jobs, 1):
@@ -233,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
             log(f"{prefix}{src.name} · 오디오 {len(audio) / 16000:.1f}초")
             result = pipeline.run(audio, options, progress=ProgressLog(write=lambda m, p=prefix: log(p + m)))
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(result.txt, encoding="utf-8")
+            dst.write_text(render_txt(name_speakers(result.utterances, names)) if names else result.txt, encoding="utf-8")
         except Exception as err:  # 한 파일이 실패해도 나머지는 계속 변환한다
             failed.append((src, str(err) or type(err).__name__))
             log(f"{prefix}실패: {src} - {failed[-1][1]}")

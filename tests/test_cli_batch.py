@@ -56,8 +56,9 @@ class FakePipeline:
 
     created = 0
 
-    def __init__(self, paths, device="auto"):
+    def __init__(self, paths, device="auto", terms=None):
         FakePipeline.created += 1
+        FakePipeline.terms = terms
         self.runtime = SimpleNamespace(summary=lambda: "CPU (fp32)")
 
     def run(self, audio, options, progress=None):
@@ -113,3 +114,33 @@ def test_single_file_keeps_the_old_output_and_log(tmp_path, fake_models, capsys)
 def test_input_problem_stops_before_loading_models(tmp_path, fake_models, capsys):
     assert cli.main([str(tmp_path / "없음.wav")]) == 2
     assert FakePipeline.created == 0
+
+
+def test_speaker_names_and_terms(tmp_path, fake_models, monkeypatch):
+    from wav2txt.models import Utterance
+
+    utts = [Utterance("화자1", 0.0, 1.0, "안녕하십니까"), Utterance("화자2", 1.0, 2.0, "네")]
+    monkeypatch.setattr(
+        FakePipeline, "run",
+        lambda self, audio, options, progress=None: SimpleNamespace(
+            txt="원래\n", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}
+        ),
+    )
+    terms = tmp_path / "terms.txt"
+    terms.write_text("S2B = 에스투비\n", encoding="utf-8")
+    src = touch(tmp_path / "call.wav")
+    assert cli.main([str(src), "--speaker-names", "상담원, 고객", "--terms", str(terms)]) == 0
+    assert src.with_suffix(".txt").read_text(encoding="utf-8").splitlines() == [
+        "[00:00:00 - 00:00:01] 상담원: 안녕하십니까",
+        "[00:00:01 - 00:00:02] 고객: 네",
+    ]
+    assert len(FakePipeline.terms) == 1
+
+
+def test_bad_terms_or_names_stop_before_loading(tmp_path, fake_models, capsys):
+    src = touch(tmp_path / "call.wav")
+    assert cli.main([str(src), "--terms", str(tmp_path / "none.txt")]) == 2
+    assert cli.main([str(src), "--speaker-names", " , "]) == 2
+    assert FakePipeline.created == 0
+    err = capsys.readouterr().err
+    assert "용어 사전 파일이 없습니다" in err and "--speaker-names" in err

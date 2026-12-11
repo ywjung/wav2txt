@@ -9,11 +9,12 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from wav2txt.assign import mark_overlaps, merge, overlap_regions, reassign_sentences, speaker_name_map
+from wav2txt.assign import drop_trailing_commas, mark_overlaps, merge, overlap_regions, reassign_sentences, speaker_name_map
 from wav2txt.audio import duration_seconds
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.offline import ModelPaths
 from wav2txt.render import render_txt
+from wav2txt.terms import Terms
 
 Progress = Callable[[str], None]
 
@@ -60,9 +61,10 @@ def _noop(_: str) -> None:
 class Wav2TxtPipeline:
     """두 모델을 처음 쓸 때 한 번만 불러와 메모리에 유지한다. 동시에 하나의 작업만 실행한다."""
 
-    def __init__(self, paths: ModelPaths, device: str = "auto") -> None:
+    def __init__(self, paths: ModelPaths, device: str = "auto", terms: Terms | None = None) -> None:
         self.paths = paths
         self.requested_device = device
+        self.terms = terms  # 업무 용어 교정 사전 (없으면 고치지 않는다)
         self._transcriber = None
         self._diarizer = None
         self._runtime = None
@@ -184,4 +186,7 @@ class Wav2TxtPipeline:
         # 다른 사람이 함께 말한 발화에 표시한다 (그 사람 말은 받아쓰기에서 빠졌을 수 있다)
         regions = [replace(t, speaker=names[t.speaker]) for t in overlap_regions(diarization.speech)]
         utterances = mark_overlaps(utterances, regions)
+        utterances = drop_trailing_commas(utterances)
+        if self.terms is not None:
+            utterances = self.terms.apply(utterances)
         return Result(utterances, words, turns, duration, timings)

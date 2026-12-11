@@ -19,3 +19,6 @@ samples/
 
 # macOS
 .DS_Store
+
+# 예시 용어 사전은 저장소에 넣는다
+!examples/*.txt

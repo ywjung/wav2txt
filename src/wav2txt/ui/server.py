@@ -586,6 +586,7 @@ def main(argv: list[str] | None = None) -> int:
         "--testsets",
         help=f"화면에서 고를 시험 녹음 폴더 (기본: ${TESTSETS_ENV} 또는 ./samples/testsets가 있으면 사용)",
     )
+    parser.add_argument("--terms", help="업무 용어 교정 사전 파일 (기본: $WAV2TXT_TERMS)")
     args = parser.parse_args(argv)
 
     block_network()  # 외부로 나가는 연결 시도 차단 (서버의 접속 받기는 영향 없음)
@@ -598,8 +599,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     from wav2txt.pipeline import Wav2TxtPipeline
+    from wav2txt.terms import TermsError, load_terms
 
-    pipeline = Wav2TxtPipeline(paths, device=args.device)
+    try:
+        terms = load_terms(args.terms)
+    except TermsError as err:
+        print(err, file=sys.stderr)
+        return 2
+    pipeline = Wav2TxtPipeline(paths, device=args.device, terms=terms)
     try:
         runtime = pipeline.runtime  # 이 컴퓨터의 장치·정밀도를 알아낸다
     except RuntimeError as err:
@@ -615,8 +622,13 @@ def main(argv: list[str] | None = None) -> int:
         "runtime": runtime.as_dict(),
         "converter": converter is not None,
         "converter_name": converter.name if converter else None,
+        "terms": len(terms) if terms else 0,
     }
-    print(f"[ui] 장치: {runtime.summary()} · 오디오 변환: {converter.name if converter else '없음(WAV만)'}", file=sys.stderr)
+    print(
+        f"[ui] 장치: {runtime.summary()} · 오디오 변환: {converter.name if converter else '없음(WAV만)'}"
+        + (f" · 용어 사전 {len(terms)}개: {terms.source}" if terms else ""),
+        file=sys.stderr,
+    )
     app = App(pipeline, info, testsets_dir)
     if testsets_dir is not None:
         print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)

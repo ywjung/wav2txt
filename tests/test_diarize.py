@@ -211,3 +211,33 @@ def test_short_recordings_with_automatic_count_use_a_higher_fa():
         diarizer.diarize(np.zeros(int(seconds * SAMPLE_RATE), dtype=np.float32), num_speakers=count)
     # 2분 이하·자동만 올리고, 화자 수를 지정하거나 길면 모델 기본값으로 되돌린다
     assert used == [SHORT_AUDIO_FA, SHORT_AUDIO_FA, 0.07, 0.07]
+
+
+def test_known_count_merges_smallest_speakers_down_to_the_count():
+    # 화자 수를 지정하면 VBx에 강제하지 않고(최소 그 수로 자동), 말이 가장 적은 화자부터 합쳐 그 수로 맞춘다.
+    # 전화 녹음에서 2명을 강제하자 상담원·고객을 한 명으로 묶고 배경 목소리를 둘째 화자로 남긴 일이 있었다.
+    calls = []
+
+    class Annotation(list):
+        def labels(self):
+            return ["A", "B", "C"]
+
+    class FakePipeline:
+        clustering = SimpleNamespace(Fa=0.07)
+
+        def __call__(self, _file, **kwargs):
+            calls.append(kwargs)
+            segs = [(SimpleNamespace(start=0.0, end=60.0), "A"), (SimpleNamespace(start=60.0, end=120.0), "B"),
+                    (SimpleNamespace(start=120.0, end=126.0), "C")]
+            vectors = np.array([[1.0, 0.0], [0.0, 1.0], [0.9, 0.1]])
+            return SimpleNamespace(exclusive_speaker_diarization=segs, speaker_diarization=Annotation(segs),
+                                   speaker_embeddings=vectors)
+
+    diarizer = Diarizer.__new__(Diarizer)
+    diarizer.pipeline, diarizer.default_step, diarizer.default_fa = FakePipeline(), None, 0.07
+    out = diarizer.diarize(np.zeros(16000, dtype=np.float32), num_speakers=2)
+    assert calls[-1]["min_speakers"] == 2 and calls[-1]["max_speakers"] is None and "num_speakers" not in calls[-1]
+    assert set(out.centroids) == {"A", "B"}
+    assert out.turns == [Turn(0.0, 60.0, "A"), Turn(60.0, 120.0, "B"), Turn(120.0, 126.0, "A")]  # C(6초) → 가장 비슷한 A
+    diarizer.diarize(np.zeros(16000, dtype=np.float32), min_speakers=2, max_speakers=4)
+    assert calls[-1]["min_speakers"] == 2 and calls[-1]["max_speakers"] == 4

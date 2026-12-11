@@ -247,6 +247,7 @@ def main() -> None:
     shutil.copy(ROOT / "scripts" / "install_offline.sh", install)
     install.chmod(0o755)
     shutil.copy(ROOT / "README.md", bundle / "README.md")
+    shutil.copytree(ROOT / "examples", bundle / "examples", dirs_exist_ok=True)  # 업무 용어 교정 사전 예시
     (bundle / "PYTHON_VERSION").write_text(f"{info['python']}\n", encoding="utf-8")
     (bundle / "PLATFORM.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     (bundle / "BUNDLE_INFO.txt").write_text(

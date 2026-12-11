@@ -18,6 +18,16 @@ SENTENCE_END = re.compile(r"[.?!。？！…][\"'”’)\]]*$")
 PHRASE_PAUSE = 0.5  # 단어 사이가 이만큼(초) 비면 문장부호가 없어도 다른 문장으로 본다
 MAX_FRAGMENT = 2.0  # 이보다 짧은(초) 다른 화자 조각만 바로잡는다. 긴 조각은 실제 화자 전환으로 둔다
 BOUNDARY_GAP = 0.3  # 화자가 바뀌는 쪽에 이만큼(초) 쉼이 있을 때만 바로잡는다. 쉼 없이 이어 말하면 실제 전환일 수 있다
+# 문장 가운데 앞뒤가 같은 화자인데 그 사이에 끼어든 다른 화자 조각(A-B-A). 이보다 짧고(초) 맞장구가 아니면 A로 바로잡는다.
+# 전화 녹음처럼 목소리 구분이 어려운 녹음에서 '안녕하십니까 / 에스투비 / 홍길동입니다'처럼 한 문장이 쪼개지는 경우.
+# 전화 음질로 바꾼 한국어 세트에서 단어 화자 정확도 99.1→99.6%, 96.5→97.5%. 원래 9세트는 그대로(EN2002a 97.7→97.8%) (claudedocs 31절)
+MAX_INSIDE = 1.0
+# 끼어든 조각이 이 말들로만 되어 있으면 실제 맞장구일 수 있어 그대로 둔다
+BACKCHANNELS = frozenset(
+    "네 네네 넵 예 예예 응 어 아 음 으음 어어 아아 그쵸 그죠 그렇죠 맞아요 맞습니다 알겠습니다 그렇구나 그래요 "
+    "yeah yes yep uh um mhm hmm okay ok right".split()
+)
+_STRIP = re.compile(r"[^\w]+")
 
 # 문장 전체를 목소리 특징으로 다시 확인할 때 쓰는 기준 (reassign_sentences)
 # 공개 시험 녹음 5세트에서 고친 단어가 망친 단어보다 많고 망친 단어가 0인 범위의 보수적인 쪽 (claudedocs 15절)
@@ -114,6 +124,7 @@ def smooth_speakers(
     pause: float = PHRASE_PAUSE,
     max_fragment: float = MAX_FRAGMENT,
     boundary_gap: float = BOUNDARY_GAP,
+    max_inside: float = MAX_INSIDE,
 ) -> list[str]:
     """화자가 바뀌는 경계에서 문장 머리·꼬리에 잘못 붙은 짧은 화자 조각을 바로잡는다.
 
@@ -128,7 +139,7 @@ def smooth_speakers(
     문장을 잇는 경우를 건드리지 않기 위한 것이다. 경계 오차는 주로 쉼을 사이에 두고 화자가 바뀔 때 생긴다.
 
     주 화자는 문장 안 단어 시간의 과반을 차지한 화자다. 과반인 화자가 없거나, 조각이 max_fragment초보다
-    길거나, 조각이 문장 가운데에 있으면(실제 맞장구·끼어들기일 수 있음) 그대로 둔다.
+    길면 그대로 둔다. 문장 가운데 끼어든 조각은 fix_inside_fragments가 맡는다(맞장구는 남김).
     """
     result = list(speakers)
     groups = phrases(words, pause)
@@ -158,6 +169,39 @@ def smooth_speakers(
         if speakers[tail[0]] != dominant and speakers[tail[0]] == after and short(tail):
             for i in tail:
                 result[i] = dominant
+    return fix_inside_fragments(words, result, groups, max_inside)
+
+
+def is_backchannel(words: Sequence[Word]) -> bool:
+    texts = [_STRIP.sub("", w.text).lower() for w in words]
+    return all(not t or t in BACKCHANNELS for t in texts)
+
+
+def fix_inside_fragments(
+    words: Sequence[Word], speakers: Sequence[str], groups: Sequence[range], max_inside: float = MAX_INSIDE
+) -> list[str]:
+    """문장 가운데 A-B-A로 끼어든 짧은 B 조각이 맞장구('네', '예')가 아니면 A로 바꾼다.
+
+    화자 분리가 한 사람의 문장 가운데 한두 단어를 다른 사람으로 보는 오류를 고친다. 실제 맞장구는
+    대부분 짧은 대답말이라 남긴다. 문장 경계(문장부호, 쉼)를 넘는 조각은 대화 주고받기일 수 있어 건드리지 않는다.
+    문장 안에 화자가 정확히 두 명일 때만 고친다.
+    """
+    result = list(speakers)
+    for group in groups:
+        if len({result[i] for i in group}) != 2:
+            continue  # 셋 이상이 섞인 문장은 여러 사람이 겹쳐 주고받는 중일 수 있다(AMI 회의에서 잘못 고침)
+        runs = _runs(result, group)
+        for before, run, after in zip(runs, runs[1:], runs[2:]):
+            a, b = result[before[0]], result[run[0]]
+            if result[after[0]] != a or a == b:
+                continue
+            if words[run[-1]].end - words[run[0]].start > max_inside:
+                continue
+            fragment = [words[i] for i in run]
+            if is_backchannel(fragment):
+                continue
+            for i in run:
+                result[i] = a
     return result
 
 
@@ -251,6 +295,22 @@ def merge(
         current.append(word)
     flush()
     return utterances
+
+
+def drop_trailing_commas(utterances: Sequence[Utterance]) -> list[Utterance]:
+    """줄 끝의 쉼표를 뗀다. 받아쓰기는 말이 이어진다고 보고 '네,'처럼 쉼표를 찍는데, 화자가 바뀌어 줄이 끝나면 어색하다."""
+    fixed: list[Utterance] = []
+    for u in utterances:
+        text = u.text.rstrip()
+        if not text.endswith((",", "，", "、")):
+            fixed.append(u)
+            continue
+        words = u.words
+        if words and words[-1].text.rstrip().endswith((",", "，", "、")):
+            last = words[-1]
+            words = (*words[:-1], replace(last, text=last.text.rstrip()[:-1]))
+        fixed.append(replace(u, text=text[:-1], words=words))
+    return fixed
 
 
 def speaker_name_map(

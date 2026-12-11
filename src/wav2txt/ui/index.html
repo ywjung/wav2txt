@@ -374,7 +374,7 @@
       const info = await (await fetch("/api/info")).json();
       const pill = $("modelPill");
       const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`).join(" · ");
-      $("metaInfo").textContent = `장치 ${info.device}${rev ? " · " + rev : ""}`;
+      $("metaInfo").textContent = `장치 ${info.device}${rev ? " · " + rev : ""}${info.terms ? ` · 용어 사전 ${info.terms}개` : ""}`;
       if (info.converter) {  // 서버가 afconvert(macOS)나 ffmpeg로 WAV 외 형식을 바꿀 수 있다
         $("file").accept = ".wav,.m4a,.mp3,.aac,.flac,.aif,.aiff,.caf,.mp4,audio/*";
         FILE_PROMPT.meta = "WAV · m4a(음성 메모) · mp3 · flac 등";

@@ -105,7 +105,7 @@ def doctor_lines(**kwargs):
     from wav2txt.cli import doctor
 
     lines = []
-    code = doctor(argparse.Namespace(device="cpu", **kwargs), out=lines.append)
+    code = doctor(argparse.Namespace(**{"device": "cpu", "terms": None, **kwargs}), out=lines.append)
     return code, "\n".join(lines)
 
 
@@ -120,3 +120,15 @@ def test_doctor_passes_with_models():
     code, text = doctor_lines(model_dir=str(ROOT / "models"))
     assert code == 0, text
     assert "결과: 사용할 수 있습니다" in text
+
+
+def test_doctor_reports_terms(tmp_path, monkeypatch):
+    monkeypatch.delenv("WAV2TXT_TERMS", raising=False)
+    good = tmp_path / "terms.txt"
+    good.write_text("S2B = 에스투비, 예스투비\n", encoding="utf-8")
+    _, text = doctor_lines(model_dir=str(tmp_path), terms=str(good))
+    assert f"용어 사전: {good} (틀린 표기 2개)" in text
+    bad = tmp_path / "bad.txt"
+    bad.write_text("S2B 에스투비\n", encoding="utf-8")
+    _, text = doctor_lines(model_dir=str(tmp_path), terms=str(bad))
+    assert "용어 사전: 오류" in text
