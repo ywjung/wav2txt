@@ -1,6 +1,6 @@
 # Linux + CUDA 지원과 실행 환경 자동 인식 계획
 
-작성: 2026-12-10 · 상태: 1~3단계 구현 완료(이 Mac에서 확인), 4~6단계 남음
+작성: 2026-12-10 · 상태: 1~3단계 구현 완료(이 Mac에서 확인), 4~6단계 남음 · 4~5단계 세부 계획은 §11
 
 ## 0. 목표와 범위
 
@@ -183,3 +183,88 @@ Linux 서버는 보통 화면이 없어, 사용자는 자기 PC 브라우저로 
   - 실제 모델 통합 테스트가 통과했다.
   - ko-2spk CLI 결과는 지난 평가 결과(hyp-auto.txt)와 글자 하나까지 같다.
   - CUDA 경로는 torch·nvidia-smi를 흉내 내 확인했을 뿐이고, 실제 GPU에서는 아직 돌려 보지 않았다(5단계).
+
+## 11. 4~5단계 세부 계획 (2026-12-11)
+
+§6과 §8의 4~5단계를 지금 코드(33d2efa) 기준으로 구체화한 것이다.
+
+### 11.1 빌드 전에 확인할 것
+
+서버에서 아래 두 명령의 결과를 받는다. 번들 모양이 여기서 정해진다.
+
+```bash
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+cat /etc/os-release; ldd --version | head -1; uname -m; python3 --version
+```
+
+- **드라이버 580 이상이어야 한다.** `uv.lock`의 torch 2.15.0은 CUDA 13(`cu13`)이다.
+  드라이버가 더 낮으면 torch를 cu12 빌드로 바꾸고 `uv.lock`을 다시 고정해야 한다.
+- **CPU가 aarch64**이면 NVIDIA 라이브러리 구성이 달라지므로 범위를 다시 정한다.
+
+### 11.2 4단계: Linux 번들 만들기와 라이선스 검토
+
+하는 곳: 인터넷이 되는 Linux x86_64 컴퓨터. GPU는 필요 없다.
+
+1. **빌드 환경:** 서버와 같은 배포판·버전을 쓴다(Docker 컨테이너도 된다).
+   - 빌드 컴퓨터의 glibc가 서버보다 새로우면 서버에서 돌지 않는 wheel이 골라질 수 있다.
+   - Python 3.12와 `uv`를 설치한다.
+2. **소스와 모델 옮기기**
+   - 원격 저장소가 없으므로 `main`은 `git bundle`로 옮긴다.
+   - Mac의 `models/`를 그대로 복사해 `--models-from`으로 쓴다. 모델 파일은 플랫폼과 관계없다.
+     Mac과 같은 모델 버전(@48365bd/@3533c8c)이 들어가 비교가 공정해지고, Linux에서 HF 토큰이 필요 없다.
+3. **번들 만들기**
+
+   ```bash
+   uv sync --frozen --group bundle
+   uv run --group bundle python scripts/prepare_bundle.py --models-from models
+   ```
+
+   라이선스 점검에서 멈추는 것이 예상된 결과다. 그 보고서가 법무 검토 자료가 된다.
+4. **검토 대상** (`uv.lock` 기준)
+   - NVIDIA 독점 라이선스:
+     - `nvidia-cublas`, `nvidia-cuda-runtime`, `nvidia-cuda-nvrtc`, `nvidia-cuda-cupti`, `nvidia-cuda-cccl`
+     - `nvidia-cudnn-cu13`, `nvidia-cufft`, `nvidia-cufile`, `nvidia-cusolver`, `nvidia-cusparse`, `nvidia-cusparselt-cu13`
+     - `nvidia-nccl-cu13`, `nvidia-nvjitlink`, `nvidia-nvshmem-cu13`, `nvidia-nvtx`
+     - `cuda-toolkit`, `cuda-bindings`, `cuda-pathfinder`
+   - `triton`
+   - Linux wheel에 동봉된 런타임: scipy·numpy의 OpenBLAS, libgfortran 등. macOS 검토와 구성이 다르다.
+5. **allowlist 구조:** 검토 기준 플랫폼을 항목마다 적게 바꾼다(§5). 코드 작업이라 Mac에서 미리 할 수 있다.
+6. **검증용 pytest:** 번들은 `--no-dev`라 pytest가 없다.
+   - pytest wheel(MIT)과 그 의존성을 번들과 분리된 검증용 폴더로 받아 간다.
+   - 이 작업도 Mac에서 미리 준비할 수 있다.
+7. **완료 조건**
+   - 라이선스 점검을 통과하고, 사내 승인 기록(누가·언제·근거)을 남긴다.
+   - 번들 크기를 잰다.
+   - `PLATFORM.json`이 `cu13`, `min_driver 580.65.06`인지 확인한다.
+
+### 11.3 5단계: GPU 서버 검증
+
+서버로 옮길 것:
+
+- 번들
+- 소스 사본: 번들에는 `scripts/evaluate.py`와 `tests/`가 들어가지 않는다.
+- `samples/testsets`(약 1.0GB): VoxConverse 세트가 들어 있으므로 내부 서버에만 둔다.
+- 비교 기준인 Mac의 `REPORT.md`와 `results.json`
+
+| # | 검증 | 방법 | 통과 기준 |
+|---|---|---|---|
+| 5-1 | 설치 | `install_offline.sh --check`로 점검한 뒤 설치한다. 끝에서 `--doctor`가 자동 실행된다 | 점검 통과. doctor가 `CUDA n (GPU이름, 메모리, bf16)`을 보이고 종료 코드 0 |
+| 5-2 | 테스트 | 단위 테스트와 `pytest -m integration` | 전부 통과 (Mac: 191개 통과, 1개 제외) |
+| 5-3 | 정확도 | `scripts/evaluate.py`로 9개 세트를 auto와 known 두 방식으로 돌리고, Mac `REPORT.md`와 세트별로 비교 | 화자 수 추정이 Mac과 같아야 한다. 오차 범위(제안): DER과 단어 화자 정확도 ±1%p, CER ±0.5%p |
+| 5-4 | 속도 | RTF, 모델 불러오기 시간, 첫 실행 준비 시간을 잰다. 긴 녹음은 62분 세트 기준 | 기록용. Mac RTF는 0.02~0.04 |
+| 5-5 | 메모리 | 평가하는 동안 `nvidia-smi --query-gpu=memory.used --format=csv -l 1`로 최대값을 기록 | 10분 구간의 최대 사용량을 얻는다. 이 값으로 구간 길이를 미리 줄일지 정한다(§10) |
+| 5-6 | GPU 선택 | GPU가 여러 개일 때만: 한 GPU를 바쁘게 만든 뒤 `--doctor` | 남은 메모리가 가장 많은 GPU를 고른다 |
+| 5-7 | 오프라인 | 네트워크를 막고(`unshare -rn` 또는 `docker --network none`) 설치와 변환을 한다. `strace -f -e trace=connect`로 기록 | 외부 연결 시도 0건. `[offline] 차단된…` 로그 없음 |
+| 5-8 | 웹 UI | `ssh -L 7860:127.0.0.1:7860 서버`로 접속해 파일 하나를 변환 | 화면에 CUDA 장치가 표시되고 결과가 정상이다 |
+
+- 정확도 차이가 크면 먼저 원인을 조사한다.
+  - MPS와 CUDA는 bf16 계산 결과가 조금씩 달라 작은 차이는 정상이다.
+  - 장치별로 설정을 나누는 것은 마지막 수단이다.
+- 결과는 `claudedocs/`에 검증 보고서로 남기고, §10 구현 기록을 갱신한다.
+
+### 11.4 막혀 있는 것
+
+1. 서버 사양 (§11.1의 명령 결과)
+2. 인터넷 되는 Linux 빌드 환경이 있는지
+3. NVIDIA 라이브러리 재배포의 사내 승인 (§5)
+4. 실행 주체: 이 Mac에서 서버로 SSH 접속이 되면 Claude가 직접 실행한다. 안 되면 명령어 절차서(runbook)를 만들어 사람이 실행한다.
