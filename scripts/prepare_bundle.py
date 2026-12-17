@@ -9,7 +9,7 @@
 Linux CUDA 번들은 인터넷이 되는 Linux 컴퓨터에서 만든다.
 
 하는 일:
-  1. 모델 2개를 준비한다 (Hugging Face에서 받거나 --models-from 폴더에서 복사, 커밋 해시 기록)
+  1. 모델 2개를 준비한다 (Hugging Face에서 models.lock.json의 버전을 받거나 --models-from 폴더에서 복사, 커밋 해시 기록)
   2. 라이선스를 점검하고 THIRD_PARTY_NOTICES.md를 만든다 (금지·판단불가가 있으면 여기서 중단)
   3. 설치에 필요한 모든 wheel을 모은다 (transformers는 uv.lock에 고정된 커밋으로 빌드)
   4. 설치 스크립트, 출처 표시 문서, 해시 목록을 넣는다
@@ -95,8 +95,22 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=True, **kwargs)
 
 
+# 개발·평가에 쓴 모델 버전(커밋 해시). 기본으로 이 버전을 받아, 어느 컴퓨터에서 받아도 같은 모델이 되게 한다.
+MODELS_LOCK = ROOT / "models.lock.json"
+
+
+def read_lock(path: Path = MODELS_LOCK) -> dict[str, str]:
+    """models.lock.json → {모델 폴더 이름: 커밋 해시}."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    missing = set(MODELS) - set(data)
+    if missing:
+        sys.exit(f"{path}에 모델 버전이 없습니다: {', '.join(sorted(missing))}")
+    return {name: data[name]["revision"] for name in MODELS}
+
+
 # ---------------------------------------------------------------- 1. 모델
-def download_models(models_dir: Path, token: str | None) -> dict:
+def download_models(models_dir: Path, token: str | None, pinned: dict[str, str] | None = None) -> dict:
+    """모델을 받는다. pinned가 있으면 그 커밋을, 없으면 Hugging Face의 최신 커밋을 받는다."""
     from huggingface_hub import HfApi, snapshot_download
     from huggingface_hub.errors import GatedRepoError
 
@@ -105,7 +119,7 @@ def download_models(models_dir: Path, token: str | None) -> dict:
     for name, spec in MODELS.items():
         repo_id = spec["repo_id"]
         try:
-            sha = api.model_info(repo_id).sha
+            sha = pinned[name] if pinned else api.model_info(repo_id).sha
             log(f"{repo_id} @ {sha} 내려받는 중 → {models_dir / name}")
             snapshot_download(
                 repo_id, revision=sha, local_dir=models_dir / name,
@@ -199,6 +213,10 @@ def main() -> None:
         "--models-only", action="store_true",
         help="모델만 <output>/models 에 내려받는다 (개발용: --output . 이면 ./models)",
     )
+    parser.add_argument(
+        "--latest", action="store_true",
+        help="models.lock.json에 고정한 버전 대신 Hugging Face의 최신 버전을 받는다 (모델을 올릴 때만, 받은 뒤 평가하고 lock을 고친다)",
+    )
     args = parser.parse_args()
 
     info = platform_info()
@@ -212,7 +230,7 @@ def main() -> None:
     if args.models_from:
         revisions = copy_models(args.models_from.resolve(), bundle / "models")
     else:
-        revisions = download_models(bundle / "models", token)
+        revisions = download_models(bundle / "models", token, None if args.latest else read_lock())
     if args.models_only:
         log(f"모델 준비 완료: {bundle / 'models'}")
         return

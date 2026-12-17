@@ -1,0 +1,12 @@
+{
+  "cohere-transcribe-2.0": {
+    "repo_id": "CohereLabs/cohere-transcribe-2.0",
+    "revision": "48365bd792a8542f8a833ee468c261106a9dc80d",
+    "license": "Apache-2.0"
+  },
+  "speaker-diarization-community-1": {
+    "repo_id": "pyannote/speaker-diarization-community-1",
+    "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+    "license": "CC-BY-4.0"
+  }
+}

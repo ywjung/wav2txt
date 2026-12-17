@@ -269,12 +269,32 @@ S2B = 에스투비, 예스투비, 유스투비
 ## 개발
 
 ```bash
-uv sync
+uv sync --all-groups                            # 개발(pytest)·번들(pip)·평가(pyarrow) 도구 포함
 uv run pytest                                   # 단위 테스트 (모델 불필요)
-uv run python scripts/prepare_bundle.py --models-only --output .   # ./models 에 모델 받기
+uv run python scripts/prepare_bundle.py --models-only --output .   # ./models 에 모델 받기 (models.lock.json의 버전)
 uv run wav2txt-ui                               # 테스트 UI
 uv run pytest -m integration -o addopts=""      # 실제 모델로 오프라인 통합 테스트
 ```
+
+### 다른 컴퓨터에서 개발 이어 가기
+
+모델(약 4GB)은 빼고 소스만 옮긴 뒤, 그 컴퓨터에서 모델을 받습니다.
+
+```bash
+# 지금 컴퓨터: 커밋 기록을 포함한 소스 압축 (models/, samples/, .venv 등 git에 없는 파일은 빠짐)
+git clone -q --no-hardlinks . /tmp/wav2txt && tar -czf wav2txt-src.tar.gz -C /tmp wav2txt && rm -rf /tmp/wav2txt
+
+# 다른 컴퓨터 (인터넷 필요)
+tar -xzf wav2txt-src.tar.gz && cd wav2txt
+./scripts/setup_dev.sh      # 패키지 설치 → 모델 받기 → --doctor → 단위 테스트
+```
+
+- 모델 버전은 `models.lock.json`에 고정되어 있어 어느 컴퓨터에서 받아도 같은 모델이 됩니다. 새 버전으로 올릴 때만
+  `prepare_bundle.py --models-only --output . --latest`로 받고, 평가한 뒤 `models/REVISIONS.json`을 `models.lock.json`에 옮깁니다.
+- 모델은 Hugging Face에서 접근 동의가 필요할 수 있습니다. 각 모델 페이지에서 직접 동의한 계정으로 `uv run hf auth login` 하거나
+  `HF_TOKEN`을 설정하세요.
+- 시험 녹음(`samples/testsets`)은 `fetch_test_audio.py`로 다시 만듭니다(아래). 실제 상담 통화 같은 내부 녹음은 압축에 들어가지 않으니 필요하면 따로 옮기세요.
+- Linux에서 mp3·m4a를 넣으려면 `ffmpeg`를 설치하세요. NVIDIA GPU는 자동으로 씁니다(`uv run wav2txt --doctor`로 확인, 드라이버 580 이상).
 
 ### 공개 시험 녹음으로 정확도 재기
 
@@ -397,6 +417,7 @@ scripts/
   prepare_bundle.py   [온라인] 번들 만들기
   check_licenses.py   라이선스 점검, THIRD_PARTY_NOTICES 생성
   install_offline.sh  [오프라인] 번들 설치
+  setup_dev.sh        [온라인·개발용] 다른 컴퓨터에서 소스를 푼 뒤 패키지·모델(models.lock.json 버전) 준비
   fetch_test_audio.py [온라인·개발용] 공개 시험 녹음 받기 → samples/testsets/
   evaluate.py         [오프라인·개발용] DER·단어 화자 정확도·CER 측정
 licenses/             출처 표시(NOTICE.md), 검토 예외(allowlist.toml)

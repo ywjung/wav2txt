@@ -30,6 +30,29 @@ def test_bundle_name_carries_the_platform():
     assert pb.MIN_LINUX_DRIVER["13"].startswith("580.")
 
 
+def test_models_lock_pins_every_model_and_download_uses_it(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    pb = load_prepare_bundle()
+    pinned = pb.read_lock()
+    assert set(pinned) == set(pb.MODELS) and all(len(sha) == 40 for sha in pinned.values())
+
+    got = []
+
+    class NoApi:
+        def __init__(self, token=None):
+            pass
+
+        def model_info(self, repo_id):
+            raise AssertionError("고정 버전이 있으면 최신 버전을 묻지 않는다")
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", NoApi)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo_id, revision, **kw: got.append((repo_id, revision)))
+    revisions = pb.download_models(tmp_path, None, pinned)
+    assert {r for _, r in got} == set(pinned.values())
+    assert json.loads((tmp_path / "REVISIONS.json").read_text(encoding="utf-8")) == revisions
+
+
 def test_platform_info_matches_this_computer():
     info = load_prepare_bundle().platform_info()
     assert info["os"] == sys.platform and info["python"] == f"{sys.version_info[0]}.{sys.version_info[1]}"
