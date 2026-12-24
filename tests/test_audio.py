@@ -162,3 +162,70 @@ def test_ffmpeg_reports_unreadable_files(tmp_path):
     bad.write_bytes(b"not really audio" * 100)
     with pytest.raises(UnsupportedAudioError, match="읽을 수 없는 오디오"):
         _convert_to_wav(bad, Converter("ffmpeg", shutil.which("ffmpeg")))
+
+
+# ---------------------------------------------------------------- 전화 녹음 형식·이상한 파일
+
+
+def g711_wav(tag: int, payload: bytes, channels: int = 1, rate: int = 8000, extra: bytes = b"") -> bytes:
+    import struct
+
+    fmt = struct.pack("<HHIIHH", tag, channels, rate, rate * channels, channels, 8) + struct.pack("<H", 0)
+    body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + extra + b"data" + struct.pack("<I", len(payload)) + payload
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def test_g711_tables_match_the_standard():
+    from wav2txt.audio import _g711_table
+
+    mulaw, alaw = _g711_table(True), _g711_table(False)
+    assert [mulaw[c] for c in (0x00, 0x80, 0xFF, 0x7F)] == [-32124, 32124, 0, 0]
+    assert [alaw[c] for c in (0xD5, 0x55, 0xAA, 0x2A)] == [8, -8, 32256, -32256]
+
+
+@pytest.mark.parametrize("tag, loud", [(7, 0x80), (6, 0xAA)])  # μ-law, A-law의 가장 큰 양수
+def test_telephone_wav_is_read_without_a_converter(tmp_path, monkeypatch, tag, loud):
+    from wav2txt import audio
+
+    monkeypatch.setattr(audio, "find_converter", lambda: None)
+    path = tmp_path / "call.wav"
+    path.write_bytes(g711_wav(tag, bytes([loud]) * 8000, extra=b"LIST\x04\x00\x00\x00abcd"))
+    for source in (path, io.BytesIO(path.read_bytes())):
+        x = load_audio(source)
+        assert len(x) == SAMPLE_RATE and x[4000:12000].min() > 0.9
+    stereo = g711_wav(tag, bytes([loud]) * 8001, channels=2)  # 끝이 잘려 채널 수로 나누어떨어지지 않아도 읽는다
+    assert len(load_audio(io.BytesIO(stereo))) == SAMPLE_RATE // 2
+
+
+def test_broken_and_empty_files_report_clear_errors(tmp_path):
+    empty = tmp_path / "empty.wav"
+    empty.write_bytes(b"")
+    with pytest.raises(UnsupportedAudioError, match="빈 파일"):
+        load_audio(empty)
+    broken = tmp_path / "broken.wav"
+    broken.write_bytes(b"RIFF\x24\x00\x00\x00WAVE" + b"\0" * 20)
+    with pytest.raises(UnsupportedAudioError, match="WAV 파일을 읽을 수 없습니다"):
+        load_audio(broken)
+
+
+def test_opposite_phase_stereo_keeps_the_sound():
+    t = np.arange(SAMPLE_RATE) / SAMPLE_RATE
+    left = (0.5 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    assert np.abs(load_audio(wav(np.stack([left, -left], axis=1), SAMPLE_RATE))).max() > 0.45
+    one_side = np.stack([left, np.zeros_like(left)], axis=1)  # 한쪽에만 소리가 있는 통화 녹음은 그대로 평균한다
+    assert np.abs(load_audio(wav(one_side, SAMPLE_RATE))).max() == pytest.approx(0.25, abs=0.01)
+
+
+def test_only_very_quiet_audio_is_boosted():
+    from wav2txt.audio import boost_quiet
+
+    wave = np.sin(np.linspace(0, 2000, 160000)).astype(np.float32)
+    normal = 0.2 * wave
+    assert boost_quiet(normal) is normal
+    assert np.abs(boost_quiet(0.01 * wave)).max() == pytest.approx(0.3, rel=0.02)
+    assert np.abs(boost_quiet(0.0001 * wave)).max() == pytest.approx(0.01, rel=0.02)  # 최대 100배
+    silent = np.zeros(1600, dtype=np.float32)
+    assert boost_quiet(silent) is silent
+    click = 0.01 * wave
+    click[500] = 1.0  # 딱 소리 하나 때문에 큰 녹음으로 보지 않는다
+    assert np.median(np.abs(boost_quiet(click))) > 0.1 and np.abs(boost_quiet(click)).max() <= 1.0

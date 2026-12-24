@@ -11,6 +11,7 @@ from __future__ import annotations
 import wav2txt  # noqa: F401  가장 먼저 import해 오프라인 환경변수를 적용한다
 
 import argparse
+import errno
 import io
 import json
 import os
@@ -22,7 +23,7 @@ import time
 import uuid
 import webbrowser
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -40,6 +41,7 @@ UPLOAD_READ_BYTES = 8 * 1024**2  # 올린 파일을 이만큼씩 받아 임시 �
 MAX_JOBS_KEPT = 20  # 끝난 작업 기록을 이만큼 들고 있는다 (기다리거나 도는 작업은 지우지 않는다)
 MAX_PENDING_JOBS = 3  # 차례를 기다리거나 도는 파일 변환 작업의 최대 개수 (3시간 파일이면 변환 하나에 약 5분)
 MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양 (16kHz float32로 약 4분)
+MAX_TERMS_BYTES = 1024**2  # 용어 사전 저장 요청의 최대 크기
 MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 가장 오래된 것을 버린다)
 MAX_LIVE_AUDIO_KEPT = 1  # 끝난 마이크 녹음 소리를 화면이 받아 갈 때까지 들고 있을 개수 (4시간이면 int16으로 약 460MB)
 TESTSETS_ENV = "WAV2TXT_TESTSETS_DIR"
@@ -71,6 +73,7 @@ class Job:
     finished: float | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
+    raw: Any = field(default=None, repr=False)  # 용어 교정 전 결과. 사전을 고치면 다시 변환하지 않고 이것으로 새로 적용한다
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
     @property
@@ -198,10 +201,13 @@ def resolve_testsets_dir(cli_value: str | None) -> Path | None:
 class App:
     """작업 목록과 파이프라인을 들고 있는 서버 상태."""
 
-    def __init__(self, pipeline: PipelineLike, info: dict[str, Any], testsets_dir: Path | None = None) -> None:
+    def __init__(
+        self, pipeline: PipelineLike, info: dict[str, Any], testsets_dir: Path | None = None, terms: Any = None
+    ) -> None:
         self.pipeline = pipeline
         self.info = info
         self.testsets_dir = testsets_dir
+        self.terms = terms  # TermsStore. 없으면(--terms none) 용어를 고치지 않고 화면에서도 관리하지 않는다
         self.model_status = "loading"
         self.model_error: str | None = None
         self.jobs: OrderedDict[str, Job] = OrderedDict()
@@ -218,6 +224,51 @@ class App:
         except Exception as err:  # noqa: BLE001  화면에 보여 주기 위해 모든 오류를 받는다
             self.model_status = "error"
             self.model_error = f"{type(err).__name__}: {err}"
+
+    # ---------- 용어 사전 ----------
+    def terms_state(self, editable: bool) -> dict[str, Any]:
+        """화면에 보일 사전 상태. 네트워크에 연 서버(editable=False)에서는 내용을 보내지 않는다(사람 이름 등이 있을 수 있다)."""
+        if self.terms is None:
+            return {"available": False, "editable": False, "count": 0}
+        terms, version, error = self.terms.state()
+        state = {"available": True, "editable": editable, "count": len(terms) if terms else 0}
+        if editable:
+            state |= {
+                "path": str(self.terms.path),
+                "version": version,
+                "error": error,
+                "entries": [{"canonical": c, "variants": v} for c, v in (terms.entries if terms else [])],
+            }
+        return state
+
+    def save_terms(self, body: bytes) -> dict[str, Any]:
+        """화면에서 고친 사전을 파일에 쓴다. 형식이 틀리면 ValueError(TermsError 포함)."""
+        if self.terms is None:
+            raise ValueError("용어 사전을 쓰지 않도록 실행했습니다 (--terms none)")
+        try:
+            data = json.loads(body)
+            entries = [(e["canonical"], e["variants"]) for e in data["entries"]]
+            valid = all(isinstance(c, str) and isinstance(v, list) and all(isinstance(x, str) for x in v) for c, v in entries)
+            version = data["version"]
+        except (ValueError, KeyError, TypeError):
+            valid, version = False, None
+        if not valid or not isinstance(version, str):
+            raise ValueError("용어 사전 요청의 형식이 틀렸습니다")
+        self.terms.save(entries, version)
+        return self.terms_state(editable=True)
+
+    def _corrected(self, result: Any) -> dict[str, Any]:
+        """용어를 고친 결과 JSON."""
+        terms = self.terms.current() if self.terms is not None else None
+        return result_to_json(replace(result, utterances=terms.apply(result.utterances)) if terms else result)
+
+    def reapply_terms(self, job_id: str) -> Job | None:
+        """끝난 작업의 대본에 지금 사전을 다시 적용한다. 없는 작업이면 None."""
+        job = self.jobs.get(job_id)
+        if job is not None and job.raw is not None and job.result is not None:
+            kept = {k: v for k, v in job.result.items() if k == "warnings"}
+            job.result = self._corrected(job.raw) | kept
+        return job
 
     def testset_audio(self, name: str) -> Path | None:
         """목록에 있는 세트 이름일 때만 audio.wav 경로를 돌려준다(경로 조작 방지)."""
@@ -319,6 +370,8 @@ class App:
         session = entry[0]
         failed = len(session.errors)
         lines = session.feed(samples)
+        if self.terms is not None and lines and (terms := self.terms.current()):
+            lines = [{**line, "text": terms.apply_text(line["text"])} for line in lines]
         return {"lines": lines, "duration": round(session.duration, 2), "errors": session.errors[failed:]}
 
     def finish_live(self, session_id: str) -> Job | None:
@@ -358,7 +411,7 @@ class App:
             result = self.pipeline.attribute(
                 audio, session.words, options, progress=progress, timings={"transcribe": session.transcribe_seconds}
             )
-            job.result = result_to_json(result)
+            job.raw, job.result = result, self._corrected(result)
             if session.errors:
                 job.result["warnings"] = session.errors
 
@@ -379,7 +432,7 @@ class App:
                 shutil.rmtree(upload.parent, ignore_errors=True)  # 소리를 읽었으면 원본은 필요 없다(디스크 바로 비움)
                 progress("받아쓰기 준비 중")
                 result = self.pipeline.run(audio, options, progress=progress)
-                job.result = result_to_json(result)
+                job.raw, job.result = result, self._corrected(result)
             finally:
                 self._file_turn.release()
 
@@ -391,6 +444,7 @@ class App:
 
 def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS) -> type[BaseHTTPRequestHandler]:
     """allowed_hosts가 None이면(--host로 네트워크에 연 경우) Host 이름은 확인하지 않는다. Origin 확인은 항상 한다."""
+    editable = allowed_hosts is not None  # 네트워크에 연 서버에서는 누구나 사전을 바꿀 수 있게 되므로 막는다
     index_file = resources.files("wav2txt.ui").joinpath("index.html")
 
     class Handler(BaseHTTPRequestHandler):
@@ -453,8 +507,10 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             elif path == "/api/info":
                 self._json(
                     HTTPStatus.OK,
-                    {**app.info, "model_status": app.model_status, "model_error": app.model_error},
+                    {**app.info, "terms": app.terms_state(editable=False)["count"], "model_status": app.model_status, "model_error": app.model_error},
                 )
+            elif path == "/api/terms":
+                self._json(HTTPStatus.OK, app.terms_state(editable))
             elif path == "/api/testsets":
                 self._json(HTTPStatus.OK, {"testsets": list_testsets(app.testsets_dir)})
             elif path.startswith("/api/testsets/") and path.endswith("/audio.wav"):
@@ -486,7 +542,17 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             if url.path == "/api/live" or url.path.startswith("/api/live/"):
                 self._live(url)
                 return
-            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel"]
+            if url.path == "/api/terms":
+                self._save_terms()
+                return
+            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms"]
+            if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "terms":
+                job = app.reapply_terms(parts[3])
+                if job is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
+                else:
+                    self._json(HTTPStatus.OK, job.to_json())
+                return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "cancel":
                 job = app.cancel_job(parts[3])
                 if job is None:
@@ -535,6 +601,27 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 shutil.rmtree(folder, ignore_errors=True)
                 raise
             self._json(HTTPStatus.ACCEPTED, job.to_json())
+
+        def _save_terms(self) -> None:
+            from wav2txt.terms import TermsConflict
+
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_TERMS_BYTES:
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "용어 사전이 너무 큽니다 (최대 1MB)"})
+                return
+            body = self.rfile.read(length) if length > 0 else b""
+            if not editable:
+                self._json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "네트워크에 연 서버에서는 화면에서 사전을 바꿀 수 없습니다. 서버의 사전 파일을 직접 고치세요"},
+                )
+                return
+            try:
+                self._json(HTTPStatus.OK, app.save_terms(body))
+            except TermsConflict as err:
+                self._json(HTTPStatus.CONFLICT, {"error": str(err)})
+            except ValueError as err:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
 
         def _live(self, url: Any) -> None:
             parts = url.path.split("/")  # ["", "api", "live", <id>, <action>]
@@ -586,7 +673,9 @@ def main(argv: list[str] | None = None) -> int:
         "--testsets",
         help=f"화면에서 고를 시험 녹음 폴더 (기본: ${TESTSETS_ENV} 또는 ./samples/testsets가 있으면 사용)",
     )
-    parser.add_argument("--terms", help="업무 용어 교정 사전 파일 (기본: $WAV2TXT_TERMS)")
+    parser.add_argument(
+        "--terms", help="업무 용어 교정 사전 파일 (기본: $WAV2TXT_TERMS 또는 모델 폴더 옆 terms.txt, 쓰지 않으려면 none)"
+    )
     args = parser.parse_args(argv)
 
     block_network()  # 외부로 나가는 연결 시도 차단 (서버의 접속 받기는 영향 없음)
@@ -599,14 +688,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     from wav2txt.pipeline import Wav2TxtPipeline
-    from wav2txt.terms import TermsError, load_terms
+    from wav2txt.terms import TermsError, TermsStore, load_terms, resolve_terms
 
     try:
-        terms = load_terms(args.terms)
+        terms = load_terms(args.terms, model_dir)
     except TermsError as err:
         print(err, file=sys.stderr)
         return 2
-    pipeline = Wav2TxtPipeline(paths, device=args.device, terms=terms)
+    terms_path, _ = resolve_terms(args.terms, model_dir)
+    store = TermsStore(terms_path) if terms_path is not None else None
+    # 용어는 서버(App)가 고친다: 화면에서 사전을 바꾸면 끝난 대본에도 다시 적용할 수 있게 고치기 전 결과를 남겨 둔다
+    pipeline = Wav2TxtPipeline(paths, device=args.device)
     try:
         runtime = pipeline.runtime  # 이 컴퓨터의 장치·정밀도를 알아낸다
     except RuntimeError as err:
@@ -622,20 +714,27 @@ def main(argv: list[str] | None = None) -> int:
         "runtime": runtime.as_dict(),
         "converter": converter is not None,
         "converter_name": converter.name if converter else None,
-        "terms": len(terms) if terms else 0,
     }
     print(
         f"[ui] 장치: {runtime.summary()} · 오디오 변환: {converter.name if converter else '없음(WAV만)'}"
         + (f" · 용어 사전 {len(terms)}개: {terms.source}" if terms else ""),
         file=sys.stderr,
     )
-    app = App(pipeline, info, testsets_dir)
+    app = App(pipeline, info, testsets_dir, store)
     if testsets_dir is not None:
         print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)
-    threading.Thread(target=app.preload, daemon=True).start()
 
     loopback = args.host in ("127.0.0.1", "localhost", "::1")
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(app, LOOPBACK_HOSTS if loopback else None))
+    try:
+        server = ThreadingHTTPServer((args.host, args.port), make_handler(app, LOOPBACK_HOSTS if loopback else None))
+    except OSError as err:
+        if err.errno == errno.EADDRINUSE:
+            print(f"[ui] {args.port}번 포트를 다른 프로그램이 쓰고 있습니다 (이미 켜 둔 wav2txt-ui일 수 있습니다). "
+                  f"--port {args.port + 1}처럼 다른 번호로 실행하세요.", file=sys.stderr)
+        else:
+            print(f"[ui] {args.host}:{args.port}로 서버를 열지 못했습니다: {err}", file=sys.stderr)
+        return 2
+    threading.Thread(target=app.preload, daemon=True).start()
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{server.server_port}"
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print(f"[ui] 주의: {args.host}로 열면 같은 네트워크의 다른 컴퓨터도 접속할 수 있습니다.", file=sys.stderr)

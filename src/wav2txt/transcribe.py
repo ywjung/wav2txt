@@ -92,7 +92,9 @@ def join_windows(pieces: list[list[Word]], cuts: list[float], reach: float) -> l
 class Transcriber:
     def __init__(self, model_path: Path, device: torch.device, dtype: torch.dtype) -> None:
         from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+        from transformers.utils import logging as transformers_logging
 
+        transformers_logging.disable_progress_bar()  # 'Loading weights' 막대가 진행 로그와 섞이지 않게
         self.processor = AutoProcessor.from_pretrained(model_path, local_files_only=True)
         self.model = AutoModelForSpeechSeq2Seq.from_pretrained(
             model_path, dtype=dtype, local_files_only=True

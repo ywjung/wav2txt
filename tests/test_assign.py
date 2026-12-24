@@ -2,6 +2,7 @@ import numpy as np
 
 from wav2txt.assign import (
     DEFAULT_SPEAKER,
+    fix_sentence_tails,
     mark_overlaps,
     merge,
     overlap_regions,
@@ -10,6 +11,7 @@ from wav2txt.assign import (
     rename_speakers,
     smooth_speakers,
     speaker_for,
+    split_long_utterances,
 )
 from wav2txt.models import Turn, Utterance, Word
 
@@ -319,3 +321,48 @@ def test_inside_fragment_with_three_speakers_is_kept():
     words = words_of("as you can see the quality of the work today is", 0.0)
     turns = [Turn(0.0, 1.6, "A"), Turn(1.6, 2.0, "B"), Turn(2.0, 3.6, "A"), Turn(3.6, 4.4, "C")]
     assert [s for s, _ in speakers_of(merge(words, turns))] == ["A", "B", "A", "C"]
+
+
+def test_short_tail_of_a_sentence_goes_to_its_main_speaker():
+    words = [Word("그러면", 0.0, 0.5), Word("유찰사유", 0.5, 1.2), Word("등록", 1.2, 1.5)]
+    assert fix_sentence_tails(words, ["A", "A", "B"]) == ["A", "A", "A"]
+    reply = [*words[:2], Word("네.", 1.2, 1.5)]
+    assert fix_sentence_tails(reply, ["A", "A", "B"]) == ["A", "A", "B"]  # 맞장구는 상대의 말일 수 있다
+    long_tail = [*words[:2], Word("등록하겠습니다", 1.2, 2.3)]
+    assert fix_sentence_tails(long_tail, ["A", "A", "B"]) == ["A", "A", "B"]
+    assert fix_sentence_tails([Word("아", 0, 0.2), Word("선생님", 0.2, 0.8)], ["A", "B"]) == ["A", "B"]  # 앞부분이 더 짧다
+    assert fix_sentence_tails(words, ["A", "B", "C"]) == ["A", "B", "C"]
+    paused = [*words[:2], Word("등록", 2.0, 2.3)]  # 쉬었다 한 말은 다른 문장
+    assert fix_sentence_tails(paused, ["A", "A", "B"]) == ["A", "A", "B"]
+
+
+def line(*words):
+    return Utterance("화자1", words[0].start, words[-1].end, " ".join(w.text for w in words), tuple(words))
+
+
+def test_long_silence_starts_a_new_line():
+    first, second = Word("끝입니다.", 0.0, 1.0), Word("다시", 61.0, 61.5)
+    parts = split_long_utterances([line(first, second)])
+    assert [(u.speaker, u.start, u.end, u.text) for u in parts] == [
+        ("화자1", 0.0, 1.0, "끝입니다."), ("화자1", 61.0, 61.5, "다시"),
+    ]
+    near = line(first, Word("이어서", 5.5, 6.0))  # 4.5초 쉼은 한 줄
+    assert split_long_utterances([near]) == [near]
+
+
+def test_long_monologue_is_cut_at_sentence_ends():
+    # 1초짜리 단어 200개, 10단어마다 문장 끝
+    words = [Word(f"단어{i}." if i % 10 == 9 else f"단어{i}", i, i + 1.0) for i in range(200)]
+    parts = split_long_utterances([line(*words)])
+    assert [w for u in parts for w in u.words] == words  # 잃어버리거나 겹친 단어가 없다
+    assert all(u.end - u.start <= 60 and u.text.endswith(".") for u in parts)
+    assert len(parts) == 4
+
+
+def test_long_line_without_punctuation_is_cut_at_a_pause_or_kept():
+    paused = [Word("말", i + (0.6 if i >= 40 else 0), i + (1.6 if i >= 40 else 1.0)) for i in range(80)]
+    assert [len(u.words) for u in split_long_utterances([line(*paused)])] == [40, 40]
+    nonstop = line(*[Word("말", i, i + 1.0) for i in range(80)])
+    assert split_long_utterances([nonstop]) == [nonstop]  # 단어 가운데 아무 데서나 자르지 않는다
+    no_words = Utterance("화자1", 0.0, 300.0, "단어 시각 없음")
+    assert split_long_utterances([no_words]) == [no_words]

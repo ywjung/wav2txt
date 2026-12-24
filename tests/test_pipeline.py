@@ -71,3 +71,36 @@ def test_cli_rejects_bad_counts_before_loading_models(tmp_path, monkeypatch, cap
     assert cli.main([str(wav), "--num-speakers", "0"]) == 2
     err = capsys.readouterr().err
     assert "최소 화자 수(3)가 최대 화자 수(2)보다 큽니다" in err and "1 이상의 정수" in err
+
+
+def test_unknown_language_is_rejected_up_front():
+    with pytest.raises(ValueError, match="지원하지 않는 언어"):
+        Options(language="xx")
+    Options(language="en")
+    Options(language=None)  # 자동 감지
+
+
+def test_quiet_recording_is_boosted_before_both_models():
+    heard = []
+
+    class Transcriber(FakeTranscriber):
+        def transcribe(self, audio, **kwargs):
+            heard.append(float(np.abs(audio).max()))
+            return "", list(WORDS)
+
+    class Diarizer(FakeDiarizer):
+        def diarize(self, audio, **kwargs):
+            heard.append(float(np.abs(audio).max()))
+            return super().diarize(audio, **kwargs)
+
+    pipeline = Wav2TxtPipeline(ModelPaths.__new__(ModelPaths))
+    pipeline._transcriber, pipeline._diarizer = Transcriber(), Diarizer()
+    audio = np.tile(np.array([0.01, -0.01], dtype=np.float32), 200 * SAMPLE_RATE)
+    pipeline.run(audio, Options())
+    assert heard == pytest.approx([0.3, 0.3], rel=0.01)
+
+
+def test_long_pause_by_one_speaker_starts_a_new_line():
+    result = run(Options())  # 단어 사이가 200초·48초씩 떨어져 있다
+    assert [u.text for u in result.utterances] == ["하나", "둘", "셋"]
+    assert {u.speaker for u in result.utterances} == {"화자1"}

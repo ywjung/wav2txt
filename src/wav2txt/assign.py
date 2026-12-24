@@ -22,9 +22,13 @@ BOUNDARY_GAP = 0.3  # 화자가 바뀌는 쪽에 이만큼(초) 쉼이 있을 �
 # 전화 녹음처럼 목소리 구분이 어려운 녹음에서 '안녕하십니까 / 에스투비 / 홍길동입니다'처럼 한 문장이 쪼개지는 경우.
 # 전화 음질로 바꾼 한국어 세트에서 단어 화자 정확도 99.1→99.6%, 96.5→97.5%. 원래 9세트는 그대로(EN2002a 97.7→97.8%) (claudedocs 31절)
 MAX_INSIDE = 1.0
+# 문장 끝에 떨어진 다른 화자 조각(A-B). 이보다 짧고(초), 앞부분보다 짧고, 맞장구가 아니면 A로 바로잡는다.
+# 시험 9세트와 전화 음질 7세트의 틀린 단어 309 → 291개, 나빠진 세트 없음. 문장 앞 조각까지 고치면 나빠지는 세트가 있었다 (claudedocs 32절)
+MAX_TAIL = 0.8
 # 끼어든 조각이 이 말들로만 되어 있으면 실제 맞장구일 수 있어 그대로 둔다
 BACKCHANNELS = frozenset(
     "네 네네 넵 예 예예 응 어 아 음 으음 어어 아아 그쵸 그죠 그렇죠 맞아요 맞습니다 알겠습니다 그렇구나 그래요 "
+    "네네네 예예예 아하 그렇군요 그러시군요 그러네요 그렇네요 그러게요 맞네요 아니요 아뇨 여보세요 감사합니다 고맙습니다 "
     "yeah yes yep uh um mhm hmm okay ok right".split()
 )
 _STRIP = re.compile(r"[^\w]+")
@@ -205,6 +209,26 @@ def fix_inside_fragments(
     return result
 
 
+def fix_sentence_tails(
+    words: Sequence[Word], speakers: Sequence[str], pause: float = PHRASE_PAUSE, max_tail: float = MAX_TAIL
+) -> list[str]:
+    """한 문장이 A-B로 끝나고 B가 짧은 내용 단어면 A로 바꾼다 ('네, 맞습니다 | 선생님.' → 한 사람의 말).
+
+    문장 안에 화자가 정확히 두 명이고 한 번만 바뀔 때만 고친다. B가 맞장구('네')거나 A보다 길면 그대로 둔다.
+    """
+    result = list(speakers)
+    for group in phrases(words, pause):
+        runs = _runs(result, group)
+        if len(runs) != 2:
+            continue
+        head, tail = (words[r[-1]].end - words[r[0]].start for r in runs)
+        if tail > max_tail or head < tail or is_backchannel([words[i] for i in runs[1]]):
+            continue
+        for i in runs[1]:
+            result[i] = result[runs[0][0]]
+    return result
+
+
 def _cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
     denom = float(np.linalg.norm(a) * np.linalg.norm(b))
     return 1.0 - float(np.dot(a, b)) / denom if denom > 0 else 1.0
@@ -261,7 +285,8 @@ def merge(
 ) -> list[Utterance]:
     """단어마다 화자를 붙이고(문장 안의 짧은 화자 조각은 바로잡음), 화자가 바뀔 때마다 새 발화를 시작한다.
 
-    refine이 있으면 경계 보정 뒤에 단어별 화자를 한 번 더 고친다(목소리 특징으로 문장 다시 확인).
+    refine이 있으면 경계 보정 뒤에 단어별 화자를 한 번 더 고치고(목소리 특징으로 문장 다시 확인),
+    마지막으로 문장 끝에 떨어진 짧은 조각을 정리한다.
     """
     utterances: list[Utterance] = []
     current: list[Word] = []
@@ -286,6 +311,8 @@ def merge(
         speakers = smooth_speakers(ordered, speakers)
     if refine is not None and ordered:
         speakers = refine(ordered, speakers)
+    if smooth:
+        speakers = fix_sentence_tails(ordered, speakers)
 
     for word, speaker in zip(ordered, speakers):
         if speaker != current_speaker:
@@ -295,6 +322,49 @@ def merge(
         current.append(word)
     flush()
     return utterances
+
+
+# 한 줄이 너무 길어지지 않게 나누는 기준 (split_long_utterances)
+LINE_PAUSE = 5.0  # 같은 화자라도 이만큼(초) 말이 없으면 새 줄로 시작한다
+LINE_SECONDS = 60.0  # 한 줄이 이보다 길어지면 그 전의 문장 끝에서 나눈다
+
+
+def split_long_utterances(
+    utterances: Sequence[Utterance], max_pause: float = LINE_PAUSE, max_seconds: float = LINE_SECONDS
+) -> list[Utterance]:
+    """한 사람이 오래 말한 발화를 여러 줄로 나눈다 (화자는 그대로).
+
+    화자가 바뀔 때만 줄을 나누면, 혼자 3분 말한 부분이 시각 하나에 1,500자짜리 한 줄이 되고, 1분 쉬었다 이은 말도
+    쉬지 않고 말한 것처럼 적힌다. 긴 쉼에서는 바로 나누고, max_seconds를 넘으면 마지막 문장 끝(없으면 마지막 쉼)에서 나눈다.
+    나눌 곳이 없으면(쉼도 문장부호도 없는 말) 나올 때까지 잇는다.
+    """
+    out: list[Utterance] = []
+    for u in utterances:
+        words = u.words
+        cuts: list[int] = []
+        start = 0
+        sentence = breath = 0  # 지금 줄에서 나눌 수 있는 마지막 자리 (0이면 없음)
+        for i in range(1, len(words)):
+            gap = words[i].start - words[i - 1].end
+            if gap >= max_pause:
+                cuts.append(i)
+                start, sentence, breath = i, 0, 0
+                continue
+            if SENTENCE_END.search(words[i - 1].text.strip()):
+                sentence = i
+            elif gap >= PHRASE_PAUSE:
+                breath = i
+            if words[i].end - words[start].start > max_seconds and (cut := sentence or breath):
+                cuts.append(cut)
+                start, sentence, breath = cut, 0, breath if breath > cut else 0
+        if not cuts:
+            out.append(u)
+            continue
+        for a, b in zip([0, *cuts], [*cuts, len(words)]):
+            part = words[a:b]
+            text = " ".join(w.text.strip() for w in part if w.text.strip())
+            out.append(replace(u, start=part[0].start, end=part[-1].end, text=text, words=part))
+    return out
 
 
 def drop_trailing_commas(utterances: Sequence[Utterance]) -> list[Utterance]:

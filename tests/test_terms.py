@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from wav2txt.models import Utterance, Word
-from wav2txt.terms import Terms, TermsError, load_terms
+from wav2txt.terms import Terms, TermsConflict, TermsError, TermsStore, load_terms
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "terms-s2b.txt"
 
@@ -88,3 +88,109 @@ def test_example_file_is_valid() -> None:
     terms = Terms.load(EXAMPLE)
     assert terms.apply_text("안녕하십니까 예스토비 홍길동입니다") == "안녕하십니까 S2B 홍길동입니다"
     assert terms.apply_text("이인 수위도 가능") == "2인수의도 가능"
+
+
+def test_spaces_and_commas_between_words_do_not_matter():
+    terms = Terms.parse("안녕하십니까 S2B = 안녕하십니까 유튜브")
+    for text in ("안녕하십니까 유튜브입니다", "안녕하십니까, 유튜브입니다", "안녕하십니까유튜브입니다"):
+        assert terms.apply_text(text) == "안녕하십니까 S2B입니다"
+    assert terms.apply_text("그 유튜브 봤어요") == "그 유튜브 봤어요"
+
+
+def test_default_file_next_to_the_model_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr("wav2txt.terms.TERMS_FILE", "terms.txt")
+    models = tmp_path / "models"
+    assert load_terms(None, models) is None  # 파일이 없으면 사전 없이
+    (tmp_path / "terms.txt").write_text("S2B = 에스투비\n", encoding="utf-8")
+    assert load_terms(None, models).apply_text("에스투비") == "S2B"
+    assert load_terms("none", models) is None
+    (tmp_path / "env.txt").write_text("K에듀파인 = 케이에듀파인\n", encoding="utf-8")
+    monkeypatch.setenv("WAV2TXT_TERMS", str(tmp_path / "env.txt"))
+    assert load_terms(None, models).apply_text("에스투비") == "에스투비"  # 환경 변수가 기본 위치보다 먼저
+    (tmp_path / "terms.txt").write_text("틀린 줄\n", encoding="utf-8")
+    monkeypatch.delenv("WAV2TXT_TERMS")
+    with pytest.raises(TermsError, match="형식"):  # 기본 위치라도 틀린 파일을 조용히 넘기지 않는다
+        load_terms(None, models)
+
+
+FILE = """# 머리말 주석
+
+S2B = 에스투비, 예스투비  # 회사 이름
+1인수의 = 일인 수위
+# 가운데 주석
+수의계약 = 수위 계약
+"""
+
+
+def test_save_keeps_comments_and_order(tmp_path):
+    path = tmp_path / "terms.txt"
+    path.write_text(FILE, encoding="utf-8")
+    store = TermsStore(path)
+    terms, version, error = store.state()
+    assert error is None and terms.entries[0] == ("S2B", ["에스투비", "예스투비"])
+    store.save([("새말", ["세말"]), ("S2B", ["에스투비", " 유스투  비 "]), ("수의계약", ["수위 계약"])], version)
+    assert path.read_text(encoding="utf-8") == """# 머리말 주석
+
+S2B = 에스투비, 유스투 비  # 회사 이름
+# 가운데 주석
+수의계약 = 수위 계약
+새말 = 세말
+"""
+    assert store.current().apply_text("유스투비 세말") == "S2B 새말"
+    assert [p.name for p in tmp_path.iterdir()] == ["terms.txt"]  # 임시 파일을 남기지 않는다
+
+
+def test_same_correct_form_twice_is_merged(tmp_path):
+    store = TermsStore(tmp_path / "terms.txt")
+    store.save([("S2B", ["에스투비"]), ("S2B", ["예스투비", "에스투비"]), ("", ["", " "])], "")
+    assert store.current().entries == [("S2B", ["에스투비", "예스투비"])]
+    assert (tmp_path / "terms.txt").read_text(encoding="utf-8").startswith("# wav2txt")  # 새 파일에는 쓰는 법을 적는다
+
+
+@pytest.mark.parametrize(
+    "entry, message",
+    [(("", ["가나"]), "바른 표기가 비어"), (("가나", []), "틀린 표기가 비어"), (("가나", ["다"]), "한 글자"),
+     (("가=나", ["다라"]), "쓸 수 없는"), (("가나", ["다#라"]), "쓸 수 없는"), (("가나", ["에스투비"]), "두 곳")],
+)
+def test_bad_entries_never_reach_the_file(tmp_path, entry, message):
+    path = tmp_path / "terms.txt"
+    path.write_text(FILE, encoding="utf-8")
+    store = TermsStore(path)
+    with pytest.raises(TermsError, match=message) as err:
+        store.save([("S2B", ["에스투비"]), entry], store.state()[1])
+    assert "줄 " not in str(err.value) and path.read_text(encoding="utf-8") == FILE
+
+
+def test_outside_edits_are_picked_up_and_protected(tmp_path):
+    path = tmp_path / "terms.txt"
+    path.write_text(FILE, encoding="utf-8")
+    store = TermsStore(path)
+    _, version, _ = store.state()
+    path.write_text("S2B = 스투비\n", encoding="utf-8")
+    assert store.current().apply_text("스투비") == "S2B"
+    with pytest.raises(TermsConflict):
+        store.save([("S2B", ["에스투비"])], version)
+    path.write_text("깨진 줄\n", encoding="utf-8")
+    terms, version, error = store.state()
+    assert terms.apply_text("스투비") == "S2B" and "형식" in error  # 고칠 때까지 마지막으로 읽은 사전을 쓴다
+    with pytest.raises(TermsError, match="덮어쓰지"):
+        store.save([("S2B", ["에스투비"])], version)
+    path.unlink()
+    assert store.state() == (None, "", None)
+
+
+def test_save_keeps_links_and_reports_unwritable_folder(tmp_path):
+    real = tmp_path / "shared" / "real.txt"
+    real.parent.mkdir()
+    real.write_text(FILE, encoding="utf-8")
+    link = tmp_path / "terms.txt"
+    link.symlink_to(real)
+    store = TermsStore(link)
+    store.save([("S2B", ["에스투비"])], store.state()[1])
+    assert link.is_symlink() and "1인수의" not in real.read_text(encoding="utf-8")
+    real.parent.chmod(0o555)
+    try:
+        with pytest.raises(TermsError, match="저장하지 못했습니다"):
+            store.save([("S2B", ["예스투비"])], store.state()[1])
+    finally:
+        real.parent.chmod(0o755)

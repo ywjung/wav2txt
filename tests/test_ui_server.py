@@ -504,3 +504,104 @@ def test_old_records_never_drop_a_waiting_job():
     for _ in range(MAX_JOBS_KEPT + 5):
         app._new_job("b.wav", Options()).status = "done"
     assert first.id in app.jobs and len(app.jobs) == MAX_JOBS_KEPT  # 가장 오래됐어도 기다리는 작업은 남는다
+
+
+# ---------------------------------------------------------------- 용어 사전
+
+
+@pytest.fixture
+def terms_server(tmp_path):
+    from wav2txt.terms import TermsStore
+
+    path = tmp_path / "terms.txt"
+    path.write_text("# 주석\nS2B = 에스투비\n", encoding="utf-8")
+    servers = []
+
+    def start(**kwargs):
+        app = App(FakePipeline(), {}, None, TermsStore(path))
+        app.preload()
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, **kwargs))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        servers.append(httpd)
+        return f"http://127.0.0.1:{httpd.server_port}", path
+
+    yield start
+    for httpd in servers:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def save_terms(base, version, *entries, headers=None):
+    body = {"version": version, "entries": [{"canonical": c, "variants": v} for c, v in entries]}
+    status, data = request(base + "/api/terms", data=json.dumps(body).encode(), headers=headers)
+    return status, json.loads(data)
+
+
+def test_saved_terms_are_applied_to_a_finished_job(terms_server):
+    base, path = terms_server()
+    job = wait_job(base, submit_job(base)[1]["id"])
+    assert [u["text"] for u in job["result"]["utterances"]] == ["안녕하세요", "네"]
+    state = json.loads(request(base + "/api/terms")[1])
+    assert state["editable"] and state["count"] == 1 and state["path"] == str(path)
+    status, saved = save_terms(base, state["version"], ("S2B", ["에스투비"]), ("반갑습니다", ["안녕하세"]))
+    assert status == 200 and saved["count"] == 2 and saved["version"] != state["version"]
+    status, body = request(f"{base}/api/jobs/{job['id']}/terms", data=b"")
+    again = json.loads(body)
+    assert status == 200 and again["result"]["utterances"][0]["text"] == "반갑습니다요"
+    assert again["result"]["txt"].splitlines()[0].endswith("반갑습니다요")
+    status, _ = save_terms(base, saved["version"], ("S2B", ["에스투비"]))  # 지우면 처음 받아쓴 말로 돌아온다
+    again = json.loads(request(f"{base}/api/jobs/{job['id']}/terms", data=b"")[1])
+    assert status == 200 and again["result"]["utterances"][0]["text"] == "안녕하세요"
+    assert request(base + "/api/jobs/nope/terms", data=b"")[0] == 404
+
+
+def test_terms_apply_to_live_lines(terms_server):
+    base, path = terms_server()
+    path.write_text("반갑습니다 = 안녕하세요\n", encoding="utf-8")  # 서버를 다시 켜지 않아도 바뀐 파일을 쓴다
+    live = json.loads(request(base + "/api/live?language=ko", data=b"")[1])
+    status, body = request(f"{base}/api/live/{live['id']}/audio?rate=16000", data=speech_bytes())
+    assert status == 200 and [line["text"] for line in json.loads(body)["lines"]] == ["반갑습니다."]
+
+
+def test_bad_or_stale_terms_are_refused(terms_server):
+    base, path = terms_server()
+    before = path.read_text(encoding="utf-8")
+    version = json.loads(request(base + "/api/terms")[1])["version"]
+    assert save_terms(base, "old", ("S2B", ["예스투비"]))[0] == 409
+    status, body = save_terms(base, version, ("S2B", ["비"]))
+    assert status == 400 and "한 글자" in body["error"]
+    for raw in (b"", b"[]", b'{"entries": [{"canonical": 1, "variants": []}], "version": ""}', b'{"entries": []}'):
+        assert request(base + "/api/terms", data=raw)[0] == 400
+    assert save_terms(base, version, ("S2B", ["예스투비"]), headers={"Origin": "https://evil.example"})[0] == 403
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_network_server_hides_and_locks_terms(terms_server):
+    base, path = terms_server(allowed_hosts=None)
+    before = path.read_text(encoding="utf-8")
+    assert json.loads(request(base + "/api/terms")[1]) == {"available": True, "editable": False, "count": 1}
+    status, body = save_terms(base, "", ("S2B", ["예스투비"]))
+    assert status == 403 and "네트워크" in body["error"]
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_without_a_dictionary_nothing_is_managed(server):
+    base, _ = server
+    assert json.loads(request(base + "/api/terms")[1])["available"] is False
+    assert save_terms(base, "", ("S2B", ["예스투비"]))[0] == 400
+
+
+def test_port_in_use_is_explained(monkeypatch, capsys, tmp_path):
+    from wav2txt.ui import server as ui
+
+    monkeypatch.setattr(ui, "block_network", lambda: None, raising=False)
+    monkeypatch.setattr("wav2txt.offline.block_network", lambda: None)
+    monkeypatch.setattr(ui, "find_models", lambda *a: object(), raising=False)
+    monkeypatch.setattr("wav2txt.offline.find_models", lambda *a: object())
+    busy = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App(FakePipeline(), {})))
+    try:
+        port = busy.server_port
+        assert ui.main(["--port", str(port), "--no-browser", "--model-dir", str(tmp_path)]) == 2
+    finally:
+        busy.server_close()
+    assert f"{port}번 포트를 다른 프로그램이" in capsys.readouterr().err

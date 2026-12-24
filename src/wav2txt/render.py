@@ -36,16 +36,19 @@ def render_txt(utterances: Sequence[Utterance]) -> str:
 def name_speakers(utterances: Sequence[Utterance], names: Sequence[str]) -> list[Utterance]:
     """'화자1', '화자2'…를 처음 말한 순서대로 names로 바꾼다 (예: 상담 통화 → 상담원, 고객). 남는 화자는 그대로.
 
-    같은 이름을 준 화자가 이어 말하면 한 줄로 합친다(테스트 UI의 이름 바꾸기와 같음).
+    서로 다른 화자에게 같은 이름을 주었으면 이어지는 줄을 한 줄로 합친다(테스트 UI의 이름 바꾸기와 같음).
+    한 화자의 긴 말을 나눠 둔 줄(split_long_utterances)은 다시 합치지 않는다.
     """
-    mapping = {f"화자{i}": name for i, name in enumerate(names, 1)}
+    mapping = {f"화자{i}": name for i, name in enumerate(names, 1) if name}  # 빈 이름은 화자N 그대로
     out: list[Utterance] = []
+    previous = None  # 바로 앞 줄의 원래 화자
     for u in utterances:
         speaker = mapping.get(u.speaker, u.speaker)
         overlap = tuple(dict.fromkeys(o for o in (mapping.get(s, s) for s in u.overlap) if o != speaker))
         renamed = replace(u, speaker=speaker, overlap=overlap)
         last = out[-1] if out else None
-        if last is not None and last.speaker == speaker:
+        joined, previous = u.speaker != previous, u.speaker
+        if last is not None and last.speaker == speaker and joined:
             out[-1] = replace(
                 last,
                 end=u.end,

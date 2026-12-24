@@ -9,14 +9,25 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from wav2txt.assign import drop_trailing_commas, mark_overlaps, merge, overlap_regions, reassign_sentences, speaker_name_map
-from wav2txt.audio import duration_seconds
+from wav2txt.assign import (
+    drop_trailing_commas,
+    mark_overlaps,
+    merge,
+    overlap_regions,
+    reassign_sentences,
+    speaker_name_map,
+    split_long_utterances,
+)
+from wav2txt.audio import boost_quiet, duration_seconds
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.offline import ModelPaths
 from wav2txt.render import render_txt
 from wav2txt.terms import Terms
 
 Progress = Callable[[str], None]
+
+# 받아쓰기 모델(Cohere Transcribe 2.0)이 받는 언어. 다른 값이면 모델을 불러오기 전에 알린다
+LANGUAGES = ("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")
 
 
 @dataclass(frozen=True)
@@ -28,7 +39,9 @@ class Options:
     transcript_mode: str = "verbatim"
 
     def __post_init__(self) -> None:
-        """잘못된 화자 수는 받아쓰기를 시작하기 전에 알린다 (그대로 두면 받아쓰기를 다 한 뒤 pyannote가 알아보기 어려운 오류를 낸다)."""
+        """잘못된 언어·화자 수는 받아쓰기를 시작하기 전에 알린다 (그대로 두면 받아쓰기를 다 한 뒤 pyannote가 알아보기 어려운 오류를 낸다)."""
+        if self.language is not None and self.language not in LANGUAGES:
+            raise ValueError(f"지원하지 않는 언어입니다: {self.language} (지원: {', '.join(LANGUAGES)}, 자동 감지: auto)")
         for name in ("num_speakers", "min_speakers", "max_speakers"):
             value = getattr(self, name)
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
@@ -115,6 +128,7 @@ class Wav2TxtPipeline:
             timings = self.load(progress)
             if len(audio) == 0:
                 return Result([], [], [], 0.0, timings)
+            audio = boost_quiet(audio)
 
             progress("받아쓰는 중")
             t = time.perf_counter()
@@ -133,7 +147,9 @@ class Wav2TxtPipeline:
             self.load()
             if len(audio) == 0:
                 return []
-            _, words = self._transcriber.transcribe(audio, language=options.language, transcript_mode=options.transcript_mode)
+            _, words = self._transcriber.transcribe(
+                boost_quiet(audio), language=options.language, transcript_mode=options.transcript_mode
+            )
             return words
 
     def attribute(
@@ -149,7 +165,7 @@ class Wav2TxtPipeline:
             timings = {**self.load(progress), **(timings or {})}
             if len(audio) == 0:
                 return Result([], [], [], 0.0, timings)
-            return self._attribute(audio, words, options, progress, timings)
+            return self._attribute(boost_quiet(audio), words, options, progress, timings)
 
     def _attribute(
         self, audio: np.ndarray, words: list[Word], options: Options, progress: Progress, timings: dict[str, float]
@@ -181,7 +197,7 @@ class Wav2TxtPipeline:
         raw = merge(words, turns, refine=refine)
         timings["diarize"] = time.perf_counter() - t
         names = speaker_name_map(raw, [*turns, *diarization.speech])
-        utterances = [replace(u, speaker=names[u.speaker]) for u in raw]
+        utterances = split_long_utterances([replace(u, speaker=names[u.speaker]) for u in raw])
         turns = [replace(t, speaker=names[t.speaker]) for t in turns]
         # 다른 사람이 함께 말한 발화에 표시한다 (그 사람 말은 받아쓰기에서 빠졌을 수 있다)
         regions = [replace(t, speaker=names[t.speaker]) for t in overlap_regions(diarization.speech)]

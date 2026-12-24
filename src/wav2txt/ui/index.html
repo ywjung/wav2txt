@@ -71,7 +71,7 @@
 
   label.field { display: block; margin-bottom: 12px; }
   label.field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  select, input[type=number] {
+  select, input[type=number], input[type=text], input[type=search] {
     width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; font: inherit; background: var(--input-bg); color: var(--text);
   }
   .row { display: flex; gap: 8px; }
@@ -178,6 +178,28 @@
   .live-lines .wait { color: var(--muted); padding: 10px 6px; font-size: 13px; }
   .kbd { font-size: 11px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
 
+  /* 용어 사전 관리 창 */
+  header button { padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+  dialog.terms { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / .25); }
+  dialog.terms[open] { display: flex; flex-direction: column; }
+  dialog.terms::backdrop { background: rgb(0 0 0 / .35); }
+  .terms-head { padding: 18px 20px 12px; border-bottom: 1px solid var(--line); }
+  .terms-head h2 { margin: 0 0 4px; font-size: 16px; }
+  .terms-head .path { font-size: 12px; color: var(--muted); word-break: break-all; margin-top: 4px; }
+  .terms-tools { display: flex; gap: 8px; margin-top: 12px; }
+  .terms-tools input { flex: 1; min-width: 0; }
+  .terms-body { overflow-y: auto; padding: 8px 20px; min-height: 160px; flex: 1; }
+  .term-row { display: grid; grid-template-columns: 170px 1fr auto; gap: 8px; align-items: center; padding: 5px 0; }
+  .term-row.head { font-size: 12px; color: var(--muted); padding: 4px 0; }
+  .term-row button { color: var(--muted); padding: 7px 10px; }
+  .term-row button:hover { color: var(--danger); }
+  .terms-body .none { color: var(--muted); padding: 28px 0; text-align: center; font-size: 13px; }
+  .terms-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
+  .terms-foot .msg { flex: 1; font-size: 13px; color: var(--muted); }
+  .terms-foot .msg.err { color: var(--danger); }
+  .terms-foot button.primary { width: auto; padding: 7px 18px; }
+  .add-term { position: absolute; z-index: 15; background: var(--btn); border-color: var(--btn); color: var(--on-btn); font-size: 12px; padding: 5px 10px; box-shadow: 0 4px 14px rgb(0 0 0 / .25); }
+
   /* 좁은 화면: 한 줄 배치. 다른 규칙보다 뒤에 두어야 적용된다 */
   @media (max-width: 900px) {
     header { flex-wrap: wrap; padding: 10px 16px; row-gap: 6px; }
@@ -185,6 +207,10 @@
     main { grid-template-columns: 1fr; padding: 16px; }
     aside { position: static; }
     .transcript { max-height: none; }
+    .term-row { grid-template-columns: 1fr auto; padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .term-row.head { display: none; }
+    .term-row .variants { grid-column: 1 / -1; grid-row: 2; }
+    .term-row button { grid-column: 2; grid-row: 1; }
   }
 </style>
 </head>
@@ -195,6 +221,7 @@
   <span class="pill ok" title="외부로 나가는 네트워크 연결이 차단된 상태로 실행됩니다">오프라인 모드</span>
   <span class="spacer"></span>
   <span class="meta" id="metaInfo"></span>
+  <button id="termsOpen" class="hidden" title="받아쓰기가 자주 틀리는 회사명·업무 용어를 정해진 표기로 고칩니다">용어 사전</button>
   <label class="theme">테마
     <select id="theme" aria-label="화면 테마">
       <option value="system">시스템 설정</option>
@@ -306,6 +333,7 @@
       </details>
       <p class="meta" style="color:var(--muted);font-size:12px;margin:10px 0 0">
         <span class="kbd">Space</span> 재생/일시정지 · 단어를 누르면 그 단어부터 재생 · 노란 강조는 모델이 계산한 단어 시간입니다<br>
+        <span id="termsTip" class="hidden">틀린 말을 드래그하면 용어 사전에 바로 추가할 수 있습니다<br></span>
         범례의 화자 이름을 누르면 바꿀 수 있습니다(TXT에도 반영). 두 화자에 같은 이름을 주면 TXT에서 이어지는 줄이 한 사람으로 합쳐집니다
       </p>
     </div>
@@ -325,6 +353,27 @@
   </div>
 </div>
 
+<button class="add-term hidden" id="addTerm">용어 사전에 추가</button>
+
+<dialog class="terms" id="terms" aria-labelledby="termsTitle">
+  <div class="terms-head">
+    <h2 id="termsTitle">용어 사전</h2>
+    <div class="hint">받아쓰기가 틀리게 적은 말을 바른 표기로 바꿉니다. 틀린 표기는 쉼표로 나눠 여러 개 적을 수 있고, 띄어쓰기는 무시하며, 뒤에 붙은 조사는 그대로 둡니다.
+      일반 단어(예: 유튜브)를 넣으면 다른 녹음에서도 모두 바뀌니 "안녕하십니까 유튜브"처럼 앞말과 함께 적으세요.</div>
+    <div class="path" id="termsPath"></div>
+    <div class="terms-tools">
+      <input type="search" id="termsFilter" placeholder="찾기" aria-label="용어 찾기">
+      <button id="termsAdd">+ 용어 추가</button>
+    </div>
+  </div>
+  <div class="terms-body" id="termsBody"></div>
+  <div class="terms-foot">
+    <span class="msg" id="termsMsg" role="status"></span>
+    <button id="termsCancel">닫기</button>
+    <button class="primary" id="termsSave" disabled>저장</button>
+  </div>
+</dialog>
+
 <script>
 (() => {
   "use strict";
@@ -341,7 +390,7 @@
     else document.documentElement.dataset.theme = t;
     try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
   });
-  const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {} };
+  const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {}, jobId: null };
   // 마이크 녹음 상태 (아래 "마이크 실시간 받아쓰기")
   const live = { recording: false, id: null, ctx: null, stream: null, node: null, rate: 16000, pending: [], started: 0, clock: null, sender: null, lines: 0 };
   // 초기화할 때 되돌릴 옵션 기본값 (페이지를 처음 열었을 때의 값)
@@ -374,7 +423,7 @@
       const info = await (await fetch("/api/info")).json();
       const pill = $("modelPill");
       const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`).join(" · ");
-      $("metaInfo").textContent = `장치 ${info.device}${rev ? " · " + rev : ""}${info.terms ? ` · 용어 사전 ${info.terms}개` : ""}`;
+      $("metaInfo").textContent = `장치 ${info.device}${rev ? " · " + rev : ""}`;
       if (info.converter) {  // 서버가 afconvert(macOS)나 ffmpeg로 WAV 외 형식을 바꿀 수 있다
         $("file").accept = ".wav,.m4a,.mp3,.aac,.flac,.aif,.aiff,.caf,.mp4,audio/*";
         FILE_PROMPT.meta = "WAV · m4a(음성 메모) · mp3 · flac 등";
@@ -478,7 +527,7 @@
     setStatus("");
     const a = $("audio");
     a.pause(); a.removeAttribute("src"); a.load();
-    state.result = null; state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
+    state.result = null; state.jobId = null; $("addTerm").classList.add("hidden"); state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
     ["stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
     $("result").classList.add("hidden");
     $("live").classList.add("hidden");
@@ -620,6 +669,7 @@
         const warnings = job.result.warnings || [];
         if (warnings.length) setStatus(escapeHtml(`완료 · ${job.elapsed}초 · 받아쓰기에 실패한 조각 ${warnings.length}개(글자 없이 소리만 남음)\n${warnings.join("\n")}`), true);
         else setStatus(`완료 · ${job.elapsed}초`);
+        state.jobId = id;
         showResult(job.result);
         return "done";
       }
@@ -882,13 +932,14 @@
   function currentTxt() {
     const r = state.result; if (!r) return "";
     if (r.speakers.every((s) => nameOf(s) === s)) return r.txt;  // 이름을 안 바꿨으면 서버가 만든 TXT 그대로
-    // 서버 render.py와 같은 형식. 같은 이름이 연달아 나오면 한 줄로 합친다
+    // 서버 render.py와 같은 형식. 서로 다른 화자에게 같은 이름을 주었으면 이어지는 줄을 합친다
+    // (한 화자의 긴 말을 서버가 나눠 둔 줄은 그대로 둔다)
     const lines = [];
     for (const u of r.utterances) {
       const name = nameOf(u.speaker), last = lines[lines.length - 1];
       const others = (u.overlap || []).map(nameOf);
-      if (last && last.name === name) { last.end = u.end; last.text += " " + u.text; last.others.push(...others); }
-      else lines.push({ name, start: u.start, end: u.end, text: u.text, others });
+      if (last && last.name === name && last.speaker !== u.speaker) { last.speaker = u.speaker; last.end = u.end; last.text += " " + u.text; last.others.push(...others); }
+      else lines.push({ name, speaker: u.speaker, start: u.start, end: u.end, text: u.text, others });
     }
     const note = (l) => {
       const others = [...new Set(l.others)].filter((n) => n !== l.name);
@@ -943,7 +994,7 @@
       words.forEach((w, i) => {
         const span = el("span", "w", w.text);
         span.title = `${w.start.toFixed(2)}s – ${w.end.toFixed(2)}s`;
-        span.addEventListener("click", () => seek(w.start, true));
+        span.addEventListener("click", () => { if (getSelection().isCollapsed) seek(w.start, true); });  // 드래그로 고르는 중이면 재생하지 않는다
         text.append(span);
         if (i < words.length - 1) text.append(document.createTextNode(" "));
         state.wordEls.push({ el: span, start: w.start, end: w.end });
@@ -994,9 +1045,165 @@
   audio.addEventListener("seeked", sync);
   window.addEventListener("resize", sync);
   document.addEventListener("keydown", (e) => {
-    if (e.code !== "Space" || !state.result) return;
+    if (e.code !== "Space" || !state.result || $("terms").open) return;
     if (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) return;
     e.preventDefault(); audio.paused ? audio.play() : audio.pause();
+  });
+
+  // ---------- 용어 사전 ----------
+  // 사전 파일은 서버가 읽고 쓴다. 저장하면 다음 변환부터 쓰이고, 지금 보는 대본에도 다시 변환하지 않고 적용한다
+  const dict = { version: "", dirty: false, busy: false };
+  const TERMS_LABEL = "용어 사전";
+  const showTermsCount = (n) => { $("termsOpen").textContent = n ? `${TERMS_LABEL} ${n}개` : TERMS_LABEL; };
+  async function fetchTerms() {
+    const res = await fetch("/api/terms");
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    return body;
+  }
+  async function initTerms() {
+    try {
+      const t = await fetchTerms();
+      showTermsCount(t.count);
+      dict.editable = t.available && t.editable;
+      $("termsOpen").classList.toggle("hidden", !dict.editable);
+      $("termsTip").classList.toggle("hidden", !dict.editable);
+    } catch (_) { /* 서버 연결 상태는 pollInfo가 알린다 */ }
+  }
+  const termsMsg = (text = "", isErr = false) => { const m = $("termsMsg"); m.textContent = text; m.className = "msg" + (isErr ? " err" : ""); };
+  const setDirty = (on) => { dict.dirty = on; $("termsSave").disabled = !on || dict.busy; $("termsCancel").textContent = on ? "저장 안 함" : "닫기"; };
+  function termRow(canonical = "", variants = "") {
+    const row = el("div", "term-row item");
+    const good = el("input", "canonical"), bad = el("input", "variants"), del = el("button", null, "삭제");
+    good.type = bad.type = "text";
+    good.value = canonical; bad.value = variants;
+    good.placeholder = "예: S2B"; bad.placeholder = "예: 에스투비, 예스투비";
+    good.setAttribute("aria-label", "바른 표기"); bad.setAttribute("aria-label", "틀린 표기 (쉼표로 나눔)");
+    del.title = "이 용어 삭제";
+    [good, bad].forEach((i) => {
+      i.addEventListener("input", () => { setDirty(true); termsMsg(); });
+      i.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing && dict.dirty) { e.preventDefault(); saveTerms(); } });
+    });
+    del.addEventListener("click", () => { row.remove(); setDirty(true); termsMsg(); filterTerms(); });
+    row.append(good, bad, del);
+    return row;
+  }
+  function filterTerms() {
+    const q = $("termsFilter").value.replace(/\s+/g, "").toLowerCase();
+    const rows = [...$("termsBody").querySelectorAll(".item")];
+    let shown = 0;
+    rows.forEach((r) => {
+      const text = [...r.querySelectorAll("input")].map((i) => i.value).join(" ").replace(/\s+/g, "").toLowerCase();
+      const hit = !q || text.includes(q);
+      r.classList.toggle("hidden", !hit); shown += hit;
+    });
+    $("termsBody").querySelector(".none")?.remove();
+    if (!shown) $("termsBody").append(el("div", "none", rows.length ? "찾는 용어가 없습니다" : "아직 등록한 용어가 없습니다. '+ 용어 추가'를 누르세요"));
+  }
+  function addTermRow(canonical = "", variants = "") {
+    $("termsFilter").value = "";
+    const row = termRow(canonical, variants);
+    $("termsBody").querySelector(".head").after(row);  // 새 용어는 맨 위에 보여 준다 (파일에는 끝에 적힌다)
+    filterTerms();
+    $("termsBody").scrollTop = 0;
+    row.querySelector(canonical ? ".variants" : ".canonical").focus();
+  }
+  async function openTerms(variant = "") {
+    let t;
+    try { t = await fetchTerms(); } catch (e) { setStatus(escapeHtml(`용어 사전을 열지 못했습니다: ${e.message || e}`), true); return; }
+    dict.version = t.version;
+    $("termsPath").textContent = `파일: ${t.path}`;
+    $("termsFilter").value = "";
+    const head = el("div", "term-row head");
+    head.append(el("span", null, "바른 표기"), el("span", null, "틀린 표기 (쉼표로 나눔)"), el("span"));
+    $("termsBody").replaceChildren(head, ...t.entries.map((e) => termRow(e.canonical, e.variants.join(", "))));
+    filterTerms(); setDirty(false);
+    termsMsg(t.error ? `사전 파일에 오류가 있습니다: ${t.error}` : "", !!t.error);
+    if (!$("terms").open) $("terms").showModal();
+    if (variant) { addTermRow("", variant); setDirty(true); termsMsg("바른 표기를 적고 저장하세요"); }
+  }
+  async function saveTerms() {
+    if (dict.busy) return;
+    const entries = [...$("termsBody").querySelectorAll(".item")].map((r) => ({
+      canonical: r.querySelector(".canonical").value,
+      variants: r.querySelector(".variants").value.split(","),
+    }));
+    entries.reverse();  // 화면 위쪽에 새로 넣은 줄이 파일에서는 넣은 순서대로 끝에 붙게 한다
+    dict.busy = true; setDirty(true); termsMsg("저장하는 중");
+    try {
+      const res = await fetch("/api/terms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: dict.version, entries }) });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || res.statusText);
+      showTermsCount(body.count);
+      dict.busy = false; setDirty(false);
+      $("terms").close();
+      await reapplyTerms();
+    } catch (e) {
+      dict.busy = false; setDirty(true);
+      termsMsg(e.message || String(e), true);
+    }
+  }
+  async function reapplyTerms() {
+    if (!state.jobId || !state.result) { setStatus("용어 사전을 저장했습니다. 다음 변환부터 쓰입니다"); return; }
+    const before = state.result.utterances.map((u) => u.text), id = state.jobId;
+    try {
+      const res = await fetch(`/api/jobs/${id}/terms`, { method: "POST" });
+      const job = await res.json();
+      if (!res.ok) throw new Error(job.error || res.statusText);
+      if (state.jobId !== id) return;
+      state.result = job.result;  // 화자 이름과 재생 위치는 그대로 두고 대본만 다시 그린다
+      const top = $("transcript").scrollTop;
+      renderSpeakers();
+      $("transcript").scrollTop = top;
+      const changed = job.result.utterances.filter((u, i) => u.text !== before[i]).length;
+      setStatus(changed ? `용어 사전을 저장하고 대본 ${changed}줄을 고쳤습니다` : "용어 사전을 저장했습니다 (이 대본에서 바뀐 곳은 없습니다)");
+    } catch (e) {
+      setStatus(escapeHtml(`용어 사전은 저장했지만 이 대본에는 적용하지 못했습니다: ${e.message || e}`), true);
+    }
+  }
+  $("termsOpen").addEventListener("click", () => openTerms());
+  $("termsAdd").addEventListener("click", () => addTermRow());
+  $("termsFilter").addEventListener("input", filterTerms);
+  $("termsSave").addEventListener("click", saveTerms);
+  $("termsCancel").addEventListener("click", () => $("terms").close());
+  $("terms").addEventListener("cancel", (e) => {  // Esc: 고친 것이 있으면 바로 닫지 않는다
+    if (dict.dirty) { e.preventDefault(); termsMsg("저장하지 않은 내용이 있습니다. '저장'이나 '저장 안 함'을 누르세요", true); }
+  });
+
+  // 대본에서 드래그한 말. 사전은 단어 앞부분에서만 찾으므로 단어 가운데부터 골랐으면 단어 앞까지 넓힌다
+  function selectedTerm() {
+    const sel = getSelection();
+    if (!sel.rangeCount || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    const box = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest(".utt .text");
+    const line = box(range.startContainer);
+    if (!line || !$("transcript").contains(line) || line !== box(range.endContainer)) return null;
+    const words = [...line.querySelectorAll(".w")].filter((w) => range.intersectsNode(w));
+    if (!words.length) return null;
+    let text = sel.toString();
+    const first = words[0];
+    if (first.contains(range.startContainer) && range.startOffset > 0) text = first.textContent.slice(0, range.startOffset) + text;
+    text = text.replace(/[=#,]/g, " ").replace(/\s+/g, " ").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    return text && text.length <= 40 ? { text, rect: range.getBoundingClientRect() } : null;
+  }
+  const addButton = $("addTerm");
+  document.addEventListener("selectionchange", () => { if (getSelection().isCollapsed) addButton.classList.add("hidden"); });
+  document.addEventListener("mouseup", (e) => {
+    if (!dict.editable || e.target === addButton) return;
+    setTimeout(() => {  // 브라우저가 고른 범위를 정한 뒤에 본다
+      const picked = selectedTerm();
+      addButton.classList.toggle("hidden", !picked);
+      if (!picked) return;
+      addButton.dataset.text = picked.text;
+      addButton.style.left = `${Math.max(8, Math.min(picked.rect.left + scrollX, scrollX + innerWidth - 150))}px`;
+      addButton.style.top = `${picked.rect.bottom + scrollY + 6}px`;
+    }, 0);
+  });
+  addButton.addEventListener("mousedown", (e) => e.preventDefault());  // 누르는 순간 고른 범위가 풀리지 않게
+  addButton.addEventListener("click", () => {
+    const text = addButton.dataset.text;
+    getSelection().removeAllRanges(); addButton.classList.add("hidden");
+    openTerms(text);
   });
 
   // ---------- 내보내기 ----------
@@ -1014,6 +1221,7 @@
 
   pollInfo();
   loadTestsets();
+  initTerms();
 })();
 </script>
 </body>

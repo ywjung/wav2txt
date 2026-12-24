@@ -38,11 +38,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"], help="연산 장치")
     p.add_argument(
         "--speaker-names",
-        help="화자 이름을 처음 말한 순서대로, 쉼표로 나눠 지정 (예: 상담 통화는 '상담원,고객'). 남는 화자는 화자N",
+        help="화자 이름을 처음 말한 순서대로, 쉼표로 나눠 지정 (예: 상담 통화는 '상담원,고객'). 비운 자리와 남는 화자는 화자N",
     )
     p.add_argument(
         "--terms",
-        help="업무 용어 교정 사전 파일 (기본: $WAV2TXT_TERMS). 한 줄에 '바른 표기 = 틀린 표기1, 틀린 표기2'",
+        help="업무 용어 교정 사전 파일 (기본: $WAV2TXT_TERMS 또는 모델 폴더 옆 terms.txt, 쓰지 않으려면 none). "
+        "한 줄에 '바른 표기 = 틀린 표기1, 틀린 표기2'",
     )
     p.add_argument(
         "--transcript-mode",
@@ -125,7 +126,21 @@ def timing_summary(timings: dict[str, float], total: float) -> str:
         ("받아쓰기(TXT 변환)", timings.get("transcribe")),
         ("화자 분리", timings.get("diarize")),
     ]
-    return " · ".join(f"{name} {value:.1f}초" for name, value in parts if value) + f" · 합계 {total:.1f}초"
+    return " · ".join([*(f"{name} {value:.1f}초" for name, value in parts if value), f"합계 {total:.1f}초"])
+
+
+def check_writable(jobs: list[tuple[Path, Path]]) -> None:
+    """TXT를 쓸 수 없는 곳이면 변환을 시작하기 전에 InputError (긴 변환이 끝난 뒤에 실패하지 않게)."""
+    for folder in dict.fromkeys(dst.parent for _, dst in jobs):
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as err:
+            raise InputError(f"출력 폴더를 만들 수 없습니다: {folder} ({err.strerror})") from err
+        if not os.access(folder, os.W_OK | os.X_OK):
+            raise InputError(f"출력 폴더에 쓸 수 없습니다: {folder}")
+    for _, dst in jobs:
+        if dst.exists() and not (dst.is_file() and os.access(dst, os.W_OK)):
+            raise InputError(f"출력 파일을 쓸 수 없습니다: {dst}")
 
 
 def doctor(args: argparse.Namespace, out=print) -> int:
@@ -172,15 +187,16 @@ def doctor(args: argparse.Namespace, out=print) -> int:
         names = ", ".join(f"{r['repo_id']}@{r['revision'][:7]}" for r in revisions.values()) or "버전 기록 없음"
         out(f"모델: {model_dir} ({names})")
 
-    from wav2txt.terms import TermsError, load_terms
+    from wav2txt.terms import TERMS_FILE, TermsError, load_terms
 
     try:
-        terms = load_terms(args.terms)
+        terms = load_terms(args.terms, model_dir)
     except TermsError as err:
         out(f"용어 사전: 오류 - {err}")
         ok = False
     else:
-        out(f"용어 사전: {terms.source} (틀린 표기 {len(terms)}개)" if terms else "용어 사전: 없음 (--terms 또는 $WAV2TXT_TERMS)")
+        out(f"용어 사전: {terms.source} (틀린 표기 {len(terms)}개)" if terms
+            else f"용어 사전: 없음 (--terms, $WAV2TXT_TERMS 또는 {model_dir.parent / TERMS_FILE})")
 
     missing = [k for k, v in OFFLINE_ENV.items() if os.environ.get(k) != v]
     out("오프라인 설정: 적용됨" if not missing else f"오프라인 설정: 빠짐 ({', '.join(missing)})")
@@ -204,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         jobs = plan_jobs(args.inputs, args.output, find_converter() is not None)
+        check_writable(jobs)
     except InputError as err:
         log(str(err))
         return 2
@@ -224,18 +241,21 @@ def main(argv: list[str] | None = None) -> int:
 
     from wav2txt.terms import TermsError, load_terms
 
+    model_dir = resolve_model_dir(args.model_dir)
     try:
-        terms = load_terms(args.terms)
+        terms = load_terms(args.terms, model_dir)
     except TermsError as err:
         log(str(err))
         return 2
-    names = [n.strip() for n in (args.speaker_names or "").split(",") if n.strip()]
+    names = [n.strip() for n in (args.speaker_names or "").split(",")]
+    if not any(names):
+        names = []
     if args.speaker_names is not None and not names:
         log("--speaker-names에 이름이 없습니다 (예: --speaker-names 상담원,고객)")
         return 2
 
     try:
-        paths = find_models(resolve_model_dir(args.model_dir))
+        paths = find_models(model_dir)
     except ModelsNotFoundError as err:
         log(str(err))
         return 2
@@ -255,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     total = len(jobs)
     log(
         f"장치 {runtime.summary()}"
-        + (f" · 용어 사전 {len(terms)}개" if terms else "")
+        + (f" · 용어 사전 {len(terms)}개 ({terms.source})" if terms else "")
         + (f" · 파일 {total}개" if total > 1 else "")
     )
 
@@ -267,13 +287,14 @@ def main(argv: list[str] | None = None) -> int:
             audio = load_audio(src)
             log(f"{prefix}{src.name} · 오디오 {len(audio) / 16000:.1f}초")
             result = pipeline.run(audio, options, progress=ProgressLog(write=lambda m, p=prefix: log(p + m)))
-            dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(render_txt(name_speakers(result.utterances, names)) if names else result.txt, encoding="utf-8")
         except Exception as err:  # 한 파일이 실패해도 나머지는 계속 변환한다
             failed.append((src, str(err) or type(err).__name__))
             log(f"{prefix}실패: {src} - {failed[-1][1]}")
             continue
         log(f"{prefix}단어 {len(result.words)}개 · 화자 {len(result.speakers)}명 · 발화 {len(result.utterances)}줄")
+        if not result.words:
+            log(f"{prefix}주의: 말소리를 찾지 못해 빈 TXT를 저장합니다 (녹음이 비었거나 잘못된 파일인지 확인하세요)")
         log(f"{prefix}시간: " + timing_summary(result.timings, time.perf_counter() - file_started))
         log(f"{prefix}저장: {dst}")
 

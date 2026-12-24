@@ -144,3 +144,46 @@ def test_bad_terms_or_names_stop_before_loading(tmp_path, fake_models, capsys):
     assert FakePipeline.created == 0
     err = capsys.readouterr().err
     assert "용어 사전 파일이 없습니다" in err and "--speaker-names" in err
+
+
+def test_unwritable_output_and_unknown_language_stop_before_loading(tmp_path, fake_models, capsys):
+    src = touch(tmp_path / "call.wav")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o555)
+    try:
+        assert cli.main([str(src), "-o", str(locked / "a.txt")]) == 2
+        assert cli.main([str(src), "-o", str(locked / "sub" / "a.txt")]) == 2
+    finally:
+        locked.chmod(0o755)
+    assert cli.main([str(src), "--language", "xx"]) == 2
+    assert FakePipeline.created == 0
+    err = capsys.readouterr().err
+    assert "쓸 수 없습니다" in err and "만들 수 없습니다" in err and "지원하지 않는 언어" in err
+
+
+def test_blank_name_keeps_its_place(tmp_path, fake_models, monkeypatch):
+    from wav2txt.models import Utterance
+
+    utts = [Utterance("화자1", 0.0, 1.0, "안녕하십니까"), Utterance("화자2", 1.0, 2.0, "네")]
+    monkeypatch.setattr(
+        FakePipeline, "run",
+        lambda self, audio, options, progress=None: SimpleNamespace(
+            txt="", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}
+        ),
+    )
+    src = touch(tmp_path / "call.wav")
+    assert cli.main([str(src), "--speaker-names", ",고객"]) == 0
+    assert [l.split("] ")[1] for l in src.with_suffix(".txt").read_text(encoding="utf-8").splitlines()] == [
+        "화자1: 안녕하십니까", "고객: 네",
+    ]
+
+
+def test_no_speech_is_warned(tmp_path, fake_models, monkeypatch, capsys):
+    monkeypatch.setattr(
+        FakePipeline, "run",
+        lambda self, audio, options, progress=None: SimpleNamespace(txt="", words=[], speakers=[], utterances=[], timings={}),
+    )
+    assert cli.main([str(touch(tmp_path / "silent.wav"))]) == 0
+    err = capsys.readouterr().err
+    assert "말소리를 찾지 못해" in err and "시간: 합계 0.0초" in err

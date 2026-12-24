@@ -35,3 +35,17 @@ def test_name_speakers_in_first_speaking_order():
     assert [(u.speaker, u.overlap) for u in named] == [("상담원", ("고객",)), ("고객", ()), ("화자3", ())]
     merged = name_speakers(utts[:2], ["고객", "고객"])  # 같은 이름이면 한 줄로
     assert len(merged) == 1 and merged[0].text == "안녕하십니까 네" and merged[0].end == 2.0
+
+
+def test_lines_split_on_purpose_stay_split_after_naming():
+    from wav2txt.render import name_speakers
+
+    utts = [Utterance("화자1", 0.0, 1.0, "앞말"), Utterance("화자1", 30.0, 31.0, "한참 뒤")]
+    assert [(u.speaker, u.text) for u in name_speakers(utts, ["강사"])] == [("강사", "앞말"), ("강사", "한참 뒤")]
+
+
+def test_blank_name_keeps_the_speaker_number():
+    from wav2txt.render import name_speakers
+
+    utts = [Utterance("화자1", 0.0, 1.0, "가"), Utterance("화자2", 1.0, 2.0, "나")]
+    assert [u.speaker for u in name_speakers(utts, ["", "고객"])] == ["화자1", "고객"]

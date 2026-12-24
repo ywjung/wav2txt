@@ -8,15 +8,21 @@
     1인수의 = 일인 수의, 일인 수위, 일인수이
 
 - '=' 왼쪽이 바른 표기, 오른쪽이 쉼표로 나눈 틀린 표기들이다.
-- 틀린 표기 안의 띄어쓰기는 '있어도 없어도 된다'로 본다 ('일인 수위'는 '일인수위'도 고친다).
+- 틀린 표기 안의 띄어쓰기는 '있어도 없어도 된다'로 본다 ('일인 수위'는 '일인수위'도 고친다). 그 자리에 쉼표가 있어도 된다.
 - 틀린 표기는 단어 앞부분에서만 찾는다. 뒤에 붙은 조사는 그대로 둔다 ('에스투비에서는' → 'S2B에서는').
   단어 가운데에서 시작하는 것('하에스투비')은 고치지 않는다. 영문·숫자는 대소문자를 가리지 않는다.
+
+사전 파일은 --terms > $WAV2TXT_TERMS > 모델 폴더 옆의 terms.txt 순서로 정한다(resolve_terms).
+웹 화면의 사전 관리는 같은 파일을 읽고 쓴다(TermsStore).
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import tempfile
+import threading
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +30,8 @@ from pathlib import Path
 from wav2txt.models import Utterance, Word
 
 TERMS_ENV = "WAV2TXT_TERMS"
+TERMS_FILE = "terms.txt"  # 따로 지정하지 않았을 때 모델 폴더 옆에서 찾는 파일
+NO_TERMS = "none"  # --terms none: 기본 사전도 쓰지 않는다
 
 # 틀린 표기가 단어 가운데에서 시작하거나, 영문·숫자 단어 중간에서 끝나지 않게 한다
 _WORD_CHAR = r"[0-9A-Za-z가-힣]"
@@ -35,12 +43,15 @@ class TermsError(ValueError):
     pass
 
 
+Entry = tuple[str, list[str]]  # (바른 표기, 틀린 표기들)
+
+
 def _key(text: str) -> str:
-    return re.sub(r"\s+", "", text).casefold()
+    return re.sub(r"[\s,]+", "", text).casefold()
 
 
 def _variant_pattern(variant: str) -> str:
-    return r"\s*".join(re.escape(part) for part in variant.split())
+    return r"[\s,]*".join(re.escape(part) for part in variant.split())
 
 
 class Terms:
@@ -49,23 +60,24 @@ class Terms:
     def __init__(self, rules: dict[str, str], source: str = "") -> None:
         self.rules = dict(rules)  # 틀린 표기(띄어쓰기 없앤 소문자) → 바른 표기
         self.source = source
-        self._display: dict[str, str] = {}
+        self.entries: list[Entry] = []  # 파일에 적힌 순서대로. 같은 바른 표기가 여러 줄이면 하나로 모은다
         self._pattern: re.Pattern[str] | None = None
 
     @classmethod
     def parse(cls, text: str, source: str = "") -> Terms:
         rules: dict[str, str] = {}
         variants: list[str] = []
+        entries: dict[str, list[str]] = {}
         where = f"{source}:" if source else "줄 "
         for number, raw in enumerate(text.splitlines(), 1):
-            line = raw.split("#", 1)[0].strip()
-            if not line:
+            parsed = _parse_line(raw)
+            if parsed is None:
                 continue
-            canonical, sep, rest = line.partition("=")
-            canonical = canonical.strip()
-            wrong = [v.strip() for v in rest.split(",") if v.strip()]
-            if not sep or not canonical or not wrong:
+            canonical, wrong = parsed
+            if not canonical or not wrong:
                 raise TermsError(f"{where}{number}: '바른 표기 = 틀린 표기1, 틀린 표기2' 형식이 아닙니다: {raw.strip()}")
+            listed = entries.setdefault(canonical, [])
+            listed.extend(v for v in dict.fromkeys(wrong) if v not in listed)
             for variant in wrong:
                 key = _key(variant)
                 if re.sub(r"\s+", "", variant) == re.sub(r"\s+", "", canonical):
@@ -78,6 +90,7 @@ class Terms:
                     variants.append(variant)
                 rules[key] = canonical
         terms = cls(rules, source)
+        terms.entries = list(entries.items())
         if variants:
             # 긴 표기부터 찾는다 ('에스투비'가 '에스투'보다 먼저)
             ordered = sorted(variants, key=lambda v: len(_key(v)), reverse=True)
@@ -158,12 +171,158 @@ class Terms:
         return fixed
 
 
-def resolve_terms(cli_value: str | None) -> Path | None:
-    """사용할 용어 사전 경로: --terms > $WAV2TXT_TERMS > 없음."""
+def _parse_line(raw: str) -> Entry | None:
+    """사전 한 줄 → (바른 표기, 틀린 표기들). 빈 줄·주석이면 None. 형식이 틀리면 빈 값이 들어 있다."""
+    line = raw.split("#", 1)[0].strip()
+    if not line:
+        return None
+    canonical, _, rest = line.partition("=")
+    return canonical.strip(), [v.strip() for v in rest.split(",") if v.strip()]
+
+
+def check_entries(entries: Sequence[Entry]) -> list[Entry]:
+    """화면에서 받은 항목을 다듬고 확인한다. 파일에 적을 수 없거나 위험한 값이면 TermsError."""
+    merged: dict[str, list[str]] = {}
+    for canonical, variants in entries:
+        canonical = " ".join(canonical.split())
+        cleaned = [" ".join(v.split()) for v in variants]
+        cleaned = [v for v in cleaned if v]
+        if not canonical and not cleaned:
+            continue  # 빈 줄은 없는 것으로 본다
+        if not canonical:
+            raise TermsError(f"바른 표기가 비어 있습니다 (틀린 표기: {', '.join(cleaned)})")
+        if not cleaned:
+            raise TermsError(f"'{canonical}'의 틀린 표기가 비어 있습니다")
+        for text in (canonical, *cleaned):
+            if bad := next((c for c in "=#," if c in text), None):
+                raise TermsError(f"'{text}'에 쓸 수 없는 글자({bad})가 있습니다")
+        for variant in cleaned:
+            if len(_key(variant)) < 2:
+                raise TermsError(f"틀린 표기 '{variant}'는 한 글자라 엉뚱한 단어까지 고칩니다. 두 글자 이상으로 적어 주세요")
+        listed = merged.setdefault(canonical, [])
+        listed.extend(v for v in dict.fromkeys(cleaned) if v not in listed)
+    return list(merged.items())
+
+
+def rewrite(text: str, entries: Sequence[Entry]) -> str:
+    """사전 파일 내용(text)의 규칙을 entries로 바꾼다. 주석·빈 줄·줄 순서는 남기고, 새 항목은 끝에 붙인다."""
+    left = dict(entries)
+    lines: list[str] = []
+    for raw in text.splitlines():
+        parsed = _parse_line(raw)
+        if parsed is None:
+            lines.append(raw)
+            continue
+        variants = left.pop(parsed[0], None)
+        if variants is None:
+            continue  # 지운 항목, 또는 앞줄에 모아 적은 같은 바른 표기
+        note = raw.partition("#")[2].strip()
+        lines.append(f"{parsed[0]} = {', '.join(variants)}" + (f"  # {note}" if note else ""))
+    lines += [f"{canonical} = {', '.join(variants)}" for canonical, variants in left.items()]
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+NEW_FILE_HEADER = """# wav2txt 업무 용어 교정 사전
+# 형식: 바른 표기 = 틀린 표기1, 틀린 표기2
+"""
+
+
+class TermsConflict(TermsError):
+    """화면을 연 뒤 다른 곳에서 사전 파일이 바뀌었다."""
+
+
+class TermsStore:
+    """사전 파일 하나를 읽고 쓴다. 파일이 바뀌면 다음에 쓸 때 저절로 다시 읽는다(서버를 다시 켤 필요 없음)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.error: str | None = None  # 지금 파일을 읽지 못하는 까닭. 그동안은 마지막으로 읽은 사전을 쓴다
+        self._terms: Terms | None = None
+        self._version: str | None = None
+        self._lock = threading.Lock()
+
+    def current(self) -> Terms | None:
+        with self._lock:
+            self._refresh()
+            return self._terms
+
+    def state(self) -> tuple[Terms | None, str, str | None]:
+        """(사전, 파일 버전, 오류)를 한 번에 돌려준다."""
+        with self._lock:
+            self._refresh()
+            return self._terms, self._version or "", self.error
+
+    def save(self, entries: Sequence[Entry], version: str) -> Terms:
+        """항목을 파일에 쓴다. version은 화면이 읽었을 때의 버전 (그사이 파일이 바뀌었으면 TermsConflict)."""
+        checked = check_entries(entries)
+        with self._lock:
+            self._refresh()
+            if version != self._version:
+                raise TermsConflict("그사이 사전 파일이 바뀌었습니다. 창을 닫았다가 다시 열어 주세요")
+            if self.error:
+                raise TermsError(f"사전 파일에 오류가 있어 덮어쓰지 않았습니다. 파일을 먼저 고쳐 주세요: {self.error}")
+            old = self.path.read_text(encoding="utf-8-sig") if self.path.is_file() else NEW_FILE_HEADER
+            text = rewrite(old, checked)
+            try:
+                Terms.parse(text)  # 같은 틀린 표기가 두 곳에 있는지 등은 쓰기 전에 확인한다
+            except TermsError as err:
+                raise TermsError(re.sub(r"^줄 \d+: ", "", str(err))) from None  # 화면에는 줄 번호가 없다
+            self._write(text)
+            self._version = None  # 방금 쓴 파일을 다시 읽는다
+            self._refresh()
+            return self._terms or Terms({}, str(self.path))
+
+    def _refresh(self) -> None:
+        try:
+            data = self.path.read_bytes()
+        except FileNotFoundError:
+            self._terms, self._version, self.error = None, "", None
+            return
+        except OSError as err:
+            self.error = f"사전 파일을 읽을 수 없습니다: {self.path} ({err.strerror})"
+            return
+        version = hashlib.sha256(data).hexdigest()[:16]
+        if version == self._version:
+            return
+        self._version = version
+        try:
+            self._terms, self.error = Terms.load(self.path), None
+        except TermsError as err:
+            self.error = str(err)
+
+    def _write(self, text: str) -> None:
+        """임시 파일에 다 쓴 뒤 바꿔 끼운다(쓰다가 멈춰도 원래 사전이 남게)."""
+        target = self.path.resolve()  # 링크로 연결한 파일이면 링크를 남기고 실제 파일을 바꾼다
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.chmod(name, target.stat().st_mode & 0o777 if target.exists() else 0o644)
+                os.replace(name, target)
+            except BaseException:
+                Path(name).unlink(missing_ok=True)
+                raise
+        except OSError as err:
+            raise TermsError(f"사전 파일을 저장하지 못했습니다: {target} ({err.strerror})") from err
+
+
+def resolve_terms(cli_value: str | None, model_dir: Path | None = None) -> tuple[Path | None, bool]:
+    """사용할 사전 경로와, 사용자가 직접 지정했는지: --terms > $WAV2TXT_TERMS > 모델 폴더 옆 terms.txt.
+
+    '--terms none'이면 사전을 쓰지 않는다.
+    """
     value = cli_value or os.environ.get(TERMS_ENV)
-    return Path(value).expanduser() if value else None
+    if value and value.strip().lower() == NO_TERMS:
+        return None, True
+    if value:
+        return Path(value).expanduser(), True
+    return (model_dir.parent / TERMS_FILE if model_dir is not None else None), False
 
 
-def load_terms(cli_value: str | None) -> Terms | None:
-    path = resolve_terms(cli_value)
-    return Terms.load(path) if path is not None else None
+def load_terms(cli_value: str | None, model_dir: Path | None = None) -> Terms | None:
+    path, chosen = resolve_terms(cli_value, model_dir)
+    if path is None or (not chosen and not path.is_file()):
+        return None  # 기본 위치에 파일이 없으면 사전 없이 변환한다. 직접 지정한 파일이 없으면 오류
+    return Terms.load(path)

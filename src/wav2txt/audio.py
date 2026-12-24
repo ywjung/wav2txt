@@ -3,6 +3,7 @@
 라이선스를 위해 허용형(BSD) 라이브러리만 쓴다:
 WAV 읽기는 scipy.io.wavfile, 리샘플링은 torchaudio.functional.resample.
 (LGPL인 libsndfile/soxr, GPL일 수 있는 ffmpeg에 의존하지 않는다)
+전화 녹음 장비가 흔히 쓰는 G.711(μ-law·A-law) WAV는 scipy가 못 읽어 직접 푼다.
 
 WAV가 아닌 파일(m4a·mp3·aac·flac·aiff·caf 등)은 컴퓨터에 이미 있는 변환 도구로 16kHz mono WAV로 바꿔 읽는다.
   1. afconvert: macOS에 기본으로 들어 있다.
@@ -16,9 +17,11 @@ from __future__ import annotations
 import io
 import math
 import shutil
+import struct
 import subprocess
 import tempfile
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -26,6 +29,20 @@ from typing import BinaryIO
 import numpy as np
 
 SAMPLE_RATE = 16_000
+WAV_ALAW, WAV_MULAW, WAV_EXTENSIBLE = 6, 7, 0xFFFE  # WAV fmt 청크의 형식 번호
+
+# 두 채널의 위상이 반대면(마이크 배선 오류 등) 평균할 때 소리가 지워져 받아쓴 내용이 하나도 없다.
+# 평균의 에너지가 채널 에너지의 이 비율(약 -20dB)보다 작으면 큰 채널 하나만 쓴다
+CANCELLED_RATIO = 0.01
+
+# 아주 작게 녹음된 소리는 받아쓰기가 말을 많이 놓친다. 회의 녹음(ES2004a)을 50분의 1로 줄이면 단어 956 → 719개,
+# 크기를 맞춘 뒤에는 952개. 보통 크기에서는 차이가 없어, 작은 녹음만 키운다 (claudedocs 32절).
+# 크기는 샘플 절댓값의 99.9% 지점으로 잰다(딱 소리 같은 짧은 잡음에 흔들리지 않게). 시험 녹음·실제 통화는 0.16~1.0
+QUIET_LEVEL = 0.05
+TARGET_LEVEL = 0.3
+MAX_GAIN = 100.0  # 40dB. 말이 없는 녹음의 잡음을 끝없이 키우지 않게
+_LEVEL_SAMPLES = 1_000_000  # 크기를 잴 때 고르게 뽑는 샘플 수 (3시간 녹음도 바로 잰다)
+
 BLOCK_SECONDS = 600  # 긴 녹음은 이만큼씩 바꿔 메모리를 아낀다 (3시간 44.1kHz 스테레오 WAV: 한꺼번에 13.2GB)
 
 
@@ -79,6 +96,51 @@ def _convert_to_wav(path: Path, converter: Converter | None = None) -> np.ndarra
         return _read_wav(out)
 
 
+def _g711_table(mulaw: bool) -> np.ndarray:
+    """G.711 한 바이트 → 16비트 PCM 값 256개."""
+    code = np.arange(256, dtype=np.int32)
+    code = ~code & 0xFF if mulaw else code ^ 0x55
+    exponent, mantissa = (code >> 4) & 7, code & 0x0F
+    if mulaw:
+        size = (((mantissa << 3) + 0x84) << exponent) - 0x84
+        return np.where(code & 0x80, -size, size).astype(np.int16)
+    size = np.where(exponent == 0, (mantissa << 4) + 8, ((mantissa << 4) + 0x108) << np.maximum(exponent - 1, 0))
+    return np.where(code & 0x80, size, -size).astype(np.int16)
+
+
+def _read_g711(source) -> tuple[int, np.ndarray] | None:
+    """μ-law·A-law WAV면 (샘플 속도, int16 배열)을, 다른 형식이면 None을 돌려준다."""
+    f = open(source, "rb") if isinstance(source, (str, Path)) else source
+    try:
+        f.seek(12)  # RIFF 머리말 다음부터 청크가 이어진다
+        fmt = None
+        while len(head := f.read(8)) == 8:
+            name, size = head[:4], struct.unpack("<I", head[4:])[0]
+            if name == b"fmt ":
+                body = f.read(size + (size & 1))
+                if len(body) < 16:
+                    return None
+                tag, channels, rate, _, _, bits = struct.unpack("<HHIIHH", body[:16])
+                if tag == WAV_EXTENSIBLE and len(body) >= 26:
+                    tag = struct.unpack("<H", body[24:26])[0]
+                if tag not in (WAV_ALAW, WAV_MULAW) or bits != 8 or not channels or not rate:
+                    return None
+                fmt = tag, channels, rate
+            elif name == b"data":
+                if fmt is None:
+                    return None
+                tag, channels, rate = fmt
+                raw = np.frombuffer(f.read(size), dtype=np.uint8)  # 끝이 잘린 파일이면 있는 만큼 읽는다
+                data = _g711_table(tag == WAV_MULAW)[raw[: len(raw) // channels * channels]]
+                return rate, data.reshape(-1, channels) if channels > 1 else data
+            else:
+                f.seek(size + (size & 1), io.SEEK_CUR)
+        return None
+    finally:
+        if f is not source:
+            f.close()
+
+
 def _read_wav(source) -> np.ndarray:
     from scipy.io import wavfile
 
@@ -96,14 +158,41 @@ def _read_wav(source) -> np.ndarray:
             if not isinstance(source, (str, Path)):
                 raise
             sr, data = read(mmap=False)
-    except ValueError as err:
-        raise UnsupportedAudioError(f"WAV 파일을 읽을 수 없습니다 ({err})") from err
+    except (OSError, MemoryError):
+        raise
+    except Exception as err:  # scipy는 깨진 파일에서 UnboundLocalError·struct.error 등 여러 오류를 낸다
+        if (g711 := _read_g711(source)) is None:
+            detail = str(err) if isinstance(err, ValueError) else "파일이 깨졌거나 소리 데이터가 없습니다"
+            raise UnsupportedAudioError(f"WAV 파일을 읽을 수 없습니다 ({detail})") from err
+        sr, data = g711
 
     if len(data) == 0:
         return np.zeros(0, dtype=np.float32)
+    data = _drop_cancelled_channel(data)
     if sr == SAMPLE_RATE:
         return _mono_float32(data, 0, len(data))
     return _resample(data, sr)
+
+
+def _drop_cancelled_channel(data: np.ndarray) -> np.ndarray:
+    """두 채널을 평균하면 서로 지워지는 녹음이면 소리가 큰 채널만 돌려준다. 그 밖에는 그대로."""
+    if data.ndim != 2 or data.shape[1] != 2:
+        return data
+    part = _to_float32(np.asarray(data[:: max(1, len(data) // _LEVEL_SAMPLES)]))
+    energy = np.mean(part * part, axis=0)
+    if np.mean(part.mean(axis=1) ** 2) >= CANCELLED_RATIO * energy.mean():
+        return data
+    return data[:, int(np.argmax(energy))]
+
+
+def boost_quiet(audio: np.ndarray) -> np.ndarray:
+    """아주 작게 녹음된 소리를 보통 크기로 키운다. 충분히 크거나 아무 소리도 없으면 그대로 돌려준다."""
+    if len(audio) == 0:
+        return audio
+    level = float(np.percentile(np.abs(audio[:: max(1, len(audio) // _LEVEL_SAMPLES)]), 99.9))
+    if level <= 0 or level >= QUIET_LEVEL:
+        return audio
+    return np.clip(audio * np.float32(min(TARGET_LEVEL / level, MAX_GAIN)), -1.0, 1.0)
 
 
 def _mono_float32(data: np.ndarray, a: int, b: int) -> np.ndarray:
@@ -163,22 +252,44 @@ def _to_float32(data: np.ndarray) -> np.ndarray:
 def load_audio(source: str | Path | BinaryIO, filename: str | None = None) -> np.ndarray:
     """오디오(경로 또는 파일 객체)를 16kHz mono float32 1차원 배열로 돌려준다. 다채널은 평균해 mono로 만든다.
 
-    WAV는 바로 읽고, 다른 형식은 afconvert나 ffmpeg로 바꿔 읽는다. 파일 객체일 때 filename은 확장자 힌트로만 쓴다.
+    WAV는 바로 읽고, 다른 형식과 바로 못 읽는 WAV(ADPCM 등으로 압축)는 afconvert나 ffmpeg로 바꿔 읽는다.
+    파일 객체일 때 filename은 확장자 힌트로만 쓴다.
     """
     if hasattr(source, "read"):
         data = source.read()
-        if _is_wav(data[:12]):
-            return _read_wav(io.BytesIO(data))
         suffix = Path(filename).suffix if filename else ""
         with tempfile.TemporaryDirectory(prefix="wav2txt-") as tmp:
             path = Path(tmp) / f"input{suffix}"
-            path.write_bytes(data)
-            return _convert_to_wav(path)
+            if not _is_wav(data[:12]):
+                path.write_bytes(data)
+                return _convert_to_wav(path)
+            return _wav_or_convert(io.BytesIO(data), lambda: _write(path, data))
 
     path = Path(source)
     with open(path, "rb") as f:
         head = f.read(12)
-    return _read_wav(str(path)) if _is_wav(head) else _convert_to_wav(path)
+    if not head:
+        raise UnsupportedAudioError("빈 파일입니다 (0바이트)")
+    return _wav_or_convert(str(path), lambda: path) if _is_wav(head) else _convert_to_wav(path)
+
+
+def _write(path: Path, data: bytes) -> Path:
+    path.write_bytes(data)
+    return path
+
+
+def _wav_or_convert(source, as_path: Callable[[], Path]) -> np.ndarray:
+    """WAV를 바로 읽고, 못 읽으면 변환 도구로 한 번 더 해 본다. 둘 다 안 되면 처음 오류를 알린다."""
+    try:
+        return _read_wav(source)
+    except UnsupportedAudioError as err:
+        converter = find_converter()
+        if converter is None:
+            raise
+        try:
+            return _convert_to_wav(as_path(), converter)
+        except UnsupportedAudioError:
+            raise err from None
 
 
 def duration_seconds(audio: np.ndarray) -> float:
