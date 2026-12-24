@@ -81,8 +81,10 @@ say "가상환경 만드는 중: $TARGET/venv"
 "$PYTHON" -m venv "$TARGET/venv"
 PIP=("$TARGET/venv/bin/python" -m pip --disable-pip-version-check --no-input)
 say "패키지 설치 중 (wheels 폴더만 사용)"
-"${PIP[@]}" install --quiet --no-index --find-links "$BUNDLE/wheels" -r "$BUNDLE/requirements.lock.txt"
-"${PIP[@]}" install --quiet --no-index --no-deps "$BUNDLE"/wheels/wav2txt-*.whl
+# --force-reinstall: 같은 폴더에 새 번들을 다시 설치할 때, 버전 번호가 같으면(wav2txt 0.1.0, transformers x.y.z.dev0)
+# pip이 이미 설치된 것으로 보고 조용히 건너뛰어 옛 코드가 남는다
+"${PIP[@]}" install --quiet --force-reinstall --no-index --find-links "$BUNDLE/wheels" -r "$BUNDLE/requirements.lock.txt"
+"${PIP[@]}" install --quiet --force-reinstall --no-index --no-deps "$BUNDLE"/wheels/wav2txt-*.whl
 
 # 6) 모델과 라이선스 문서
 say "모델 복사 중: $TARGET/models"

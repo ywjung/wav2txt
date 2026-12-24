@@ -15,6 +15,9 @@ from pathlib import Path
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 
 
+COMMIT_FILE = Path(__file__).with_name("_commit")  # 번들을 만들 때만 넣는다 (scripts/prepare_bundle.py)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="wav2txt",
@@ -152,6 +155,9 @@ def doctor(args: argparse.Namespace, out=print) -> int:
     from wav2txt.runtime import detect_runtime
 
     ok = True
+    # 버전 번호는 번들마다 같을 수 있어, 어느 코드가 설치되었는지는 커밋으로 확인한다
+    commit = COMMIT_FILE.read_text(encoding="utf-8").strip() if COMMIT_FILE.is_file() else ""
+    out(f"버전: wav2txt {wav2txt.__version__} ({f'커밋 {commit}' if commit else '커밋 기록 없음'})")
     cuda = f" (CUDA {torch.version.cuda})" if torch.version.cuda else ""
     out(f"플랫폼: {sys.platform} {platform.machine()} · Python {platform.python_version()} · torch {torch.__version__}{cuda}")
 

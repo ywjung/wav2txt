@@ -138,23 +138,30 @@ class Terms:
                     hi = mid - 1
             return lo
 
-        out: list[Word] = []
-        i = 0
+        # 같은 단어에 걸친 교정은 한 묶음으로 모아 한 번에 바꾼다. 고친 글자를 다시 훑지 않아야
+        # 바른 표기 안에 틀린 표기가 들어 있을 때('S2B 학교장터 = S2B') 두 번 고치지 않는다
+        groups: list[tuple[int, int, list[re.Match[str]]]] = []  # (첫 단어, 끝 단어, 고칠 곳들)
         for m in self._pattern.finditer(joined):
             first, last = word_at(m.start()), word_at(m.end() - 1)
-            if first < i:
-                continue
+            if groups and first <= groups[-1][1]:
+                first, _, matches = groups.pop()
+                groups.append((first, last, [*matches, m]))
+            else:
+                groups.append((first, last, [m]))
+
+        out: list[Word] = []
+        i = 0
+        for first, last, matches in groups:
             out.extend(words[i:first])
-            text = (
-                joined[starts[first] : m.start()]
-                + self.rules[_key(m.group(0))]
-                + joined[m.end() : starts[last] + len(texts[last])]
-            )
+            text, pos = "", starts[first]
+            for m in matches:
+                text += joined[pos : m.start()] + self.rules[_key(m.group(0))]
+                pos = m.end()
+            text += joined[pos : starts[last] + len(texts[last])]
             out.append(Word(text, words[first].start, words[last].end))
             i = last + 1
         out.extend(words[i:])
-        # 한 단어 안에서 두 번 고칠 곳이 있으면(드묾) 위에서 첫 곳만 고쳤으므로 단어마다 한 번 더 적용한다
-        return [w if self.apply_text(w.text) == w.text else replace(w, text=self.apply_text(w.text)) for w in out]
+        return out
 
     def apply(self, utterances: Sequence[Utterance]) -> list[Utterance]:
         """발화마다 단어와 글자를 함께 고친다 (화면의 단어 강조와 TXT가 같은 표기가 되게)."""

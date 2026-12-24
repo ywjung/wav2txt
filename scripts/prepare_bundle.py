@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -161,10 +162,33 @@ def export_requirements(path: Path) -> None:
     )
 
 
-def collect_wheels(wheels_dir: Path, requirements: Path) -> None:
+def source_commit(root: Path = ROOT) -> str | None:
+    """지금 소스의 git 커밋. 커밋하지 않은 수정이 있으면 끝에 '-dirty'가 붙는다. git 저장소가 아니면 None."""
+    try:
+        proc = subprocess.run(
+            ["git", "describe", "--always", "--dirty", "--exclude=*"], cwd=root, capture_output=True, text=True
+        )
+    except OSError:
+        return None
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def stage_source(dest: Path, commit: str | None) -> None:
+    """wheel을 만들 소스를 dest로 복사하고 커밋을 적어 넣는다 (`wav2txt --doctor`가 설치된 코드의 커밋을 보여 준다)."""
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ("pyproject.toml", "README.md"):
+        shutil.copy(ROOT / name, dest / name)
+    shutil.copytree(ROOT / "src", dest / "src", ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+    if commit:
+        (dest / "src" / "wav2txt" / "_commit").write_text(f"{commit}\n", encoding="utf-8")
+
+
+def collect_wheels(wheels_dir: Path, requirements: Path, commit: str | None) -> None:
     """uv.lock 그대로의 버전으로 wheel을 모은다. 소스만 있는 패키지(transformers git 등)는 직접 빌드한다."""
     wheels_dir.mkdir(parents=True, exist_ok=True)
-    run(["uv", "build", "--wheel", "--out-dir", str(wheels_dir)], cwd=ROOT)
+    with tempfile.TemporaryDirectory(prefix="wav2txt-build-") as tmp:
+        stage_source(Path(tmp), commit)
+        run(["uv", "build", "--wheel", "--out-dir", str(wheels_dir)], cwd=tmp)
     run(
         [sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "-r", str(requirements), "-w", str(wheels_dir)],
         cwd=ROOT,
@@ -257,7 +281,10 @@ def main() -> None:
         shutil.copy(bundle / "models" / name / "README.md", licenses_dir / f"MODEL_CARD_{name}.md")
 
     # 3. wheel
-    collect_wheels(bundle / "wheels", requirements)
+    commit = source_commit()
+    if commit is None or commit.endswith("-dirty"):
+        log(f"주의: 커밋하지 않은 수정이 있거나 git 저장소가 아닙니다 (기록할 커밋: {commit or '없음'})")
+    collect_wheels(bundle / "wheels", requirements, commit)
     pin_git_requirements(requirements, bundle / "wheels")
 
     # 4. 설치 스크립트·문서·해시
@@ -270,6 +297,7 @@ def main() -> None:
     (bundle / "PLATFORM.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     (bundle / "BUNDLE_INFO.txt").write_text(
         f"생성일: {date.today().isoformat()}\n"
+        f"wav2txt 커밋: {commit or '기록 없음'}\n"
         f"플랫폼: {sys.platform} / {os.uname().machine}\n"
         f"Python: {sys.version.split()[0]}\n"
         f"torch: {info['torch']} (CUDA {info['cuda'] or '없음'})\n"

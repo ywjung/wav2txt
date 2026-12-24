@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,81 @@ def test_linux_cuda_bundle_without_gpu_needs_explicit_cpu_permission(tmp_path):
     assert allowed.returncode == 0 and "CPU" in allowed.stdout
 
 
+# ---------------------------------------------------------------- 설치 (작은 가짜 번들로 실제 설치)
+
+
+def write_wheel(folder: Path, name: str, version: str, files: dict[str, str], scripts: tuple[str, ...] = ()) -> None:
+    info = f"{name}-{version}.dist-info"
+    entries = {
+        **files,
+        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    if scripts:
+        entries[f"{info}/entry_points.txt"] = "[console_scripts]\n" + "".join(f"{s} = {name}:main\n" for s in scripts)
+    record = "".join(f"{path},,\n" for path in [*entries, f"{info}/RECORD"])
+    with zipfile.ZipFile(folder / f"{name}-{version}-py3-none-any.whl", "w") as z:
+        for path, text in {**entries, f"{info}/RECORD": record}.items():
+            z.writestr(path, text)
+
+
+def make_bundle(folder: Path, code: str) -> Path:
+    """버전 번호는 늘 같고 내용(code)만 다른 번들."""
+    for sub in ("wheels", "models", "licenses"):
+        (folder / sub).mkdir(parents=True)
+    write_wheel(folder / "wheels", "fakelib", "5.0.dev0", {"fakelib.py": f"CODE = {code!r}\n"})
+    main = f"import fakelib\ndef main():\n    print('wav2txt', {code!r}, 'fakelib', fakelib.CODE)\n"
+    write_wheel(folder / "wheels", "wav2txt", "0.1.0", {"wav2txt/__init__.py": main}, ("wav2txt", "wav2txt-ui"))
+    (folder / "requirements.lock.txt").write_text("fakelib==5.0.dev0\n")
+    (folder / "PYTHON_VERSION").write_text(f"{sys.version_info[0]}.{sys.version_info[1]}\n")
+    (folder / "README.md").write_text("설명서\n", encoding="utf-8")
+    shutil.copy(ROOT / "scripts" / "install_offline.sh", folder / "install_offline.sh")
+    load_prepare_bundle().write_manifest(folder)
+    return folder
+
+
+def test_reinstalling_replaces_code_even_when_the_version_is_the_same(tmp_path):
+    target = tmp_path / "installed"
+    for code in ("old", "new"):
+        bundle = make_bundle(tmp_path / code, code)
+        proc = subprocess.run(
+            ["bash", str(bundle / "install_offline.sh"), str(target)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHON": sys.executable},
+        )
+        assert proc.returncode == 0, proc.stderr
+        (target / "terms.txt").touch()  # 사용자가 만든 사전은 다시 설치해도 남는다
+        ran = subprocess.run([str(target / "bin" / "wav2txt")], capture_output=True, text=True)
+        assert ran.stdout.split() == ["wav2txt", code, "fakelib", code]
+    assert (target / "terms.txt").is_file()
+
+
+def test_bundled_source_carries_the_commit(tmp_path):
+    pb = load_prepare_bundle()
+    pb.stage_source(tmp_path / "src-copy", "01bc8a3")
+    package = tmp_path / "src-copy" / "src" / "wav2txt"
+    assert (package / "_commit").read_text() == "01bc8a3\n"
+    assert (package / "cli.py").is_file() and (tmp_path / "src-copy" / "pyproject.toml").is_file()
+    assert not (ROOT / "src" / "wav2txt" / "_commit").exists()  # 개발 폴더에는 남기지 않는다
+
+
+def test_source_commit_marks_uncommitted_changes(tmp_path):
+    pb = load_prepare_bundle()
+    assert pb.source_commit(tmp_path) is None  # git 저장소가 아니다
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / "a").write_text("1")
+    git("add", "a")
+    git("commit", "-qm", "first")
+    clean = pb.source_commit(tmp_path)
+    assert clean and "dirty" not in clean
+    (tmp_path / "a").write_text("2")
+    assert pb.source_commit(tmp_path) == f"{clean}-dirty"
+
+
 # ---------------------------------------------------------------- wav2txt --doctor
 
 
@@ -155,3 +231,14 @@ def test_doctor_reports_terms(tmp_path, monkeypatch):
     bad.write_text("S2B 에스투비\n", encoding="utf-8")
     _, text = doctor_lines(model_dir=str(tmp_path), terms=str(bad))
     assert "용어 사전: 오류" in text
+
+
+def test_doctor_shows_which_code_is_installed(tmp_path, monkeypatch):
+    from wav2txt import __version__
+
+    monkeypatch.setattr("wav2txt.cli.COMMIT_FILE", tmp_path / "_commit")
+    _, text = doctor_lines(model_dir=str(tmp_path))
+    assert f"버전: wav2txt {__version__} (커밋 기록 없음)" in text
+    (tmp_path / "_commit").write_text("01bc8a3\n")
+    _, text = doctor_lines(model_dir=str(tmp_path))
+    assert f"버전: wav2txt {__version__} (커밋 01bc8a3)" in text

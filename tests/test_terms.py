@@ -53,6 +53,25 @@ def test_apply_words_keeps_punctuation() -> None:
     assert [w.text for w in fixed] == ["안녕하십니까,", "S2B,"]
 
 
+@pytest.mark.parametrize(
+    ("rule", "spoken", "expected"),
+    [
+        # 바른 표기 안에 틀린 표기가 들어 있어도 한 번만 고친다 ('S2B 학교장터 학교장터'가 되지 않는다)
+        ("S2B 학교장터 = S2B", "네 S2B 상담원입니다", "네 S2B 학교장터 상담원입니다"),
+        ("S2B(학교장터) = S2B", "네 S2B에 문의", "네 S2B(학교장터)에 문의"),
+        ("홍길동 과장 = 홍길동", "홍길동 홍길동입니다", "홍길동 과장 홍길동 과장입니다"),
+        # 한 단어 안에 고칠 곳이 여럿이거나, 앞 단어에서 이어진 표기 뒤에 또 있어도 모두 고친다
+        ("S2B = 에스투비, 예스투비", "에스투비/예스투비 중", "S2B/S2B 중"),
+        ("S2B = 에스투비\n1인수의 = 일인 수위", "네 일인 수위/에스투비 건", "네 1인수의/S2B 건"),
+    ],
+)
+def test_words_and_text_are_corrected_the_same_way(rule: str, spoken: str, expected: str) -> None:
+    terms = Terms.parse(rule)
+    ws = words(*((t, float(i), i + 0.5) for i, t in enumerate(spoken.split())))
+    assert terms.apply_text(spoken) == expected
+    assert " ".join(w.text for w in terms.apply_words(ws)) == expected
+
+
 def test_apply_utterances_updates_text_and_words() -> None:
     terms = Terms.parse(SAMPLE)
     ws = tuple(words(("예스투비", 0.0, 0.5), ("홍길동입니다.", 0.5, 1.2)))

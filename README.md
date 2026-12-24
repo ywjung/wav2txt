@@ -75,6 +75,9 @@ WAV 파일을 받아 **누가 언제 무슨 말을 했는지** 적힌 TXT 대본
 설치하지 않고 점검만 하려면 `./…/install_offline.sh --check`. 패키지는 인터넷 없이(`pip --no-index`) 번들 안의 것만 설치하고,
 끝나면 `wav2txt --doctor`로 환경 점검 결과를 보여 줍니다.
 
+새 번들로 바꿀 때도 같은 폴더에 다시 설치하면 됩니다. 버전 번호가 같아도 패키지를 모두 새 번들의 것으로 바꾸고, `terms.txt`는 남깁니다.
+설치된 코드는 `--doctor` 첫 줄의 커밋으로 확인합니다(번들의 `BUNDLE_INFO.txt`에도 같은 값이 있음).
+
 ### 3. 실행
 
 ```bash
@@ -88,6 +91,7 @@ WAV 파일을 받아 **누가 언제 무슨 말을 했는지** 적힌 TXT 대본
 `--doctor` 출력 예 (M4 Max):
 
 ```
+버전: wav2txt 0.1.0 (커밋 01bc8a3)
 플랫폼: darwin arm64 · Python 3.12.11 · torch 2.15.0
 장치: Apple GPU (MPS, bf16)
 오디오 변환: afconvert (/usr/bin/afconvert) → WAV 외 형식(m4a·mp3 등)도 받습니다
