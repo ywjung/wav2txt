@@ -206,10 +206,10 @@ def test_source_commit_marks_uncommitted_changes(tmp_path):
 
 
 def doctor_lines(**kwargs):
-    from wav2txt.cli import doctor
+    from wav2txt.cli import build_parser, doctor
 
     lines = []
-    code = doctor(argparse.Namespace(**{"device": "cpu", "terms": None, **kwargs}), out=lines.append)
+    code = doctor(argparse.Namespace(**{**vars(build_parser().parse_args(["--doctor"])), "device": "cpu", **kwargs}), out=lines.append)
     return code, "\n".join(lines)
 
 

@@ -37,6 +37,7 @@ import numpy as np
 from wav2txt.audio import SAMPLE_RATE
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 from wav2txt.pipeline import JobCancelled
+from wav2txt.summary import Summarizer, SummaryCancelled, SummaryError, add_summary_options
 
 MAX_UPLOAD_BYTES = 4 * 1024**3  # 4 GiB: WAV 파일 형식의 최대 크기 (44.1kHz 스테레오 16비트로 약 6시간)
 UPLOAD_READ_BYTES = 8 * 1024**2  # 올린 파일을 이만큼씩 받아 임시 파일에 쓴다(메모리에 통째로 두지 않음)
@@ -44,6 +45,9 @@ MAX_JOBS_KEPT = 20  # 끝난 작업 기록을 이만큼 들고 있는다 (기다
 MAX_PENDING_JOBS = 3  # 차례를 기다리거나 도는 파일 변환 작업의 최대 개수 (3시간 파일이면 변환 하나에 약 5분)
 MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양 (16kHz float32로 약 4분)
 MAX_TERMS_BYTES = 16 * 1024**2  # 용어 사전 저장 요청의 최대 크기 (항목 2만 개가 약 2MB다. 1MB였을 때는 1만 개쯤에서 저장이 막혔다)
+MAX_SUMMARY_BYTES = 4 * 1024**2  # 요약할 대본의 최대 크기 (3시간 녹음의 대본이 약 0.3MB)
+MAX_PENDING_SUMMARIES = 2  # 한꺼번에 만드는 요약 (창을 여러 개 열고 계속 눌러도 모델에 끝없이 쌓이지 않게)
+MAX_SUMMARIES_KEPT = 10  # 끝난 요약을 이만큼 들고 있는다
 MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 소리가 가장 오래 오지 않은 것을 버린다)
 # 끝난 마이크 녹음 소리를 들고 있을 개수 (하나가 4시간이면 int16으로 약 460MB). 받다가 연결이 끊기면 다시 받을 수 있게 둔다.
 # 동시에 녹음할 수 있는 만큼 둬야, 비슷한 때 끝난 두 녹음 가운데 먼저 끝난 쪽이 받기 전에 사라지지 않는다
@@ -97,6 +101,26 @@ class Job:
             "error": self.error,
             "lines": self.lines if self.status in ("cancelled", "error") else None,
         }
+
+
+@dataclass
+class SummaryJob:
+    id: str
+    model: str
+    status: str = "running"  # running → done | error | cancelled
+    text: str = ""  # 지금까지 쓴 글
+    error: str | None = None
+    created: float = field(default_factory=time.time)
+    finished: float | None = None
+    cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def to_json(self) -> dict[str, Any]:
+        elapsed = round((self.finished or time.time()) - self.created, 1)
+        return {"id": self.id, "model": self.model, "status": self.status, "text": self.text, "error": self.error, "elapsed": elapsed}
+
+
+class TooBusy(ValueError):
+    """이미 하고 있는 일이 많아 더 받을 수 없다."""
 
 
 def _int_or_none(value: str | None) -> int | None:
@@ -219,12 +243,15 @@ class App:
     """작업 목록과 파이프라인을 들고 있는 서버 상태."""
 
     def __init__(
-        self, pipeline: PipelineLike, info: dict[str, Any], testsets_dir: Path | None = None, terms: Any = None
+        self, pipeline: PipelineLike, info: dict[str, Any], testsets_dir: Path | None = None, terms: Any = None,
+        summarizer: Summarizer | None = None,
     ) -> None:
         self.pipeline = pipeline
         self.info = info
         self.testsets_dir = testsets_dir
         self.terms = terms  # TermsStore. 없으면(--terms none) 용어를 고치지 않고 화면에서도 관리하지 않는다
+        self.summarizer = summarizer  # 없으면 화면에 요약 칸이 나오지 않는다
+        self.summaries: OrderedDict[str, SummaryJob] = OrderedDict()
         self.model_status = "loading"
         self.model_error: str | None = None
         self.jobs: OrderedDict[str, Job] = OrderedDict()
@@ -308,6 +335,60 @@ class App:
         if job is not None and job.raw is not None and job.result is not None:
             job.use_terms = wants_terms(query, default=job.use_terms)
             job.result = self._corrected(job.raw, job.use_terms)
+        return job
+
+    # ---------- 요약 ----------
+    def summary_state(self) -> dict[str, Any]:
+        """화면에 보일 요약 설정: 기본 모델과, 지금 이 컴퓨터의 Ollama에서 고를 수 있는 모델들."""
+        if self.summarizer is None:
+            return {"available": False, "model": None, "models": [], "error": None}
+        models, error = [], None
+        try:
+            models = self.summarizer.models()
+        except SummaryError as err:
+            error = str(err)
+        return {"available": True, "model": self.summarizer.model, "models": models, "error": error}
+
+    def start_summary(self, transcript: str, model: str | None) -> SummaryJob:
+        """대본을 요약하기 시작한다. 화면이 보고 있는 대본(바꾼 화자 이름과 고친 용어가 든 TXT)을 그대로 받는다."""
+        if self.summarizer is None:
+            raise ValueError("요약을 쓰지 않는 서버입니다")
+        if not transcript.strip():
+            raise ValueError("요약할 말이 없습니다")
+        with self._jobs_lock:
+            running = sum(1 for s in self.summaries.values() if s.status == "running")
+            if running >= MAX_PENDING_SUMMARIES:
+                raise TooBusy(f"이미 요약을 {running}개 만들고 있습니다. 끝나거나 멈춘 뒤에 다시 하세요")
+            job = SummaryJob(id=uuid.uuid4().hex[:12], model=model or self.summarizer.model)
+            self.summaries[job.id] = job
+            done = [i for i, s in self.summaries.items() if s.status != "running"]
+            for old in done[: max(0, len(self.summaries) - MAX_SUMMARIES_KEPT)]:
+                del self.summaries[old]
+        threading.Thread(target=self._summarize, args=(job, transcript), daemon=True).start()
+        return job
+
+    def _summarize(self, job: SummaryJob, transcript: str) -> None:
+        def show(text: str) -> None:
+            job.text = text
+
+        status = "error"
+        try:
+            job.text = self.summarizer.summarize(transcript, job.model, on_text=show, cancel=job.cancel)
+            status = "done"
+        except SummaryCancelled:
+            status = "cancelled"
+        except SummaryError as err:
+            job.error = str(err)
+        except Exception as err:  # noqa: BLE001  까닭을 화면에 보여 준다
+            job.error = f"{type(err).__name__}: {err}"
+        finally:
+            job.finished = time.time()
+            job.status = status  # 화면이 끝난 것을 본 순간 글과 까닭도 있게 맨 나중에 적는다
+
+    def cancel_summary(self, summary_id: str) -> SummaryJob | None:
+        job = self.summaries.get(summary_id)
+        if job is not None:
+            job.cancel.set()
         return job
 
     def testset_audio(self, name: str) -> Path | None:
@@ -506,10 +587,10 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
         server_version = "wav2txt-ui"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # 진행 상황 조회(GET /api/jobs/<id>)와 마이크 소리(POST /api/live/<id>/audio) 로그는 너무 많아 생략한다.
+            # 진행 상황 조회(GET /api/jobs/<id>, /api/summary/<id>)와 마이크 소리(POST /api/live/<id>/audio) 로그는 너무 많아 생략한다.
             # send_error()는 args에 HTTPStatus를 넘기므로 문자열로 바꿔서 확인한다.
             line = str(args[0]) if args else ""
-            if "/api/jobs/" in line or ("/api/live/" in line and "/audio" in line):
+            if "/api/jobs/" in line or "/api/summary/" in line or ("/api/live/" in line and "/audio" in line):
                 return
             sys.stderr.write(f"[ui] {format % args}\n")
 
@@ -582,6 +663,10 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 )
             elif path == "/api/terms":
                 self._json(HTTPStatus.OK, app.terms_state(editable))
+            elif path == "/api/summary":
+                self._json(HTTPStatus.OK, app.summary_state())
+            elif path.startswith("/api/summary/"):
+                self._summary_json(HTTPStatus.OK, app.summaries.get(path.rsplit("/", 1)[-1]))
             elif path == "/api/testsets":
                 self._json(HTTPStatus.OK, {"testsets": list_testsets(app.testsets_dir)})
             elif path.startswith("/api/testsets/") and path.endswith("/audio.wav"):
@@ -616,7 +701,13 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             if url.path == "/api/terms":
                 self._save_terms()
                 return
+            if url.path == "/api/summary":
+                self._start_summary(parse_qs(url.query))
+                return
             parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms"]
+            if len(parts) == 5 and parts[2] == "summary" and parts[4] == "cancel":
+                self._summary_json(HTTPStatus.ACCEPTED, app.cancel_summary(parts[3]))
+                return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "terms":
                 try:
                     job = app.reapply_terms(parts[3], parse_qs(url.query))
@@ -703,6 +794,27 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             except ValueError as err:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
 
+        def _summary_json(self, status: int, job: SummaryJob | None) -> None:
+            if job is None:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "요약을 찾을 수 없습니다"})
+            else:
+                self._json(status, job.to_json())
+
+        def _start_summary(self, query: dict[str, list[str]]) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_SUMMARY_BYTES:
+                self._too_large(length, "요약할 대본이 너무 깁니다 (최대 4MB)")
+                return
+            body = self.rfile.read(length) if length > 0 else b""
+            try:
+                self._summary_json(HTTPStatus.ACCEPTED, app.start_summary(body.decode("utf-8"), query.get("model", [None])[0]))
+            except TooBusy as err:
+                self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": str(err)})
+            except UnicodeDecodeError:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": "대본의 글자를 읽을 수 없습니다 (UTF-8이 아님)"})
+            except ValueError as err:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
+
         def _live(self, url: Any) -> None:
             parts = url.path.split("/")  # ["", "api", "live", <id>, <action>]
             query = parse_qs(url.query)
@@ -757,6 +869,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--terms", help="업무 용어 교정 사전 파일 (기본: $WAV2TXT_TERMS 또는 모델 폴더 옆 terms.txt, 쓰지 않으려면 none)"
     )
+    add_summary_options(parser)
     args = parser.parse_args(argv)
 
     block_network()  # 외부로 나가는 연결 시도 차단 (서버의 접속 받기는 영향 없음)
@@ -765,6 +878,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         paths = find_models(model_dir)
     except ModelsNotFoundError as err:
+        print(err, file=sys.stderr)
+        return 2
+
+    try:
+        summarizer = Summarizer(args.ollama_url, args.summary_model)
+    except SummaryError as err:
         print(err, file=sys.stderr)
         return 2
 
@@ -801,7 +920,7 @@ def main(argv: list[str] | None = None) -> int:
         + (f" · 용어 사전 {len(terms)}개: {terms.source}" if terms else ""),
         file=sys.stderr,
     )
-    app = App(pipeline, info, testsets_dir, store)
+    app = App(pipeline, info, testsets_dir, store, summarizer)
     if testsets_dir is not None:
         print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)
 

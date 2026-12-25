@@ -885,7 +885,7 @@ def test_port_in_use_is_explained(monkeypatch, capsys, tmp_path):
 @pytest.mark.parametrize(
     "limit, path, message",
     [("MAX_LIVE_CHUNK_BYTES", "/api/live/{live}/audio", "너무 깁니다"), ("MAX_UPLOAD_BYTES", "/api/jobs", "너무 큽니다"),
-     ("MAX_TERMS_BYTES", "/api/terms", "너무 큽니다")],
+     ("MAX_TERMS_BYTES", "/api/terms", "너무 큽니다"), ("MAX_SUMMARY_BYTES", "/api/summary", "너무 깁니다")],
 )
 def test_too_large_request_still_gets_an_answer(server, monkeypatch, limit, path, message):
     # 본문을 읽지 않고 답하면 연결이 끊겨 브라우저가 까닭을 모른다. 마이크는 연결 실패로 보고 점점 커지는 소리를 끝없이 다시 보냈다
@@ -934,3 +934,91 @@ def test_waiting_uploads_are_removed_when_the_server_stops(sig, monkeypatch, tmp
         assert signal.getsignal(signal.SIGTERM) == previous
     finally:
         fake.gate.set()
+
+
+# ---------------------------------------------------------------- 요약
+
+
+@pytest.fixture
+def summary_server(ollama):
+    from wav2txt.summary import Summarizer
+
+    app = App(FakePipeline(), {}, summarizer=Summarizer(ollama.url))
+    app.preload()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_port}", ollama
+    httpd.shutdown()
+    httpd.server_close()
+
+
+TRANSCRIPT = "[00:00:00 - 00:00:02] 고객: 금요일에 받을게요\n"
+
+
+def start_summary(base, text=TRANSCRIPT, query="", **kwargs):
+    status, body = request(f"{base}/api/summary{query}", data=text.encode("utf-8"), **kwargs)
+    return status, json.loads(body)
+
+
+def wait_summary(base, summary_id, until=lambda s: s["status"] != "running"):
+    for _ in range(200):
+        summary = json.loads(request(f"{base}/api/summary/{summary_id}")[1])
+        if until(summary):
+            return summary
+        time.sleep(0.02)
+    raise AssertionError(summary)
+
+
+def test_summary_roundtrip(summary_server):
+    base, ollama = summary_server
+    state = json.loads(request(base + "/api/summary")[1])
+    assert state == {"available": True, "model": "qwen3.8:27b-mlx", "models": ["qwen3.8:27b-mlx", "small:latest"], "error": None}
+    status, started = start_summary(base, query="?model=small:latest")
+    assert status == 202
+    done = wait_summary(base, started["id"])
+    assert done["status"] == "done" and done["model"] == "small:latest" and "납품은 금요일" in done["text"]
+    assert ollama.chats[0]["model"] == "small:latest" and "고객: 금요일에 받을게요" in ollama.chats[0]["messages"][-1]["content"]
+
+
+def test_summary_text_is_shown_while_it_is_written_and_can_be_stopped(summary_server):
+    base, ollama = summary_server
+    ollama.gate = threading.Event()
+    first = start_summary(base)[1]["id"]
+    assert wait_summary(base, first, until=lambda s: s["text"])["status"] == "running"
+    second = start_summary(base)[1]["id"]
+    status, refused = start_summary(base)  # 창을 여러 개 열고 계속 눌러도 모델에 끝없이 쌓이지 않게
+    assert status == 429 and "요약" in refused["error"]
+    for summary_id in (first, second):
+        assert request(f"{base}/api/summary/{summary_id}/cancel", data=b"")[0] == 202
+        assert wait_summary(base, summary_id)["status"] == "cancelled"
+    assert ollama.hung_up.wait(3)
+    assert start_summary(base)[0] == 202
+
+
+def test_summary_problems_are_explained(summary_server):
+    base, ollama = summary_server
+    failed = wait_summary(base, start_summary(base, query="?model=big:cloud")[1]["id"])
+    assert failed["status"] == "error" and "인터넷" in failed["error"] and ollama.chats == []
+    assert start_summary(base, text=" ")[0] == 400
+    assert request(base + "/api/summary", data=b"\xff\xfe")[0] == 400
+    assert request(base + "/api/summary/nope")[0] == 404
+    assert request(base + "/api/summary/nope/cancel", data=b"")[0] == 404
+    assert start_summary(base, headers={"Origin": "http://evil.example"})[0] == 403  # 다른 사이트가 모델을 몰래 돌리지 못하게
+    ollama.close()
+    state = json.loads(request(base + "/api/summary")[1])
+    assert state["available"] and state["models"] == [] and "Ollama를 켠 뒤" in state["error"]
+
+
+def test_server_without_a_summarizer_offers_none(server):
+    base, _ = server
+    assert json.loads(request(base + "/api/summary")[1])["available"] is False
+    assert start_summary(base)[0] == 400
+
+
+def test_wrong_ollama_address_stops_the_server_before_loading(monkeypatch, capsys, tmp_path):
+    from wav2txt.ui import server as ui
+
+    monkeypatch.setattr(ui, "block_network", lambda: None)
+    monkeypatch.setattr(ui, "find_models", lambda *a: object())
+    assert ui.main(["--ollama-url", "http://192.168.0.5:11434", "--no-browser", "--model-dir", str(tmp_path)]) == 2
+    assert "이 컴퓨터(127.0.0.1)의 Ollama만" in capsys.readouterr().err

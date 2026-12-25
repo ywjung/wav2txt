@@ -6,6 +6,7 @@ transformers, huggingface_hub, pyannote가 불리기 전에 오프라인 설정�
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import socket
 import sys
@@ -42,13 +43,28 @@ class NetworkBlockedError(ConnectionError):
 
 _INET_FAMILIES = {socket.AF_INET, socket.AF_INET6}
 _blocked = False
+_allowed_local: set[tuple[str, int]] = set()
+
+
+def allow_local(host: str, port: int) -> None:
+    """네트워크를 막은 뒤에도 이 컴퓨터 안의 주소 하나에는 연결할 수 있게 한다 (요약에 쓰는 Ollama).
+
+    host는 127.0.0.1 같은 숫자 주소여야 한다. 다른 컴퓨터의 주소나 이름이면 ValueError.
+    """
+    if not ipaddress.ip_address(host).is_loopback:
+        raise ValueError(f"이 컴퓨터의 주소가 아닙니다: {host}")
+    _allowed_local.add((host, port))
+
+
+def _is_allowed(address: object) -> bool:
+    return isinstance(address, tuple) and address[:2] in _allowed_local
 
 
 def block_network(attempts: list[str] | None = None) -> None:
     """이 프로세스의 인터넷(IPv4/IPv6) 연결 시도를 모두 막는다.
 
     오프라인 환경에서 라이브러리가 몰래 접속을 시도하면 타임아웃까지 멈추는 대신 즉시 실패하게 한다.
-    `attempts` 리스트를 주면 시도한 주소를 기록한다 (테스트용). 로컬 IPC(AF_UNIX)는 막지 않는다.
+    `attempts` 리스트를 주면 시도한 주소를 기록한다 (테스트용). 로컬 IPC(AF_UNIX)와 allow_local()로 연 주소는 막지 않는다.
     """
     global _blocked
     if _blocked:
@@ -57,6 +73,7 @@ def block_network(attempts: list[str] | None = None) -> None:
 
     original_connect = socket.socket.connect
     original_connect_ex = socket.socket.connect_ex
+    original_getaddrinfo = socket.getaddrinfo
 
     def refuse(target: object) -> NetworkBlockedError:
         if attempts is not None:
@@ -66,16 +83,18 @@ def block_network(attempts: list[str] | None = None) -> None:
         return NetworkBlockedError(f"오프라인 모드: 네트워크 연결이 차단되었습니다 ({target!r})")
 
     def guarded_connect(self: socket.socket, address: object) -> None:
-        if self.family in _INET_FAMILIES:
+        if self.family in _INET_FAMILIES and not _is_allowed(address):
             raise refuse(address)
         original_connect(self, address)  # type: ignore[arg-type]
 
     def guarded_connect_ex(self: socket.socket, address: object) -> int:
-        if self.family in _INET_FAMILIES:
+        if self.family in _INET_FAMILIES and not _is_allowed(address):
             raise refuse(address)
         return original_connect_ex(self, address)  # type: ignore[arg-type]
 
-    def guarded_getaddrinfo(host: object, *args: object, **kwargs: object) -> list:
+    def guarded_getaddrinfo(host: object, port: object = None, *args: object, **kwargs: object) -> list:
+        if _is_allowed((host, port)):
+            return original_getaddrinfo(host, port, *args, **kwargs)  # type: ignore[arg-type]
         raise refuse(host)
 
     socket.socket.connect = guarded_connect  # type: ignore[method-assign]

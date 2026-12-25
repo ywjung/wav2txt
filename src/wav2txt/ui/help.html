@@ -195,6 +195,7 @@
       <li><a href="#flow">녹음이 대본이 되는 길</a></li>
       <li><a href="#start">처음 쓰는 순서</a></li>
       <li><a href="#result">결과 다루기</a></li>
+      <li><a href="#summary">요약하기</a></li>
       <li><a href="#speakers">화자 수 고르기</a></li>
       <li><a href="#mic">마이크로 녹음하기</a></li>
       <li><a href="#terms">용어 사전</a></li>
@@ -292,7 +293,7 @@
         <div class="fig">
           <svg viewBox="0 0 880 470" role="img" aria-labelledby="f2t f2d">
             <title id="f2t">변환 화면 구성</title>
-            <desc id="f2d">왼쪽에 파일 칸, 녹음 단추, 옵션, 변환 시작 단추가 있고 오른쪽에 통계, 재생 막대, 타임라인, 화자 이름, 대본, TXT 단추가 있다. 번호는 아래 설명과 짝을 이룬다.</desc>
+            <desc id="f2d">왼쪽에 파일 칸, 녹음 단추, 옵션, 변환 시작 단추가 있고 오른쪽에 통계, 요약, 재생 막대, 타임라인, 화자 이름, 대본, TXT 단추가 있다. 번호는 아래 설명과 짝을 이룬다.</desc>
             <rect class="scr" x="16" y="16" width="848" height="438" rx="12"/>
             <path class="pan" d="M16,56 V28 a12,12 0 0 1 12,-12 H852 a12,12 0 0 1 12,12 V56 Z"/>
             <text class="t" x="34" y="41">wav2txt</text>
@@ -327,6 +328,11 @@
               <rect class="cell" x="656" y="86" width="83" height="40" rx="6"/><text class="m s" x="664" y="102">화자</text><text class="s" x="664" y="118" font-weight="700">2명</text>
               <rect class="cell" x="747" y="86" width="83" height="40" rx="6"/><text class="m s" x="755" y="102">발화 / 단어</text><text class="s" x="755" y="118" font-weight="700">17 / 268</text>
             </g>
+            <rect class="cell" x="292" y="136" width="540" height="32" rx="6"/>
+            <text class="s" x="306" y="156" font-weight="700">요약</text><text class="m s" x="338" y="156">대본을 요약합니다</text>
+            <rect class="inp" x="616" y="142" width="132" height="20" rx="5"/><text class="s" x="624" y="156">qwen3.8:27b-mlx</text>
+            <rect class="pri" x="756" y="142" width="68" height="20" rx="5"/><text class="s mid on-pri" x="790" y="156">요약하기</text>
+            <g transform="translate(0 40)">
             <rect class="inp" x="292" y="138" width="540" height="26" rx="13"/>
             <path d="M306,145 L316,151 L306,157 Z" fill="var(--text)"/>
             <line x1="328" y1="151" x2="816" y2="151" stroke="var(--line-strong)" stroke-width="3" stroke-linecap="round"/>
@@ -342,13 +348,13 @@
             <rect class="inp" x="750" y="218" width="82" height="22" rx="5"/><text class="s mid" x="791" y="233">TXT 다운로드</text>
 
             <line class="rule" x1="292" y1="250" x2="832" y2="250"/><line class="rule" x1="292" y1="296" x2="832" y2="296"/>
-            <line class="rule" x1="292" y1="342" x2="832" y2="342"/><line class="rule" x1="292" y1="388" x2="832" y2="388"/>
+            <line class="rule" x1="292" y1="342" x2="832" y2="342"/>
             <g class="num-t">
               <text class="m s" x="292" y="277">00:00 – 00:04</text><text class="s n1" x="376" y="277">화자2</text>
               <text x="428" y="278">안녕하세요,</text><rect class="hl" x="500" y="263" width="34" height="21" rx="4"/><text class="on-hl" x="504" y="278">견적</text><text x="540" y="278">요청 방법을 여쭤보려고요</text>
               <text class="m s" x="292" y="323">00:04 – 00:07</text><text class="s n0" x="376" y="323">화자1</text><text x="428" y="324">네, 어떤 물품을 찾으시나요?</text>
               <text class="m s" x="292" y="369">00:07 – 00:10</text><text class="s n1" x="376" y="369">화자2</text><text x="428" y="370">사무용 의자 스무 개입니다</text>
-              <text class="m s" x="292" y="415">00:10 – 00:12</text><text class="s n0" x="376" y="415">화자1</text><text x="428" y="416">확인해 보겠습니다</text>
+            </g>
             </g>
 
             <g class="num"><circle cx="46" cy="104" r="10"/><text x="46" y="108">1</text></g>
@@ -356,11 +362,12 @@
             <g class="num"><circle cx="46" cy="282" r="10"/><text x="46" y="286">3</text></g>
             <g class="num"><circle cx="46" cy="382" r="10"/><text x="46" y="386">4</text></g>
             <g class="num"><circle cx="286" cy="82" r="10"/><text x="286" y="86">5</text></g>
-            <g class="num"><circle cx="292" cy="138" r="10"/><text x="292" y="142">6</text></g>
-            <g class="num"><circle cx="286" cy="229" r="10"/><text x="286" y="233">7</text></g>
-            <g class="num"><circle cx="414" cy="264" r="10"/><text x="414" y="268">8</text></g>
-            <g class="num"><circle cx="676" cy="218" r="10"/><text x="676" y="222">9</text></g>
-            <g class="num"><circle cx="628" cy="26" r="10"/><text x="628" y="30">10</text></g>
+            <g class="num"><circle cx="286" cy="152" r="10"/><text x="286" y="156">6</text></g>
+            <g class="num"><circle cx="292" cy="178" r="10"/><text x="292" y="182">7</text></g>
+            <g class="num"><circle cx="286" cy="269" r="10"/><text x="286" y="273">8</text></g>
+            <g class="num"><circle cx="414" cy="304" r="10"/><text x="414" y="308">9</text></g>
+            <g class="num"><circle cx="676" cy="258" r="10"/><text x="676" y="262">10</text></g>
+            <g class="num"><circle cx="628" cy="26" r="10"/><text x="628" y="30">11</text></g>
           </svg>
         </div>
       </figure>
@@ -370,6 +377,7 @@
         <li>옵션. 언어, 화자 수, 받아쓰기 방식("음", "어" 같은 군말을 둘지 뺄지)을 정하고, 용어 사전을 쓸지 고릅니다.</li>
         <li>변환 시작과 초기화.</li>
         <li>걸린 시간, 찾은 화자 수, 발화와 단어 수. 바로 위 알림 줄에 '완료'와 주의, 오류가 나옵니다.</li>
+        <li>요약. 이 컴퓨터의 Ollama 모델이 대본을 짧게 정리합니다. <a href="#summary">요약하기</a>를 보세요.</li>
         <li>재생 막대와 화자별 타임라인. 타임라인을 누르면 그 시각으로 갑니다.</li>
         <li>화자 이름. 누르면 바꿀 수 있고 TXT에도 반영됩니다.</li>
         <li>대본. 단어나 시각을 누르면 그 자리부터 재생합니다.</li>
@@ -393,6 +401,46 @@
       </div>
       <p>"동시 발화"는 그 줄에서 다른 사람이 1초 이상 함께 말했다는 표시입니다. 받아쓰기는 겹친 소리에서 주로 한 사람 말만 적으므로, 함께 말한 사람의 말은 그 줄에서 빠졌을 수 있습니다.</p>
       <p>페이지를 닫거나 새로 고치면 결과가 사라집니다. 필요한 대본은 TXT 다운로드로 먼저 받아 두세요.</p>
+    </section>
+
+    <section id="summary">
+      <h2>요약하기</h2>
+      <p>결과가 나오면 대본 위의 "요약하기"를 누르세요. 이 컴퓨터에 설치된 Ollama 모델이 대본을 읽고 세 부분으로 정리합니다. 대본은 인터넷으로 나가지 않습니다.</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 880 210" role="img" aria-labelledby="f8t f8d">
+            <title id="f8t">대본이 요약이 되는 방법</title>
+            <desc id="f8d">화면에 보이는 대본을 이 컴퓨터의 Ollama 모델이 읽고 한눈에 보기, 주요 내용, 결정과 할 일로 정리한다.</desc>
+            <rect class="box" x="16" y="20" width="270" height="170" rx="10"/>
+            <text class="t" x="32" y="46">지금 보이는 대본</text>
+            <text class="m s" x="32" y="64">바꾼 화자 이름과 고친 용어까지 그대로</text>
+            <line class="rule" x1="32" y1="76" x2="270" y2="76"/>
+            <text x="32" y="100"><tspan class="n1">고객</tspan><tspan dx="8">의자 스무 개가 필요해요</tspan></text>
+            <text x="32" y="126"><tspan class="n0">상담원</tspan><tspan dx="8">언제까지 받으셔야 하나요?</tspan></text>
+            <text x="32" y="152"><tspan class="n1">고객</tspan><tspan dx="8">금요일까지요</tspan></text>
+            <text x="32" y="178"><tspan class="n0">상담원</tspan><tspan dx="8">오늘 견적을 보내 드릴게요</tspan></text>
+            <path class="arrow" marker-end="url(#ah)" d="M286,105 L322,105"/>
+            <rect class="chip" x="326" y="62" width="188" height="86" rx="10"/>
+            <text class="t mid" x="420" y="94">Ollama 모델</text><text class="m mid" x="420" y="114">qwen3.8:27b-mlx</text><text class="m s mid" x="420" y="134">이 컴퓨터 안에서 실행</text>
+            <path class="arrow" marker-end="url(#ah)" d="M514,105 L550,105"/>
+            <rect class="box" x="554" y="20" width="310" height="170" rx="10"/>
+            <text class="fix" x="570" y="46">한눈에 보기</text><text x="570" y="66">의자 20개 견적을 요청한 통화임</text>
+            <text class="fix" x="570" y="96">주요 내용</text><text x="570" y="116">• 고객이 금요일까지 받기를 원함</text>
+            <text class="fix" x="570" y="146">결정과 할 일</text><text x="570" y="166">• 상담원이 오늘 견적을 보내기로 함</text>
+          </svg>
+        </div>
+      </figure>
+      <h3>처음 한 번 준비하기</h3>
+      <p>요약은 골라 쓰는 기능입니다. 준비하지 않아도 변환은 그대로 됩니다. Ollama(ollama.com)를 따로 설치하고, 인터넷이 될 때 터미널에서 모델을 받습니다. 기본 모델은 약 18GB이고 Apple silicon Mac용입니다.</p>
+<pre><code>ollama pull qwen3.8:27b-mlx</code></pre>
+      <h3>모델 고르기</h3>
+      <p>요약하기 옆 목록에 이 컴퓨터의 Ollama에 설치된 모델이 나옵니다. 고른 모델은 이 브라우저가 기억합니다. 인터넷 서버에서 도는 모델(이름에 cloud가 붙은 것)은 대본을 밖으로 보내므로 목록에 넣지 않습니다.</p>
+      <ul>
+        <li>모델이 쓴 글이라 틀리거나 빠진 내용이 있을 수 있습니다. 숫자, 날짜, 약속은 대본에서 확인하세요.</li>
+        <li>글은 쓰는 대로 나오고, "요약 멈추기"를 누르면 모델도 바로 멈춥니다. M4 Max에서 1분 통화는 5~10초, 30분 회의는 1분쯤 걸렸습니다.</li>
+        <li>화자 이름이나 용어를 먼저 고치고 요약하면 요약에도 그대로 쓰입니다. 요약한 뒤에 고치면 다시 요약하라고 알려 줍니다.</li>
+        <li>요약도 페이지를 새로 고치면 사라집니다. "요약 다운로드"를 누르면 <code>이름.요약.txt</code>로 받습니다.</li>
+      </ul>
     </section>
 
     <section id="speakers">
@@ -555,19 +603,21 @@
 
     <section id="offline">
       <h2>오프라인 동작</h2>
-      <p>녹음과 대본은 이 컴퓨터 밖으로 나가지 않습니다. 프로그램은 실행할 때 바깥으로 나가는 네트워크 연결을 막아 두고, 모델도 이 컴퓨터의 폴더에서 읽습니다. 화면 위의 "오프라인 모드" 표시가 그 상태를 뜻합니다.</p>
+      <p>녹음과 대본은 이 컴퓨터 밖으로 나가지 않습니다. 프로그램은 실행할 때 바깥으로 나가는 네트워크 연결을 막아 두고, 모델도 이 컴퓨터의 폴더에서 읽습니다. 화면 위의 "오프라인 모드" 표시가 그 상태를 뜻합니다. 요약할 때만 이 컴퓨터에서 도는 Ollama에 연결하고, 다른 컴퓨터의 주소는 받지 않습니다.</p>
       <figure>
         <div class="fig">
-          <svg viewBox="0 0 880 200" role="img" aria-labelledby="f7t f7d">
+          <svg viewBox="0 0 880 290" role="img" aria-labelledby="f7t f7d">
             <title id="f7t">이 컴퓨터 안에서만 동작</title>
-            <desc id="f7d">브라우저와 wav2txt 서버, 모델 폴더가 모두 이 컴퓨터 안에 있고 인터넷으로 나가는 연결은 막혀 있다.</desc>
-            <rect class="box" x="16" y="16" width="620" height="168" rx="14"/>
+            <desc id="f7d">브라우저와 wav2txt 서버, 모델 폴더, 요약할 때만 쓰는 Ollama가 모두 이 컴퓨터 안에 있고 인터넷으로 나가는 연결은 막혀 있다.</desc>
+            <rect class="box" x="16" y="16" width="620" height="258" rx="14"/>
             <text class="m" x="36" y="44">이 컴퓨터</text>
             <rect class="chip" x="36" y="64" width="160" height="88" rx="10"/><text class="t mid" x="116" y="102">브라우저</text><text class="m mid" x="116" y="124">변환 화면, 도움말</text>
             <rect class="chip" x="256" y="64" width="160" height="88" rx="10"/><text class="t mid" x="336" y="102">wav2txt 서버</text><text class="m mid num-t" x="336" y="124">127.0.0.1:7860</text>
             <rect class="chip" x="456" y="64" width="160" height="88" rx="10"/><text class="t mid" x="536" y="102">모델 폴더</text><text class="m mid" x="536" y="124">받아쓰기, 화자 분리</text>
             <path class="arrow" marker-end="url(#ah)" marker-start="url(#ah)" d="M200,108 L252,108"/>
             <path class="arrow" marker-end="url(#ah)" d="M452,108 L420,108"/>
+            <rect class="chip" x="256" y="188" width="360" height="66" rx="10"/><text class="t mid" x="436" y="216">Ollama</text><text class="m mid num-t" x="436" y="238">요약할 때만 씀, 127.0.0.1:11434</text>
+            <path class="arrow" marker-end="url(#ah)" marker-start="url(#ah)" d="M336,156 L336,184"/>
             <rect class="dash" x="720" y="64" width="144" height="88" rx="10"/><text class="t mid" x="792" y="102">인터넷</text><text class="m mid" x="792" y="124">연결하지 않음</text>
             <line class="dash" x1="636" y1="108" x2="720" y2="108"/>
             <line class="cross" x1="670" y1="100" x2="686" y2="116"/><line class="cross" x1="686" y1="100" x2="670" y2="116"/>
@@ -586,7 +636,10 @@
           <tr><td>말한 사람이 2명이라고 알려 주기</td><td><code>~/wav2txt/bin/wav2txt 통화.m4a --num-speakers 2</code></td></tr>
           <tr><td>먼저 말한 순서대로 이름 붙이기</td><td><code>~/wav2txt/bin/wav2txt 통화.wav --speaker-names 상담원,고객</code></td></tr>
           <tr><td>폴더 안의 녹음을 모두 변환하기</td><td><code>~/wav2txt/bin/wav2txt 녹음폴더/ -o 대본폴더/</code></td></tr>
-          <tr><td>장치, 모델, 용어 사전, 오프라인 설정 점검하기</td><td><code>~/wav2txt/bin/wav2txt --doctor</code></td></tr>
+          <tr><td>변환하고 요약(<code>회의.요약.txt</code>)도 만들기</td><td><code>~/wav2txt/bin/wav2txt 회의.wav --summary</code></td></tr>
+          <tr><td>이미 있는 대본 TXT를 요약만 하기</td><td><code>~/wav2txt/bin/wav2txt 회의.txt --summary</code></td></tr>
+          <tr><td>요약할 모델을 골라 화면 열기</td><td><code>~/wav2txt/bin/wav2txt-ui --summary-model qwen3.8:27b-mlx</code></td></tr>
+          <tr><td>장치, 모델, 용어 사전, 요약 모델, 오프라인 설정 점검하기</td><td><code>~/wav2txt/bin/wav2txt --doctor</code></td></tr>
           <tr><td>이 화면 열기</td><td><code>~/wav2txt/bin/wav2txt-ui</code></td></tr>
           <tr><td>모든 옵션 보기</td><td><code>~/wav2txt/bin/wav2txt --help</code></td></tr>
         </tbody>
@@ -607,6 +660,7 @@
           <tr><td>"녹음 시작"이 눌리지 않습니다</td><td>주소가 <code>127.0.0.1</code>이나 <code>localhost</code>인지, 브라우저 주소창의 사이트 설정에서 마이크가 허용돼 있는지 확인합니다.</td></tr>
           <tr><td>m4a나 mp3 파일을 고를 수 없습니다</td><td>변환 도구가 없는 컴퓨터에서는 WAV만 받습니다. Mac에는 기본으로 있고, Linux에는 ffmpeg가 설치돼 있어야 합니다.</td></tr>
           <tr><td>"모델 오류"나 "서버 연결 안 됨"이 보입니다</td><td>프로그램을 실행한 터미널 창이 켜져 있는지 봅니다. 터미널에서 <code>~/wav2txt/bin/wav2txt --doctor</code>를 실행하면 무엇이 빠졌는지 알려 줍니다.</td></tr>
+          <tr><td>요약 칸에 Ollama에 연결하지 못했다고 나옵니다</td><td>Ollama 앱을 켜고 "다시 확인"을 누릅니다. 모델이 없다고 나오면 인터넷이 될 때 <code>ollama pull qwen3.8:27b-mlx</code>로 받습니다.</td></tr>
           <tr><td>변환이 아주 오래 걸립니다</td><td>화면 맨 위에 "장치 cpu"라고 나오면 GPU 없이 도는 것입니다. Apple silicon Mac이나 NVIDIA GPU가 있는 컴퓨터에서 훨씬 빠릅니다.</td></tr>
           <tr><td>말소리를 찾지 못했다고 나옵니다</td><td>녹음이 비었거나 소리가 거의 없는 파일입니다. 다른 프로그램으로 재생해 소리가 들리는지 확인합니다.</td></tr>
           <tr><td>보던 결과가 사라졌습니다</td><td>페이지를 새로 고치면 결과가 지워집니다. 같은 파일을 다시 변환하고, 필요한 대본은 TXT로 받아 둡니다.</td></tr>
