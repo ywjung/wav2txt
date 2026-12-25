@@ -117,6 +117,12 @@ class Wav2TxtPipeline:
         return self.runtime.torch_device
 
     def load(self, progress: Progress = _noop) -> dict[str, float]:
+        """모델을 미리 불러온다. 그 사이에 온 작업은 다 불러올 때까지 기다린다(동시에 부르면 둘 다 망가진다)."""
+        with self._lock:
+            return self._load(progress)
+
+    def _load(self, progress: Progress = _noop) -> dict[str, float]:
+        """아직 없는 모델만 불러온다. self._lock을 잡고 부른다."""
         timings: dict[str, float] = {}
         if self._transcriber is None:
             from wav2txt.runtime import is_out_of_memory
@@ -145,7 +151,7 @@ class Wav2TxtPipeline:
 
     def run(self, audio: np.ndarray, options: Options = Options(), progress: Progress = _noop) -> Result:
         with self._lock:
-            timings = self.load(progress)
+            timings = self._load(progress)
             if len(audio) == 0:
                 return Result([], [], [], 0.0, timings)
             audio = boost_quiet(audio)
@@ -164,7 +170,7 @@ class Wav2TxtPipeline:
     def transcribe_chunk(self, audio: np.ndarray, options: Options = Options()) -> list[Word]:
         """마이크 실시간 받아쓰기: 짧은 조각 하나를 받아쓴다(단어 시간은 조각 시작 기준). 화자는 붙이지 않는다."""
         with self._lock:
-            self.load()
+            self._load()
             if len(audio) == 0:
                 return []
             _, words = self._transcriber.transcribe(
@@ -182,7 +188,7 @@ class Wav2TxtPipeline:
     ) -> Result:
         """이미 받아쓴 단어(마이크 실시간 받아쓰기)에 녹음 전체의 화자 분리로 화자를 붙인다."""
         with self._lock:
-            timings = {**self.load(progress), **(timings or {})}
+            timings = {**self._load(progress), **(timings or {})}
             if len(audio) == 0:
                 return Result([], [], [], 0.0, timings)
             return self._attribute(boost_quiet(audio), words, options, progress, timings)

@@ -1,5 +1,9 @@
 """Wav2TxtPipeline.run의 흐름을 실제 모델 없이 확인한다."""
 
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -154,3 +158,36 @@ def test_cancelling_during_diarization_still_stops_the_job():
 
     with pytest.raises(JobCancelled):
         run_with(lambda report: report("목소리 특징 추출 40%"), progress)
+
+
+def test_models_are_loaded_once_when_a_job_arrives_during_startup(monkeypatch):
+    """웹 화면은 시작하면서 모델을 미리 부른다. 그 사이에 온 변환이 같은 모델을 또 부르면 둘 다 망가진다."""
+    import wav2txt.diarize
+    import wav2txt.transcribe
+
+    built, loading, go_on = [], threading.Event(), threading.Event()
+
+    def slow_transcriber(*args):
+        built.append("받아쓰기")
+        loading.set()
+        assert go_on.wait(10)
+        return FakeTranscriber()
+
+    monkeypatch.setattr(wav2txt.transcribe, "Transcriber", slow_transcriber)
+    monkeypatch.setattr(wav2txt.diarize, "Diarizer", lambda *args: built.append("화자 분리") or FakeDiarizer())
+    pipeline = Wav2TxtPipeline(ModelPaths(asr=Path("asr"), diarization=Path("diarization")))
+    pipeline._runtime = SimpleNamespace(torch_device="cpu", torch_dtype=None)
+
+    results = []
+    startup = threading.Thread(target=pipeline.load, daemon=True)
+    job = threading.Thread(target=lambda: results.append(pipeline.run(np.zeros(0, dtype=np.float32))), daemon=True)
+    startup.start()
+    assert loading.wait(10)
+    job.start()
+    job.join(0.3)  # 모델을 다 부를 때까지 변환은 기다려야 한다
+    waited = job.is_alive()
+    go_on.set()
+    startup.join(10)
+    job.join(10)
+    assert built == ["받아쓰기", "화자 분리"]
+    assert waited and len(results) == 1
