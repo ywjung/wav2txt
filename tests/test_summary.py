@@ -27,6 +27,20 @@ def test_transcript_is_summarized_by_the_chosen_model(ollama):
     assert ollama.chats[1]["model"] == "small:latest"
 
 
+def test_model_is_told_who_speaks_in_the_transcript(ollama):
+    # 화자 분리가 두 사람을 하나로 묶은 대본에서 모델이 '화자2'를 지어냈다
+    def told(txt):
+        Summarizer(ollama.url).summarize(txt)
+        return ollama.chats[-1]["messages"][-1]["content"].split("</대본>")[1]
+
+    assert "화자는 상담원, 고객입니다" in told(TXT)
+    assert "화자는 상담원, 고객, 화자3입니다" in told(TXT.replace("(동시 발화: 상담원)", "(동시 발화: 상담원, 화자3)"))  # 겹쳐서만 말한 사람
+    for one in ("화자1", "화자 미확인"):
+        alone = told(f"[00:00:00 - 00:00:04] {one}: 세 시에 됩니까? 네, 됩니다.\n[00:00:09 - 00:00:11] {one}: 결론: 세 시로 함\n")
+        assert "화자 이름 없이" in alone and "결론" not in alone
+    assert "화자는" not in told("시각이 없는 다른 글\n장소: 본관")  # wav2txt가 만든 대본이 아니면 화자를 알 수 없다
+
+
 def test_long_transcript_is_never_cut_silently(ollama):
     # Ollama는 기본으로 넘치는 앞부분을 말없이 잘라 낸다. 자르지 말라고 하고, 필요한 만큼 자리를 달라고 한다
     long = "고객: " + "가" * 50_000
