@@ -406,6 +406,7 @@ uv run pytest -m integration -o addopts=""      # 실제 모델로 오프라인 
 - [docs/accuracy.md](docs/accuracy.md): 정확도를 재는 방법과 결과, 화자 보정 방법, 긴 녹음 측정
 - [claudedocs/implementation-plan.md](claudedocs/implementation-plan.md): 구현 기록(무엇을 왜 그렇게 만들었는지, 바꾼 순서대로)
 - [claudedocs/linux-cuda-plan.md](claudedocs/linux-cuda-plan.md): Linux NVIDIA GPU 서버 지원 계획과 남은 확인
+- [claudedocs/remote-vllm-plan.md](claudedocs/remote-vllm-plan.md): 받아쓰기만 원격 NVIDIA GPU 서버(vLLM)에 맡기는 계획 (아직 구현 전)
 - `licenses/`: 모델 출처 표시(`NOTICE.md`)와 라이선스 검토 예외(`allowlist.toml`)
 
 ### 다른 컴퓨터에서 개발 이어 가기
