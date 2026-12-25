@@ -31,11 +31,11 @@
     --warn-bg: light-dark(#fdf5e9, #2b2011); --warn-line: light-dark(#f0d6ae, #5e431c);
     --err-bg: light-dark(#fdeeee, #2d1515); --err-line: light-dark(#f2c1c1, #602828);
     /* 화자 색: 다크에서는 어두운 배경 위 글자로도 읽히도록 밝게 */
-    --spk0: light-dark(#2453d6, #7f9cff); --spk1: light-dark(#d63384, #f272b0);
-    --spk2: light-dark(#12855b, #45c890); --spk3: light-dark(#c76a00, #f0a245);
-    --spk4: light-dark(#7a3fd1, #ae8af2); --spk5: light-dark(#0b8aa3, #45c4dc);
-    --spk6: light-dark(#c62828, #ff7b7b); --spk7: light-dark(#5b7d12, #a5cc45);
-    --radius: 10px;
+    --spk0: light-dark(#2453d6, #7f9cff); --spk1: light-dark(#d02a7c, #f272b0);
+    --spk2: light-dark(#118158, #45c890); --spk3: light-dark(#ad5c00, #f0a245);
+    --spk4: light-dark(#7a3fd1, #ae8af2); --spk5: light-dark(#0a7c92, #45c4dc);
+    --spk6: light-dark(#c62828, #ff7b7b); --spk7: light-dark(#597b12, #a5cc45);
+    --radius: 10px; --lane-label: 72px;  /* 타임라인 화자 이름 칸: '화자 미확인'이 잘리지 않는 너비 */
     font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
   }
   * { box-sizing: border-box; }
@@ -55,19 +55,21 @@
   header .theme { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; flex: none; }
   header .theme select { width: auto; padding: 3px 6px; font-size: 12px; }
 
-  main { display: grid; grid-template-columns: 320px 1fr; gap: 20px; padding: 20px 24px; max-width: 1400px; margin: 0 auto; }
+  main { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 20px; padding: 20px 24px; max-width: 1400px; margin: 0 auto; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
   .panel h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
   aside { display: flex; flex-direction: column; gap: 16px; align-self: start; position: sticky; top: 72px; }
 
   .drop {
-    display: block;
+    display: block; position: relative;
     border: 1.5px dashed var(--line-strong); border-radius: var(--radius); padding: 22px 14px; text-align: center;
     color: var(--muted); cursor: pointer; transition: background .15s, border-color .15s;
   }
   .drop:hover, .drop.over { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
   .drop strong { display: block; color: var(--text); font-size: 14px; margin-bottom: 2px; word-break: break-all; }
-  .drop input { display: none; }
+  /* 파일 입력은 숨기지 않고 보이지만 않게 둔다: 탭 키로 닿고 Enter·Space로 파일 고르는 창이 열린다 */
+  .drop input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .drop:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   label.field { display: block; margin-bottom: 12px; }
   label.field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
@@ -90,8 +92,10 @@
   .testsets label.field { margin-bottom: 6px; }
   .hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
 
-  .status { margin-top: 12px; font-size: 13px; color: var(--muted); min-height: 20px; }
-  .status.err { color: var(--danger); white-space: pre-wrap; }
+  /* 알림 줄: 결과 칸 맨 위. 옵션 아래에 두면 노트북 화면에서 오류가 화면 밖에 떴다 */
+  .status { margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: var(--bg); font-size: 13px; color: var(--muted); }
+  .status:empty { display: none; }
+  .status.err { color: var(--danger); background: var(--err-bg); border: 1px solid var(--err-line); white-space: pre-wrap; }
   .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--spinner-track); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -128,11 +132,11 @@
 
   .timeline { position: relative; margin-bottom: 16px; user-select: none; }
   .lane { display: flex; align-items: center; height: 22px; margin-bottom: 4px; }
-  .lane .name { width: 56px; font-size: 12px; color: var(--muted); flex: none; }
+  .lane .name { width: var(--lane-label); font-size: 12px; color: var(--muted); flex: none; }
   .lane .track { position: relative; flex: 1; height: 100%; background: var(--bg); border-radius: 4px; cursor: pointer; overflow: hidden; }
   .seg { position: absolute; top: 3px; bottom: 3px; min-width: 2px; border-radius: 2px; opacity: .85; }
-  .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); pointer-events: none; margin-left: 56px; }
-  .axis { display: flex; justify-content: space-between; margin-left: 56px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); pointer-events: none; left: 0; margin-left: var(--lane-label); will-change: transform; }
+  .axis { display: flex; justify-content: space-between; margin-left: var(--lane-label); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
   .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
   .toolbar .spacer { flex: 1; }
@@ -146,13 +150,13 @@
   .lane .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 4px; }
 
   .transcript { max-height: calc(100vh - 380px); min-height: 240px; overflow-y: auto; border-top: 1px solid var(--line); }
-  .utt { display: grid; grid-template-columns: 76px 64px 1fr; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
+  .utt { display: grid; grid-template-columns: 76px 64px minmax(0, 1fr); gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
   .utt.current { background: var(--current-bg); border-left-color: var(--accent); }
   .utt .time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; padding-top: 2px; }
   .utt .time:hover { color: var(--accent); text-decoration: underline; }
-  .utt .who { font-size: 13px; font-weight: 700; padding-top: 1px; }
+  .utt .who { font-size: 13px; font-weight: 700; padding-top: 1px; overflow-wrap: anywhere; }
   .utt .text { font-size: 15px; line-height: 1.7; }
-  .utt .overlap { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; white-space: nowrap; cursor: help; }
+  .utt .overlap { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; cursor: help; display: inline-block; max-width: 100%; overflow-wrap: anywhere; line-height: 1.5; }
   .w { cursor: pointer; border-radius: 3px; padding: 0 1px; }
   .w:hover { background: var(--hover-bg); }
   .w.now { background: var(--now-bg); color: var(--now-text); }
@@ -179,7 +183,10 @@
   .kbd { font-size: 11px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
 
   /* 용어 사전 관리 창 */
-  header button { padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+  header button, header a.hbtn { padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+  header a.hbtn { border: 1px solid var(--line); border-radius: 7px; background: var(--input-bg); color: var(--text); text-decoration: none; line-height: 1.5; }
+  header a.hbtn:hover { border-color: var(--line-strong); }
+  .empty a { color: var(--accent); }
   dialog.terms { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / .25); }
   dialog.terms[open] { display: flex; flex-direction: column; }
   dialog.terms::backdrop { background: rgb(0 0 0 / .35); }
@@ -204,24 +211,44 @@
   @media (max-width: 900px) {
     header { flex-wrap: wrap; padding: 10px 16px; row-gap: 6px; }
     header .meta { order: 10; flex-basis: 100%; }
-    main { grid-template-columns: 1fr; padding: 16px; }
+    main { grid-template-columns: minmax(0, 1fr); padding: 16px; }
     aside { position: static; }
-    .transcript { max-height: none; }
+    .transcript { max-height: 70vh; }  /* 대본만 따로 넘긴다: 긴 녹음에서 페이지가 끝없이 길어져 재생 막대를 잃지 않게 */
     .term-row { grid-template-columns: 1fr auto; padding: 8px 0; border-bottom: 1px solid var(--line); }
     .term-row.head { display: none; }
     .term-row .variants { grid-column: 1 / -1; grid-row: 2; }
     .term-row button { grid-column: 2; grid-row: 1; }
+  }
+  /* 휴대폰 너비: 시각과 화자 이름을 한 줄에 두고, 말한 내용은 그 아래 전체 너비로 */
+  @media (max-width: 600px) {
+    .utt { grid-template-columns: auto minmax(0, 1fr); row-gap: 2px; }
+    .utt .text { grid-column: 1 / -1; }
+  }
+  /* 움직임 줄이기를 켠 사용자: 도는 표시와 미끄러지는 막대 대신 밝기만 바꾼다 */
+  @media (prefers-reduced-motion: reduce) {
+    .spinner { animation: pulse 1.6s ease-in-out infinite; }
+    .bar.unknown > div { animation: pulse 1.6s ease-in-out infinite; left: 0; width: 100%; }
+    .drop, .bar > div, .meter i { transition: none; }
+  }
+  @keyframes pulse { 50% { opacity: .35; } }
+  /* 손가락으로 누르는 화면: 위쪽 버튼과 화자 이름, 체크 칸을 누르기 쉬운 크기로 */
+  @media (pointer: coarse) {
+    header button, header a.hbtn, header .theme select { min-height: 36px; padding-top: 6px; padding-bottom: 6px; }
+    .legend button.spk { min-height: 36px; padding: 6px 8px; }
+    .toolbar label { min-height: 36px; }
+    .toolbar input[type="checkbox"] { width: 20px; height: 20px; }
   }
 </style>
 </head>
 <body>
 <header>
   <h1>wav2txt 테스트</h1>
-  <span class="pill" id="modelPill">모델 확인 중</span>
+  <span class="pill" id="modelPill" role="status">모델 확인 중</span>
   <span class="pill ok" title="외부로 나가는 네트워크 연결이 차단된 상태로 실행됩니다">오프라인 모드</span>
   <span class="spacer"></span>
   <span class="meta" id="metaInfo"></span>
   <button id="termsOpen" class="hidden" title="받아쓰기가 자주 틀리는 회사명·업무 용어를 정해진 표기로 고칩니다">용어 사전</button>
+  <a class="hbtn" id="helpOpen" href="/help" target="_blank" rel="noopener" title="사용 순서와 화면 설명을 새 탭에서 엽니다">도움말</a>
   <label class="theme">테마
     <select id="theme" aria-label="화면 테마">
       <option value="system">시스템 설정</option>
@@ -289,14 +316,15 @@
       </label>
       <button class="primary" id="run" disabled>변환 시작</button>
       <button class="secondary" id="reset" title="파일, 옵션, 결과를 처음 상태로 되돌립니다">초기화</button>
-      <div class="status" id="status"></div>
     </section>
   </aside>
 
   <section class="panel" id="resultPanel">
+    <div class="status" id="status" role="status"></div>
     <div class="empty" id="empty">
       <p><strong>결과가 여기에 표시됩니다</strong></p>
       <p>파일을 고르고 변환을 시작하세요. 대본의 단어나 시간을 누르면 그 위치부터 재생됩니다.</p>
+      <p>처음이라면 <a href="/help" target="_blank" rel="noopener">도움말</a>에서 사용 순서를 그림으로 볼 수 있습니다.</p>
     </div>
 
     <div class="hidden" id="live">
@@ -312,7 +340,7 @@
       <div class="stats" id="stats"></div>
 
       <div class="player">
-        <audio id="audio" controls preload="auto"></audio>
+        <audio id="audio" controls preload="auto" aria-label="녹음 재생"></audio>
       </div>
 
       <div class="timeline" id="timeline"></div>
@@ -390,9 +418,9 @@
     else document.documentElement.dataset.theme = t;
     try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
   });
-  const state = { file: null, objectUrl: null, result: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {}, jobId: null };
+  const state = { file: null, result: null, resultFile: null, resultUrl: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {}, jobId: null };
   // 마이크 녹음 상태 (아래 "마이크 실시간 받아쓰기")
-  const live = { recording: false, id: null, ctx: null, stream: null, node: null, rate: 16000, pending: [], started: 0, clock: null, sender: null, lines: 0 };
+  const live = { recording: false, id: null, ctx: null, stream: null, node: null, rate: 16000, pending: [], sent: 0, started: 0, clock: null, sender: null, lines: 0 };
   // 초기화할 때 되돌릴 옵션 기본값 (페이지를 처음 열었을 때의 값)
   const OPTION_IDS = ["language", "speakerMode", "numSpeakers", "minSpeakers", "maxSpeakers", "mode"];
   const DEFAULTS = Object.fromEntries(OPTION_IDS.map((id) => [id, document.getElementById(id).value]));
@@ -407,7 +435,13 @@
   };
   const fmtSize = (b) => b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`;
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const setStatus = (html, isErr = false) => { const s = $("status"); s.className = "status" + (isErr ? " err" : ""); s.innerHTML = html; };
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");  // 움직임 줄이기를 켰으면 부드럽게 넘기지 않는다
+  const setStatus = (html, isErr = false) => {
+    const s = $("status"); s.className = "status" + (isErr ? " err" : ""); s.innerHTML = html;
+    if (!isErr || !html) return;
+    const box = s.getBoundingClientRect();  // 오류가 화면 밖에 떴으면 보이는 곳으로 (좁은 화면에서는 결과 칸이 옵션 아래에 있다)
+    if (box.top < document.querySelector("header").offsetHeight || box.bottom > innerHeight) s.scrollIntoView({ block: "center" });
+  };
   const escapeHtml = (t) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const updateRun = () => {
     $("run").disabled = !(state.file && state.modelReady && !state.busy);
@@ -450,20 +484,19 @@
     state.file = file;
     $("fileName").textContent = file.name;
     $("fileMeta").textContent = fmtSize(file.size);
-    if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
-    state.objectUrl = URL.createObjectURL(file);
     updateRun();
   }
   function clearFile() {
     state.file = null;
-    if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
-    state.objectUrl = null;
     $("file").value = "";
     $("fileName").textContent = FILE_PROMPT.name;
     $("fileMeta").textContent = FILE_PROMPT.meta;
     updateRun();
   }
-  $("file").addEventListener("change", (e) => pickFile(e.target.files[0]));
+  $("file").addEventListener("change", (e) => {
+    pickFile(e.target.files[0]);
+    e.target.value = "";  // 다른 파일을 끌어다 놓은 뒤 같은 파일을 또 골라도 브라우저가 알려 주게
+  });
 
   // ---------- 시험 녹음 (samples/testsets) ----------
   async function loadTestsets() {
@@ -481,8 +514,17 @@
       $("testsetBox").classList.remove("hidden");
     } catch (_) { /* 시험 녹음이 없으면 고르기 칸을 숨긴 채 둔다 */ }
   }
+  // 시험 녹음에 맞춰 바꾼 언어를 되돌린다. 그 뒤 사용자가 직접 바꿨으면 그대로 둔다
+  let testsetLanguage = null;  // { from: 원래 언어, to: 시험 녹음의 언어 }
+  function restoreLanguage() {
+    if (testsetLanguage && $("language").value === testsetLanguage.to) $("language").value = testsetLanguage.from;
+    testsetLanguage = null;
+  }
+  let testsetLoading = false;
   function clearTestset() {
     state.testsetToken++;  // 받는 중이던 시험 녹음이 있으면 무시하게 한다
+    if (testsetLoading) { testsetLoading = false; setStatus(""); }
+    restoreLanguage();
     $("testset").value = "";
     $("testsetHint").classList.add("hidden");
   }
@@ -491,16 +533,22 @@
     const token = ++state.testsetToken;
     if (!name) { clearTestset(); clearFile(); setStatus(""); return; }
     const t = state.testsets[name];
+    clearFile();  // 받는 동안 '변환 시작'을 누르면 앞서 고른 파일이 변환된다
+    testsetLoading = true;
     setStatus('<span class="spinner"></span>시험 녹음 불러오는 중');
     try {
       const res = await fetch(`/api/testsets/${encodeURIComponent(name)}/audio.wav`);
       if (!res.ok) throw new Error((await res.json()).error || res.statusText);
       const blob = await res.blob();
       if (token !== state.testsetToken) return;  // 그사이 다른 것을 골랐다
-      $("file").value = "";
+      testsetLoading = false;
       pickFile(new File([blob], `${name}.wav`, { type: "audio/wav" }), true);
       // 세트의 언어로 맞춘다 (AMI 회의는 영어). 화자 수는 비교할 수 있도록 사용자가 정하게 둔다
-      if (t.language && [...$("language").options].some((o) => o.value === t.language)) $("language").value = t.language;
+      restoreLanguage();
+      if (t.language && [...$("language").options].some((o) => o.value === t.language)) {
+        testsetLanguage = { from: $("language").value, to: t.language };
+        $("language").value = t.language;
+      }
       const hint = $("testsetHint");
       hint.textContent = `${t.description || ""} · 정답 화자 ${t.num_speakers}명 · ${t.license || ""}`;
       hint.title = t.attribution || "";
@@ -527,6 +575,8 @@
     setStatus("");
     const a = $("audio");
     a.pause(); a.removeAttribute("src"); a.load();
+    if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
+    state.resultFile = state.resultUrl = null;
     state.result = null; state.jobId = null; $("addTerm").classList.add("hidden"); state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
     ["stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
     $("result").classList.add("hidden");
@@ -538,13 +588,29 @@
   ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
   drop.addEventListener("drop", (e) => pickFile(e.dataTransfer.files[0]));
+  // 칸을 벗어난 곳에 놓은 파일을 브라우저가 열면 페이지가 바뀌어 녹음·결과가 사라진다
+  ["dragover", "drop"].forEach((t) => window.addEventListener(t, (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); }));
+  // 녹음은 마칠 때까지 이 페이지에서만 끝낼 수 있으므로, 녹음·변환 중에 새로 고치거나 닫으면 브라우저가 먼저 묻는다
+  window.addEventListener("beforeunload", (e) => { if (state.busy) e.preventDefault(); });
 
   $("speakerMode").addEventListener("change", (e) => {
     $("exactRow").classList.toggle("hidden", e.target.value !== "exact");
     $("rangeRow").classList.toggle("hidden", e.target.value !== "range");
   });
 
+  // 뒤로 가기로 돌아오면 브라우저가 고른 값을 되살리지만 change를 알리지 않아, 화자 수 칸이 숨은 채였다
+  window.addEventListener("pageshow", () => $("speakerMode").dispatchEvent(new Event("change")));
+
   // ---------- 변환 ----------
+  // 화자 수가 잘못됐으면 까닭, 괜찮으면 "". 큰 파일을 다 올린 뒤에야 거절되지 않게 먼저 본다. 범위는 한쪽을 비워 둘 수 있다
+  function speakerCountError() {
+    const mode = $("speakerMode").value;
+    const count = (id) => ($(id).value === "" && $(id).validity.valid ? null : Number($(id).value));
+    const counts = mode === "exact" ? [count("numSpeakers") ?? 0] : mode === "range" ? [count("minSpeakers"), count("maxSpeakers")] : [];
+    if (counts.some((n) => n !== null && !(Number.isInteger(n) && n >= 1 && n <= 50))) return "화자 수는 1~50 사이의 정수로 적어 주세요";
+    const [min, max] = counts;
+    return min != null && max != null && min > max ? `최소 화자 수(${min})가 최대 화자 수(${max})보다 큽니다` : "";
+  }
   function optionParams() {
     const params = new URLSearchParams({ language: $("language").value, transcript_mode: $("mode").value });
     const sm = $("speakerMode").value;
@@ -553,19 +619,23 @@
     return params;
   }
   $("run").addEventListener("click", async () => {
-    const params = optionParams();
-    clearResult();  // 지난 결과를 지우고 새로 시작한다
+    const wrong = speakerCountError();
+    if (wrong) { setStatus(wrong, true); return; }
+    const params = optionParams(), file = state.file;
+    $("audio").pause();
+    setStatus("");
     state.busy = true; updateRun();
-    openProgress(state.file.name, FILE_STEPS);
+    openProgress(file.name, FILE_STEPS);
     try {
-      const job = await upload(`/api/jobs?${params}`, state.file);
+      const job = await upload(`/api/jobs?${params}`, file);
       if (job === null) { setStatus("변환을 취소했습니다 (업로드 중)"); return; }
-      await waitJob(job.id);
+      clearResult();  // 서버가 받은 뒤에 지난 결과를 지운다. 거절되거나 연결하지 못하면 결과와 바꾼 이름이 그대로 남는다
+      await waitJob(job.id, async () => file);
     } catch (e) {
       setStatus(escapeHtml(String(e.message || e)), true);
     } finally {
-      closeProgress();
       state.busy = false; updateRun();
+      closeProgress();
     }
   });
 
@@ -607,13 +677,20 @@
     showStage(steps === LIVE_STEPS ? "남은 말 받아쓰는 중" : "업로드 중");
     const tick = () => ($("progElapsed").textContent = fmt((performance.now() - prog.started) / 1000));
     tick(); clearInterval(prog.timer); prog.timer = setInterval(tick, 500);
+    // 진행 창이 떠 있는 동안 뒤 화면은 누르거나 탭 키로 갈 수 없다. 닫히면 누르던 버튼으로 초점을 돌려준다
+    if ($("progress").classList.contains("hidden")) prog.opener = document.activeElement;
+    document.querySelectorAll("body > header, body > main").forEach((part) => (part.inert = true));
     $("progress").classList.remove("hidden");
     stop.focus();
   }
   function closeProgress() {
     clearInterval(prog.timer);
     Object.assign(prog, { job: null, abort: null });
+    if ($("progress").classList.contains("hidden")) return;
     $("progress").classList.add("hidden");
+    document.querySelectorAll("body > header, body > main").forEach((part) => (part.inert = false));
+    const back = prog.opener && prog.opener.isConnected && !prog.opener.disabled ? prog.opener : $("run");
+    prog.opener = null; back.focus({ preventScroll: true });
   }
   // 서버 단계 문구 → 단계 번호와 진행률(0~1, 모르면 null)
   function stepOf(stage) {
@@ -649,28 +726,49 @@
     try { await fetch(`/api/jobs/${prog.job}/cancel`, { method: "POST" }); } catch (e) { /* 다음 확인에서 상태를 본다 */ }
   });
 
-  // 작업이 끝날 때까지 진행 상황을 보여 준다. 끝나면 "done", 취소되면 "cancelled"
-  async function waitJob(id, beforeShow = null) {
+  // 연결이 잠깐 끊겨도 변환과 녹음은 서버에 남아 있으므로 다시 시도한다. 서버가 답한 오류는 다시 시도하지 않는다
+  const RETRY_FOR_MS = 30000;
+  async function retry(send) {
+    const until = performance.now() + RETRY_FOR_MS;
+    for (;;) {
+      try { return await send(); }
+      catch (e) {
+        if (!(e instanceof TypeError)) throw e;  // fetch는 연결하지 못했을 때만 TypeError를 낸다
+        if (performance.now() > until) throw new Error("서버에 연결하지 못했습니다");
+        setStatus("서버 연결이 끊겨 다시 연결하는 중", true);
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+  }
+
+  // 답을 받다가 끊겨도 다시 물어본다
+  const retryJson = (url, options) => retry(async () => {
+    const res = await fetch(url, options);
+    return { res, body: await res.json() };
+  });
+
+  // 작업이 끝날 때까지 진행 상황을 보여 준다. 끝나면 "done", 취소되면 "cancelled". getFile은 결과와 함께 재생할 녹음을 준다
+  async function waitJob(id, getFile) {
     prog.job = id;
     if (prog.stopping) fetch(`/api/jobs/${id}/cancel`, { method: "POST" }).catch(() => {});
-    return await pollJob(id, beforeShow);
+    return await pollJob(id, getFile);
   }
-  async function pollJob(id, beforeShow) {
+  async function pollJob(id, getFile) {
     for (;;) {
-      const res = await fetch(`/api/jobs/${id}`);
-      const job = await res.json();
+      const { res, body: job } = await retryJson(`/api/jobs/${id}`);
       if (!res.ok) throw new Error(job.error || res.statusText);
+      if (job.lines) addLiveLines(job.lines.slice(live.lines));  // 화자를 붙이지 못함: 녹음을 마칠 때 받아쓴 마지막 말까지 보여 준다
       if (job.status === "cancelled") {
         setStatus(`변환을 취소했습니다 · ${job.elapsed}초`);
         return "cancelled";
       }
       if (job.status === "done") {
-        if (beforeShow) await beforeShow();
-        const warnings = job.result.warnings || [];
-        if (warnings.length) setStatus(escapeHtml(`완료 · ${job.elapsed}초 · 받아쓰기에 실패한 조각 ${warnings.length}개(글자 없이 소리만 남음)\n${warnings.join("\n")}`), true);
+        const file = await getFile().catch(() => null);  // 녹음을 못 받아도 대본은 보여 준다
+        const warnings = job.result.warnings;
+        if (warnings.length) setStatus(escapeHtml([`완료 · ${job.elapsed}초`, ...warnings].join("\n")), true);
         else setStatus(`완료 · ${job.elapsed}초`);
         state.jobId = id;
-        showResult(job.result);
+        showResult(job.result, file);
         return "done";
       }
       if (job.status === "error") throw new Error(job.error);
@@ -684,6 +782,7 @@
   // 소리는 AudioWorklet으로 받아 1초쯤마다 서버로 보낸다(16kHz float32). 서버가 쉼에서 잘라 받아쓴 줄을 돌려준다.
   // 녹음을 끝내면 서버가 녹음 전체로 화자를 붙이고, 화면은 파일 변환 결과와 같은 모양으로 바뀐다.
   const SEND_EVERY_MS = 1000;
+  const SEND_MAX_SAMPLES = 2 ** 21;  // 한 번에 보내는 양(8MB, 16kHz로 약 2분). 서버는 16MB까지 받는다
   const TAP_WORKLET = `class Tap extends AudioWorkletProcessor {
     process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
   }
@@ -707,27 +806,38 @@
       box.append(row);
       live.lines++;
     });
-    box.append(el("div", "wait", live.recording ? "듣는 중…" : ""));
+    if (live.recording) box.append(el("div", "wait", "듣는 중…"));
     box.scrollTop = box.scrollHeight;
+  }
+
+  function openMic(options) {
+    live.ctx?.close().catch(() => {});
+    live.ctx = new AudioContext(options);
+    return live.ctx.createMediaStreamSource(live.stream);
   }
 
   async function startRecording() {
     if (state.busy) return;
+    const wrong = speakerCountError();
+    if (wrong) { setStatus(wrong, true); return; }
+    restoreLanguage();  // 시험 녹음의 언어로 내 말을 받아쓰지 않게
     const params = optionParams();
-    state.busy = true; live.recording = true; updateRun();
+    // live.recording은 준비가 끝난 뒤에 켠다. 먼저 켜면 권한을 묻는 동안 버튼을 또 눌렀을 때 아직 없는 녹음을 끝내려 한다
+    state.busy = true; updateRun();
     setStatus('<span class="spinner"></span>마이크 준비 중');
     try {
       live.stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
-      try { live.ctx = new AudioContext({ sampleRate: 16000 }); } catch (_) { live.ctx = new AudioContext(); }
+      // Firefox는 마이크와 샘플레이트가 다른 AudioContext에 마이크를 잇지 못한다. 그때는 마이크의 샘플레이트로 받고 서버가 16kHz로 바꾼다
+      let source;
+      try { source = openMic({ sampleRate: 16000 }); } catch (_) { source = openMic(); }
       live.rate = live.ctx.sampleRate;
       await live.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP_WORKLET], { type: "text/javascript" })));
       const res = await fetch(`/api/live?${params}`, { method: "POST" });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || res.statusText);
-      live.id = body.id; live.pending = []; live.lines = 0;
-      const source = live.ctx.createMediaStreamSource(live.stream);
+      live.id = body.id; live.pending = []; live.sent = 0; live.lines = 0;
       live.node = new AudioWorkletNode(live.ctx, "wav2txt-tap");
       live.node.port.onmessage = (e) => {
         live.pending.push(e.data);
@@ -737,7 +847,7 @@
       const mute = live.ctx.createGain(); mute.gain.value = 0;  // 그래프가 돌도록 출력에 잇되 소리는 내지 않는다
       source.connect(live.node).connect(mute).connect(live.ctx.destination);
     } catch (e) {
-      stopTracks(); live.recording = false; state.busy = false; updateRun();
+      stopTracks(); state.busy = false; updateRun();
       const denied = e && (e.name === "NotAllowedError" || e.name === "SecurityError");
       setStatus(escapeHtml(denied ? "마이크 권한이 없습니다. 브라우저 주소창의 사이트 설정에서 마이크를 허용해 주세요." : `마이크를 시작하지 못했습니다: ${e.message || e}`), true);
       return;
@@ -746,6 +856,7 @@
     $("liveLines").replaceChildren(el("div", "wait", "듣는 중…"));
     $("liveTitle").textContent = "실시간 받아쓰기";
     showLive(true);
+    live.recording = true;
     $("rec").classList.add("on"); $("recLabel").textContent = "녹음 끝내기"; $("meter").classList.remove("hidden");
     live.started = performance.now();
     live.clock = setInterval(() => ($("liveClock").textContent = fmt((performance.now() - live.started) / 1000)), 500);
@@ -756,18 +867,22 @@
 
   async function sendPending() {
     if (!live.pending.length) return;
-    const samples = concat(live.pending); live.pending = [];
-    let res;
+    // 서버가 다른 변환으로 바빠 소리가 많이 밀렸으면 나눠 보낸다
+    const all = concat(live.pending), samples = all.slice(0, SEND_MAX_SAMPLES);
+    live.pending = all.length > samples.length ? [all.subarray(samples.length)] : [];
+    let res, body;
     try {
-      res = await fetch(`/api/live/${live.id}/audio?rate=${live.rate}`, {
+      // 몇 번째 샘플부터인지와 화면에 있는 줄 수를 함께 보낸다. 서버가 받고도 답만 전달되지 않았을 때 소리가 겹치거나 줄이 빠지지 않게
+      res = await fetch(`/api/live/${live.id}/audio?rate=${live.rate}&from=${live.sent}&lines=${live.lines}`, {
         method: "POST", body: samples.buffer, headers: { "Content-Type": "application/octet-stream" },
       });
+      body = await res.json();
     } catch (e) {
-      live.pending.unshift(samples);  // 연결 실패: 서버가 받지 못했으므로 다음에 다시 보낸다(녹음이 끊기지 않게)
+      live.pending.unshift(samples);  // 연결 실패: 다음에 다시 보낸다(녹음이 끊기지 않게)
       throw e;
     }
-    const body = await res.json();
     if (!res.ok) throw Object.assign(new Error(body.error || res.statusText), { fatal: true });
+    live.sent += samples.length;
     if (body.lines.length) addLiveLines(body.lines);
     if (body.errors && body.errors.length) {  // 이 조각은 글자 없이 넘어가고 녹음은 계속된다
       setStatus(escapeHtml(`${body.errors.join("\n")}\n녹음은 계속됩니다`), true);
@@ -775,9 +890,14 @@
   }
   async function sendLoop() {
     // 하나씩 차례로 보낸다. 서버가 느리면 다음 묶음이 저절로 커진다
+    let lost = false;
     while (live.recording) {
       await new Promise((r) => setTimeout(r, SEND_EVERY_MS));
-      try { await sendPending(); }
+      try {
+        await sendPending();
+        if (lost) setStatus("녹음 중 · 서버에 다시 연결했습니다");
+        lost = false;
+      }
       catch (e) {
         if (e.fatal) {  // 서버가 거절함(예: 최대 길이 초과) → 여기까지로 녹음을 마친다
           setStatus(escapeHtml(`녹음을 더 받을 수 없습니다: ${e.message}`), true);
@@ -785,6 +905,7 @@
           setTimeout(stopRecording, 0);
           return;
         }
+        lost = true;
         setStatus(escapeHtml(`서버 연결 실패(다시 시도합니다): ${e.message || e}`), true);
       }
     }
@@ -803,37 +924,39 @@
     stopTracks();
     $("rec").classList.remove("on"); $("recLabel").textContent = "녹음 시작"; $("meter").classList.add("hidden");
     $("liveTitle").textContent = "녹음 마침 · 화자 붙이는 중";
+    $("liveLines").querySelector(".wait")?.remove();
     updateRun();
     openProgress(`마이크 녹음 ${$("liveClock").textContent}`, LIVE_STEPS);
     try {
       await live.sender;  // 보내던 묶음이 끝나기를 기다린 뒤
-      await sendPending();  // 남은 소리를 보낸다
-      const res = await fetch(`/api/live/${live.id}/finish`, { method: "POST" });
-      const job = await res.json();
+      try { while (live.pending.length) await retry(sendPending); }  // 남은 소리를 보낸다
+      catch (e) { if (!e.fatal) throw e; live.pending = []; }  // 서버가 더 받지 않으면 받은 데까지로 마친다
+      const { res, body: job } = await retryJson(`/api/live/${live.id}/finish`, { method: "POST" });
       if (!res.ok) throw new Error(job.error || res.statusText);
       // 녹음 WAV는 서버가 만든다(브라우저에 긴 녹음을 따로 쌓아 두지 않게). 화자 붙이기가 실패해도 녹음은 받아 둔다
-      let loaded = false;
       const loadRecording = async () => {
-        if (loaded) return;
-        const r = await fetch(`/api/jobs/${job.id}/recording.wav`);
-        if (!r.ok) return;
+        const wav = await retry(async () => {
+          const r = await fetch(`/api/jobs/${job.id}/recording.wav`);
+          return r.ok ? await r.blob() : null;
+        });
+        if (!wav) return null;
         const d = new Date(), two = (x) => String(x).padStart(2, "0");
         const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
-        pickFile(new File([await r.blob()], `마이크-${stamp}.wav`, { type: "audio/wav" }));
-        loaded = true;
+        const file = new File([wav], `마이크-${stamp}.wav`, { type: "audio/wav" });
+        pickFile(file);
+        return file;
       };
-      try {
-        if ((await waitJob(job.id, loadRecording)) === "cancelled") await loadRecording().catch(() => {});  // 화자 붙이기만 취소, 녹음은 받아 둔다
-      } catch (e) {
-        await loadRecording().catch(() => {});
-        throw e;
-      }
-      showLive(false);
+      let done = false;
+      try { done = (await waitJob(job.id, loadRecording)) === "done"; }
+      finally { if (!done) await loadRecording().catch(() => {}); }  // 취소·실패해도 녹음은 받아 둔다
+      if (done) showLive(false);
+      else $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음";  // 화자 붙이기만 취소: 받아쓴 줄은 그대로 보여 준다
     } catch (e) {
+      $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음";
       setStatus(escapeHtml(`녹음을 마치지 못했습니다: ${e.message || e}`), true);
     } finally {
-      closeProgress();
       state.busy = false; updateRun();
+      closeProgress();
     }
   }
   $("rec").addEventListener("click", () => (live.recording ? stopRecording() : startRecording()));
@@ -843,8 +966,12 @@
   }
 
   // ---------- 결과 표시 ----------
-  function showResult(r) {
+  const UNKNOWN_SPEAKER = "화자 미확인";  // 화자 분리가 실패했을 때 서버(pipeline.py)가 붙이는 이름
+  function showResult(r, file) {
     state.result = r;
+    // 결과의 녹음을 따로 들고 있는다. 결과를 보면서 다음 파일을 골라도 재생과 TXT 이름은 이 녹음 그대로다
+    state.resultFile = file;
+    state.resultUrl = file && URL.createObjectURL(file);
     state.names = Object.fromEntries(r.speakers.map((s) => [s, s]));
     $("empty").classList.add("hidden");
     $("result").classList.remove("hidden");
@@ -853,12 +980,14 @@
     const sec = (x) => `${(x || 0).toFixed(1)}초`;
     const share = (x) => (r.duration ? `녹음의 ${(((x || 0) / r.duration) * 100).toFixed(1)}%` : "");
     const total = (t.transcribe || 0) + (t.diarize || 0);
+    const speed = (x) => (x >= 10 ? Math.round(x) : x.toFixed(1));
+    const pace = !total || !r.duration ? "" : r.duration >= total ? `녹음보다 ${speed(r.duration / total)}배 빠름` : `녹음의 ${speed(total / r.duration)}배 걸림`;
     const stats = [
       ["오디오 길이", fmt(r.duration)],
       ["받아쓰기 (TXT 변환)", sec(t.transcribe), share(t.transcribe), "음성을 글자로 바꾸고 단어별 시간을 구한 시간"],
       ["화자 분리", sec(t.diarize), share(t.diarize), "누가 언제 말했는지 구한 시간"],
-      ["처리 합계", sec(total), total && r.duration ? `녹음보다 ${Math.round(r.duration / total)}배 빠름` : "", "모델 불러오기 시간은 제외"],
-      ["화자", `${r.speakers.length}명`],
+      ["처리 합계", sec(total), pace, "모델 불러오기 시간은 제외"],
+      ["화자", r.speakers.includes(UNKNOWN_SPEAKER) ? "구분 없음" : `${r.speakers.length}명`],
       ["발화 / 단어", `${r.utterances.length} / ${r.word_count}`],
     ];
     const box = $("stats"); box.replaceChildren();
@@ -870,13 +999,23 @@
       box.append(s);
     });
 
-    const audio = $("audio");
-    audio.src = state.objectUrl;
+    if (state.resultUrl) $("audio").src = state.resultUrl;
 
     renderSpeakers();
+    // 좁은 화면에서는 결과 칸이 옵션 아래에 있다. 변환이 끝나면 결과가 보이게 올린다
+    const panel = $("resultPanel");
+    const top = panel.getBoundingClientRect().top, head = document.querySelector("header").offsetHeight;  // 머리줄은 위에 붙어 있다
+    if (top > innerHeight * 0.6) scrollTo({ top: top + scrollY - head - 12, behavior: calm.matches ? "auto" : "smooth" });
   }
 
   // ---------- 화자 이름 ----------
+  // 마우스를 누르고 떼는 사이에 화면을 다시 그리면 누른 단추가 사라져 클릭이 먹지 않는다. 눌려 있으면 뗀 뒤에 한다
+  let pointerDown = false;
+  window.addEventListener("pointerdown", () => (pointerDown = true), true);
+  ["pointerup", "pointercancel"].forEach((t) => window.addEventListener(t, () => setTimeout(() => (pointerDown = false)), true));
+  const afterClick = (fn) => (pointerDown ? setTimeout(() => afterClick(fn), 20) : fn());
+  let editing = null;  // 이름을 고치는 중인 입력 칸
+
   const nameOf = (s) => (state.names[s] || "").trim() || s;
   const displayNames = (r) => [...new Set(r.speakers.map(nameOf))];
   function refreshColors(r) {
@@ -894,30 +1033,41 @@
     refreshColors(r);
     drawLegend(r);
     drawTimeline(r);
+    const top = $("transcript").scrollTop;
     drawTranscript(r);
+    $("transcript").scrollTop = top;  // 보던 자리를 지킨다
     $("txtPreview").textContent = currentTxt() || "(받아쓴 내용이 없습니다)";
+    lastUtt = currentUtt();  // 줄을 새로 그렸을 뿐 재생 위치는 그대로다
     sync();
   }
   function drawLegend(r) {
-    const legend = $("legend"); legend.replaceChildren();
-    r.speakers.forEach((s) => {
+    const legend = $("legend");
+    r.speakers.forEach((s, i) => {
+      const old = legend.children[i];
+      if (old && old === editing) return;  // 앞 화자의 이름을 정하자마자 다른 화자를 눌러 고치는 중이면 그 칸은 둔다
       const b = el("button", "spk");
       const d = el("i", "dot"); d.style.background = state.colors[s];
       b.append(d, document.createTextNode(nameOf(s)));
       b.title = nameOf(s) === s ? "눌러서 이름 바꾸기" : `원래 이름: ${s} · 눌러서 이름 바꾸기`;
       b.addEventListener("click", () => editName(s, b));
-      legend.append(b);
+      old ? old.replaceWith(b) : legend.append(b);
     });
   }
   function editName(s, button) {
     const input = el("input", "spk-edit");
     input.value = nameOf(s); input.maxLength = 30; input.setAttribute("aria-label", `${s} 이름`);
-    button.replaceWith(input); input.focus(); input.select();
+    button.replaceWith(input); editing = input; input.focus(); input.select();
     let done = false;
     const finish = (save) => {
       if (done) return; done = true;
+      if (editing === input) editing = null;
+      const result = state.result, before = nameOf(s);
       if (save) state.names[s] = input.value.replace(/[\r\n:]/g, " ").trim() || s;  // 빈 이름은 원래 이름으로
-      renderSpeakers();
+      const changed = nameOf(s) !== before;
+      afterClick(() => {
+        if (!result || state.result !== result) return;  // 그사이 결과가 지워졌거나 바뀌었다
+        if (changed) renderSpeakers(); else drawLegend(result);
+      });
     };
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") finish(true);
@@ -982,6 +1132,7 @@
   function drawTranscript(r) {
     const box = $("transcript"); box.replaceChildren();
     state.wordEls = []; state.uttEls = [];
+    state.painted = { done: 0, upto: 0 }; state.markedUtt = null;  // 새로 그린 줄에는 재생 위치 표시가 없다
     if (!r.utterances.length) { box.append(el("div", "empty", "받아쓴 내용이 없습니다")); return; }
     r.utterances.forEach((u) => {
       const row = el("div", "utt");
@@ -1009,6 +1160,7 @@
       box.append(row);
       state.uttEls.push({ el: row, start: u.start, end: u.end });
     });
+    state.wordsInOrder = state.wordEls.every((w, i, all) => i === 0 || (w.start >= all[i - 1].start && w.end >= all[i - 1].end));
   }
 
   // ---------- 재생 위치 동기화 ----------
@@ -1021,20 +1173,48 @@
   function placePlayhead(t) {
     const head = $("playhead"); if (!head || !state.result) return;
     const lane = document.querySelector(".lane .track"); if (!lane) return;
-    head.style.left = `${(t / (state.result.duration || 1)) * lane.clientWidth}px`;
+    // 반 픽셀 단위로, 위치가 바뀔 때만 옮긴다. 재생 중 매 프레임 left를 쓰면 긴 대본 전체의 배치를 매번 다시 계산했다
+    const x = Math.round((t / (state.result.duration || 1)) * lane.clientWidth * 2) / 2;
+    const move = `translateX(${x}px)`;
+    if (head.style.transform !== move) head.style.transform = move;
   }
   let lastUtt = null;
+  function currentUtt() {
+    const t = $("audio").currentTime;
+    return state.uttEls.find((u) => t >= u.start && t <= u.end + 0.3) || null;
+  }
+  // 단어는 시간 순서라, 지난번과 달라진 범위의 단어만 다시 칠한다. 3시간 녹음은 단어가 수만 개여서
+  // 재생 중 매 프레임 전부 돌면 느리다. [0, done)은 지난 단어, [done, upto)는 지금 나오는 단어
+  const countUntil = (key, t) => {  // key(start·end) 값이 t 이하인 단어 수
+    let lo = 0, hi = state.wordEls.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (state.wordEls[mid][key] <= t) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  function paintWords(t) {
+    const words = state.wordEls;
+    if (!state.wordsInOrder) {  // 시간이 뒤섞인 결과는 하나씩 확인한다
+      for (const w of words) { w.el.classList.toggle("now", t >= w.start && t < w.end); w.el.classList.toggle("done", t >= w.end); }
+      return;
+    }
+    const done = countUntil("end", t), upto = Math.max(done, countUntil("start", t));
+    for (let i = Math.min(done, state.painted.done), stop = Math.max(upto, state.painted.upto); i < stop; i++) {
+      words[i].el.classList.toggle("done", i < done);
+      words[i].el.classList.toggle("now", i >= done && i < upto);
+    }
+    state.painted = { done, upto };
+  }
   function sync() {
     if (!state.result) return;
     const t = $("audio").currentTime;
     placePlayhead(t);
-    for (const w of state.wordEls) {
-      w.el.classList.toggle("now", t >= w.start && t < w.end);
-      w.el.classList.toggle("done", t >= w.end);
+    paintWords(t);
+    const cur = currentUtt();
+    if (cur !== state.markedUtt) {
+      if (state.markedUtt) state.markedUtt.el.classList.remove("current");
+      if (cur) cur.el.classList.add("current");
+      state.markedUtt = cur;
     }
-    const cur = state.uttEls.find((u) => t >= u.start && t <= u.end + 0.3) || null;
-    state.uttEls.forEach((u) => u.el.classList.toggle("current", u === cur));
-    if (cur && cur !== lastUtt && $("follow").checked) cur.el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (cur && cur !== lastUtt && $("follow").checked) cur.el.scrollIntoView({ block: "nearest", behavior: calm.matches ? "auto" : "smooth" });
     lastUtt = cur;
   }
   const audio = $("audio");
@@ -1046,7 +1226,8 @@
   window.addEventListener("resize", sync);
   document.addEventListener("keydown", (e) => {
     if (e.code !== "Space" || !state.result || $("terms").open) return;
-    if (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) return;
+    // 재생 막대에 초점이 있으면 브라우저가 Space를 직접 처리한다. 여기서 또 처리하면 두 번 바뀌어 제자리가 된다
+    if (["INPUT", "SELECT", "TEXTAREA", "BUTTON", "SUMMARY", "AUDIO"].includes(document.activeElement.tagName)) return;
     e.preventDefault(); audio.paused ? audio.play() : audio.pause();
   });
 
@@ -1152,9 +1333,7 @@
       if (!res.ok) throw new Error(job.error || res.statusText);
       if (state.jobId !== id) return;
       state.result = job.result;  // 화자 이름과 재생 위치는 그대로 두고 대본만 다시 그린다
-      const top = $("transcript").scrollTop;
       renderSpeakers();
-      $("transcript").scrollTop = top;
       const changed = job.result.utterances.filter((u, i) => u.text !== before[i]).length;
       setStatus(changed ? `용어 사전을 저장하고 대본 ${changed}줄을 고쳤습니다` : "용어 사전을 저장했습니다 (이 대본에서 바뀐 곳은 없습니다)");
     } catch (e) {
@@ -1166,9 +1345,12 @@
   $("termsFilter").addEventListener("input", filterTerms);
   $("termsSave").addEventListener("click", saveTerms);
   $("termsCancel").addEventListener("click", () => $("terms").close());
-  $("terms").addEventListener("cancel", (e) => {  // Esc: 고친 것이 있으면 바로 닫지 않는다
+  const keepTermsOpen = (e) => {  // Esc: 고친 것이 있으면 바로 닫지 않는다
     if (dict.dirty) { e.preventDefault(); termsMsg("저장하지 않은 내용이 있습니다. '저장'이나 '저장 안 함'을 누르세요", true); }
-  });
+  };
+  $("terms").addEventListener("cancel", keepTermsOpen);
+  // Chrome은 Esc를 잇달아 누르면 cancel을 막아도 창을 닫는다. 키를 먼저 막는다
+  $("terms").addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.isComposing) keepTermsOpen(e); });
 
   // 대본에서 드래그한 말. 사전은 단어 앞부분에서만 찾으므로 단어 가운데부터 골랐으면 단어 앞까지 넓힌다
   function selectedTerm() {
@@ -1210,7 +1392,7 @@
   $("download").addEventListener("click", () => {
     const blob = new Blob([currentTxt()], { type: "text/plain;charset=utf-8" });
     const a = el("a"); a.href = URL.createObjectURL(blob);
-    a.download = (state.file?.name || "audio").replace(/\.[^.]+$/, "") + ".txt";
+    a.download = (state.resultFile?.name || "audio").replace(/\.[^.]+$/, "") + ".txt";
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
   $("copy").addEventListener("click", async () => {

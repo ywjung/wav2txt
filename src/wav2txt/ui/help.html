@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wav2txt 도움말</title>
+<script>
+  // 변환 화면에서 고른 테마를 그대로 쓴다
+  try {
+    const t = localStorage.getItem("wav2txt-theme");
+    if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  } catch (_) {}
+</script>
+<style>
+  /* 색은 변환 화면(index.html)과 같은 값이다. 테스트가 두 파일의 값을 비교한다 */
+  :root { color-scheme: light dark; }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  :root {
+    --bg: light-dark(#f6f7f9, #0f1216); --panel: light-dark(#ffffff, #171b21);
+    --line: light-dark(#e3e6eb, #2a313a); --line-strong: light-dark(#c3c9d2, #3d4652);
+    --text: light-dark(#1b1f24, #e6e9ee); --muted: light-dark(#66707c, #9aa4b1);
+    --input-bg: light-dark(#ffffff, #11151a); --hover-bg: light-dark(#eef1f5, #242b35);
+    --accent: light-dark(#2453d6, #7f9cff); --accent-weak: light-dark(#e8eefc, #1b2440);
+    --btn: light-dark(#2453d6, #3a5bd6); --btn-hover: light-dark(#1d44b3, #4a6ae6); --on-btn: #ffffff;
+    --now-bg: light-dark(#ffe58a, #6a5300); --now-text: light-dark(#1b1f24, #fff4c4);
+    --danger: light-dark(#c62828, #ff7b7b); --ok: light-dark(#1b7f4b, #52c993);
+    --ok-bg: light-dark(#eef8f2, #11271c); --ok-line: light-dark(#b7e0c8, #245a3e);
+    --spk0: light-dark(#2453d6, #7f9cff); --spk1: light-dark(#d02a7c, #f272b0);
+    --spk2: light-dark(#118158, #45c890); --spk3: light-dark(#ad5c00, #f0a245);
+    --radius: 10px;
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.7; }
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 12px 24px;
+    background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 700; white-space: nowrap; }
+  header .spacer { flex: 1; }
+  header a.back { font-size: 12px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); text-decoration: none; white-space: nowrap; }
+  header a.back:hover { border-color: var(--line-strong); }
+  header .theme { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  header .theme select { padding: 3px 6px; font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--input-bg); color: var(--text); }
+
+  .page { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 40px; max-width: 1160px; margin: 0 auto; padding: 32px 24px 96px; }
+  nav.toc { position: sticky; top: 80px; align-self: start; font-size: 13px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--line); }
+  nav.toc a { display: block; padding: 5px 14px; margin-left: -1px; border-left: 2px solid transparent; color: var(--muted); text-decoration: none; }
+  nav.toc a:hover { color: var(--text); }
+  nav.toc a.here { color: var(--accent); border-left-color: var(--accent); font-weight: 600; }
+
+  main { min-width: 0; }
+  section { margin-bottom: 64px; }
+  h2 { font-size: 22px; line-height: 1.35; margin: 0 0 10px; letter-spacing: -.01em; }
+  h3 { font-size: 15px; margin: 26px 0 6px; }
+  p, li, dd { max-width: 68ch; }
+  p { margin: 0 0 12px; }
+  ul { margin: 0 0 12px; padding-left: 20px; }
+  li { margin-bottom: 4px; }
+  .lead h2 { font-size: 30px; line-height: 1.3; max-width: 22em; }
+  .lead > p { font-size: 16px; color: var(--muted); }
+  code, kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .9em; }
+  code { background: var(--hover-bg); padding: 1px 5px; border-radius: 4px; }
+  kbd { border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--panel); }
+  pre { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; overflow-x: auto; font-size: 13px; line-height: 1.75; margin: 12px 0; }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  pre .c { color: var(--muted); }
+
+  /* 그림: 좁은 화면에서는 글자가 작아지지 않게 옆으로 민다 */
+  figure { margin: 18px 0 14px; }
+  .fig { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; overflow-x: auto; }
+  .fig svg { display: block; width: 100%; min-width: 700px; height: auto; font-family: inherit; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; max-width: 68ch; }
+  .fig text { fill: var(--text); font-size: 13px; }
+  .fig .t { font-weight: 700; font-size: 14px; }
+  .fig .m { fill: var(--muted); font-size: 12px; }
+  .fig .s { font-size: 11px; }
+  .fig .w { font-size: 12px; text-anchor: middle; }
+  .fig .mid { text-anchor: middle; }
+  .fig .end { text-anchor: end; }
+  .fig .num-t { font-variant-numeric: tabular-nums; }
+  .fig .box { fill: var(--bg); stroke: var(--line-strong); stroke-width: 1.2; }
+  .fig .chip { fill: var(--panel); stroke: var(--line-strong); stroke-width: 1.2; }
+  .fig .track { fill: var(--panel); }
+  .fig .arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+  .head { fill: var(--muted); }
+  .fig .dash { fill: none; stroke: var(--line-strong); stroke-width: 1.5; stroke-dasharray: 5 4; }
+  .fig .a0 { fill: var(--spk0); } .fig .a1 { fill: var(--spk1); }
+  .fig .c0 { stroke: var(--spk0); stroke-width: 1.6; } .fig .c1 { stroke: var(--spk1); stroke-width: 1.6; }
+  .fig .n0 { fill: var(--spk0); font-weight: 700; } .fig .n1 { fill: var(--spk1); font-weight: 700; }
+  .fig .wave rect { fill: var(--accent); }
+  .fig .talk { fill: var(--accent-weak); stroke: var(--accent); stroke-width: 1.2; }
+  .fig .hl { fill: var(--now-bg); }
+  .fig .on-hl { fill: var(--now-text); font-weight: 700; }
+  .fig .old { fill: var(--muted); text-decoration: line-through; }
+  .fig .fix { fill: var(--accent); font-weight: 700; }
+  .fig .bad { fill: var(--danger); font-weight: 600; }
+  .fig .cross { stroke: var(--danger); stroke-width: 2.5; stroke-linecap: round; }
+  .fig .halo { paint-order: stroke; stroke: var(--panel); stroke-width: 6px; stroke-linejoin: round; }
+  .fig .pri { fill: var(--btn); }
+  .fig .on-pri { fill: var(--on-btn); font-weight: 600; }
+  .fig .num circle { fill: var(--btn); stroke: var(--panel); stroke-width: 2; }
+  .fig .num text { fill: var(--on-btn); font-weight: 700; font-size: 11px; text-anchor: middle; }
+  /* 화면 구성 그림은 변환 화면과 같은 바탕·패널 색을 쓴다 */
+  .fig .scr { fill: var(--bg); stroke: var(--line-strong); stroke-width: 1.2; }
+  .fig .pan { fill: var(--panel); stroke: var(--line); }
+  .fig .inp { fill: var(--input-bg); stroke: var(--line-strong); }
+  .fig .cell { fill: var(--bg); }
+  .fig .rule { stroke: var(--line); }
+  .fig .ok-pill { fill: var(--ok-bg); stroke: var(--ok-line); }
+  .fig .ok-text { fill: var(--ok); }
+  .fig .rec-dot { fill: var(--danger); }
+
+  /* 순서: 진행 창의 단계 표시처럼 위쪽 선으로 잇는다 */
+  ol.steps { list-style: none; counter-reset: step; display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin: 18px 0 8px; padding: 0; }
+  ol.steps li { counter-increment: step; border-top: 3px solid var(--accent); padding-top: 12px; margin: 0; max-width: none; }
+  ol.steps strong { display: block; font-size: 16px; margin-bottom: 4px; }
+  ol.steps strong::before { content: counter(step) ". "; color: var(--accent); }
+  ol.steps span { color: var(--muted); font-size: 14px; }
+
+  ol.keys { list-style: none; counter-reset: key; columns: 2; column-gap: 32px; margin: 14px 0 0; padding: 0; font-size: 14px; }
+  ol.keys li { counter-increment: key; break-inside: avoid; position: relative; padding-left: 30px; margin-bottom: 8px; }
+  ol.keys li::before {
+    content: counter(key); position: absolute; left: 0; top: 2px; width: 20px; height: 20px; border-radius: 50%;
+    background: var(--btn); color: var(--on-btn); font-size: 11px; font-weight: 700; line-height: 20px; text-align: center;
+  }
+
+  /* 대본 한 줄의 구성 */
+  .line-parts { display: flex; flex-wrap: wrap; gap: 6px 4px; margin: 14px 0 6px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .line-parts span { display: flex; flex-direction: column; gap: 6px; }
+  .line-parts code { background: none; padding: 0 2px 6px; font-size: 15px; border-bottom: 2px solid var(--line-strong); white-space: nowrap; }
+  .line-parts small { font-size: 12px; color: var(--muted); padding: 0 2px; }
+  .line-parts .who code { color: var(--spk0); font-weight: 700; border-bottom-color: var(--spk0); }
+  .line-parts .also code { color: var(--muted); }
+
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin-top: 12px; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td:first-child { width: 38%; font-weight: 600; }
+
+  @media (max-width: 900px) {
+    header { padding: 10px 16px; }
+    .page { grid-template-columns: 1fr; gap: 20px; padding: 20px 16px 72px; }
+    nav.toc { position: static; }
+    nav.toc ol { display: flex; flex-wrap: wrap; gap: 2px 4px; border-left: 0; }
+    nav.toc a { padding: 6px 10px; margin: 0; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); }
+    nav.toc a.here { border-color: var(--accent); }
+    .lead h2 { font-size: 24px; }
+    ol.steps { grid-template-columns: 1fr; }
+    ol.keys { columns: 1; }
+    td:first-child { width: 44%; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  @media print {
+    header, nav.toc { display: none; }
+    .page { display: block; padding: 0; }
+    section { break-inside: avoid; margin-bottom: 28px; }
+    .fig svg { min-width: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>wav2txt 도움말</h1>
+  <a class="back" href="/">변환 화면</a>
+  <span class="spacer"></span>
+  <label class="theme">테마
+    <select id="theme" aria-label="화면 테마">
+      <option value="system">시스템 설정</option>
+      <option value="light">라이트</option>
+      <option value="dark">다크</option>
+    </select>
+  </label>
+</header>
+
+<!-- 그림들이 함께 쓰는 화살촉 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="head" d="M0,0 L8,4 L0,8 Z"/>
+    </marker>
+  </defs>
+</svg>
+
+<div class="page">
+  <nav class="toc" aria-label="목차">
+    <ol>
+      <li><a href="#flow">녹음이 대본이 되는 길</a></li>
+      <li><a href="#start">처음 쓰는 순서</a></li>
+      <li><a href="#result">결과 다루기</a></li>
+      <li><a href="#speakers">화자 수 고르기</a></li>
+      <li><a href="#mic">마이크로 녹음하기</a></li>
+      <li><a href="#terms">용어 사전</a></li>
+      <li><a href="#long">긴 녹음</a></li>
+      <li><a href="#offline">오프라인 동작</a></li>
+      <li><a href="#cli">명령줄로 쓰기</a></li>
+      <li><a href="#trouble">잘 안 될 때</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <section id="flow" class="lead">
+      <h2>녹음을 넣으면 누가 언제 무슨 말을 했는지 적어 줍니다</h2>
+      <p>회의나 통화 녹음 파일을 넣으면 화자 이름과 시각이 붙은 TXT 대본이 나옵니다. 모든 처리는 이 컴퓨터 안에서 끝납니다.</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 880 400" role="img" aria-labelledby="f1t f1d">
+            <title id="f1t">녹음이 대본이 되는 길</title>
+            <desc id="f1d">녹음 파일을 받아쓰기와 화자 분리에 넣고, 단어마다 화자를 붙인 뒤, 용어 사전으로 고쳐 TXT 대본을 만든다.</desc>
+            <rect class="box" x="16" y="96" width="130" height="108" rx="10"/>
+            <text class="t mid" x="81" y="120">녹음 파일</text>
+            <g class="wave">
+              <rect x="33" y="148" width="4" height="8" rx="2"/><rect x="40" y="144" width="4" height="16" rx="2"/>
+              <rect x="47" y="139" width="4" height="26" rx="2"/><rect x="54" y="145" width="4" height="14" rx="2"/>
+              <rect x="61" y="137" width="4" height="30" rx="2"/><rect x="68" y="134" width="4" height="36" rx="2"/>
+              <rect x="75" y="141" width="4" height="22" rx="2"/><rect x="82" y="146" width="4" height="12" rx="2"/>
+              <rect x="89" y="138" width="4" height="28" rx="2"/><rect x="96" y="135" width="4" height="34" rx="2"/>
+              <rect x="103" y="143" width="4" height="18" rx="2"/><rect x="110" y="147" width="4" height="10" rx="2"/>
+              <rect x="117" y="141" width="4" height="22" rx="2"/><rect x="124" y="146" width="4" height="12" rx="2"/>
+            </g>
+            <text class="m s mid" x="81" y="192">WAV, m4a, mp3</text>
+
+            <path class="arrow" marker-end="url(#ah)" d="M146,150 C168,150 168,78 188,78"/>
+            <path class="arrow" marker-end="url(#ah)" d="M146,150 C168,150 168,222 188,222"/>
+
+            <rect class="box" x="190" y="24" width="210" height="108" rx="10"/>
+            <text class="t" x="206" y="48">받아쓰기</text>
+            <text class="m" x="206" y="66">글자와 단어마다 시간을 구함</text>
+            <rect class="chip" x="206" y="76" width="24" height="22" rx="6"/><text class="w" x="218" y="92">네</text>
+            <rect class="chip" x="236" y="76" width="96" height="22" rx="6"/><text class="w" x="284" y="92">에스투비입니다</text>
+            <rect class="chip" x="338" y="76" width="36" height="22" rx="6"/><text class="w" x="356" y="92">견적</text>
+            <text class="m s mid num-t" x="218" y="116">0.3초</text><text class="m s mid num-t" x="284" y="116">0.6초</text><text class="m s mid num-t" x="356" y="116">2.1초</text>
+
+            <rect class="box" x="190" y="168" width="210" height="108" rx="10"/>
+            <text class="t" x="206" y="192">화자 분리</text>
+            <text class="m" x="206" y="210">누가 언제 말했는지 찾음</text>
+            <rect class="track" x="206" y="224" width="178" height="10" rx="3"/><rect class="track" x="206" y="242" width="178" height="10" rx="3"/>
+            <rect class="a0" x="206" y="224" width="70" height="10" rx="3"/><rect class="a0" x="318" y="224" width="30" height="10" rx="3"/>
+            <rect class="a1" x="282" y="242" width="30" height="10" rx="3"/><rect class="a1" x="352" y="242" width="32" height="10" rx="3"/>
+
+            <path class="arrow" marker-end="url(#ah)" d="M400,78 C422,78 422,126 442,126"/>
+            <path class="arrow" marker-end="url(#ah)" d="M400,222 C422,222 422,174 442,174"/>
+
+            <rect class="box" x="444" y="88" width="190" height="124" rx="10"/>
+            <text class="t" x="460" y="112">단어에 화자 붙이기</text>
+            <rect class="chip c0" x="460" y="124" width="24" height="22" rx="6"/><text class="w" x="472" y="140">네</text>
+            <rect class="chip c0" x="490" y="124" width="96" height="22" rx="6"/><text class="w" x="538" y="140">에스투비입니다</text>
+            <rect class="chip c1" x="460" y="152" width="36" height="22" rx="6"/><text class="w" x="478" y="168">견적</text>
+            <rect class="chip c1" x="502" y="152" width="72" height="22" rx="6"/><text class="w" x="538" y="168">문의드려요</text>
+            <circle class="a0" cx="466" cy="194" r="4"/><text class="m" x="475" y="198">화자1</text>
+            <circle class="a1" cx="522" cy="194" r="4"/><text class="m" x="531" y="198">화자2</text>
+
+            <path class="arrow" marker-end="url(#ah)" d="M634,150 L676,150"/>
+
+            <rect class="box" x="678" y="96" width="186" height="108" rx="10"/>
+            <text class="t" x="694" y="120">용어 교정</text>
+            <text x="694" y="146"><tspan class="old">에스투비</tspan><tspan class="m" dx="6">→</tspan><tspan class="fix" dx="6">S2B</tspan></text>
+            <text class="m" x="694" y="170">사전에 적은 표기로 바꿈</text>
+            <text class="m s" x="694" y="188">용어 사전이 있을 때만</text>
+
+            <path class="arrow" marker-end="url(#ah)" d="M771,204 L771,298"/>
+
+            <rect class="box" x="16" y="300" width="848" height="84" rx="10"/>
+            <text class="t" x="32" y="332">TXT 대본</text>
+            <text class="m" x="32" y="354">저장되는 결과</text>
+            <text class="num-t" x="150" y="332"><tspan class="m">[00:00:00 - 00:00:02]</tspan><tspan class="n0" dx="6">화자1:</tspan><tspan dx="6">네, S2B입니다</tspan></text>
+            <text class="num-t" x="150" y="358"><tspan class="m">[00:00:02 - 00:00:04]</tspan><tspan class="n1" dx="6">화자2:</tspan><tspan dx="6">견적 문의드려요</tspan></text>
+            <text class="m end" x="848" y="345">한 줄에 시각, 화자, 말한 내용</text>
+          </svg>
+        </div>
+        <figcaption>받아쓰기와 화자 분리는 서로 다른 모델이 맡습니다. 받아쓰기가 단어마다 시간을 구하고, 그 시간에 말하고 있던 사람을 단어에 붙입니다.</figcaption>
+      </figure>
+    </section>
+
+    <section id="start">
+      <h2>처음 쓰는 순서</h2>
+      <ol class="steps">
+        <li><strong>녹음 파일 넣기</strong><span>왼쪽 위 칸에 파일을 끌어다 놓거나 칸을 눌러 고릅니다. WAV는 항상 받고, 이 컴퓨터에 변환 도구가 있으면 m4a(음성 메모), mp3, flac도 받습니다. 받는 형식은 파일 칸에 적혀 있습니다.</span></li>
+        <li><strong>옵션 확인하기</strong><span>언어는 한국어가 기본입니다. 말한 사람이 몇 명인지 알면 화자 수를 정해 주세요. 결과가 더 정확해집니다.</span></li>
+        <li><strong>변환 시작 누르기</strong><span>진행 창에 지금 단계와 걸린 시간이 나옵니다. 도중에 멈출 수 있고, 끝나면 오른쪽에 대본이 나옵니다. 변환하지 못했으면 그 자리 맨 위에 까닭이 나옵니다.</span></li>
+      </ol>
+
+      <h3>화면 구성</h3>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 880 470" role="img" aria-labelledby="f2t f2d">
+            <title id="f2t">변환 화면 구성</title>
+            <desc id="f2d">왼쪽에 파일 칸, 녹음 단추, 옵션, 변환 시작 단추가 있고 오른쪽에 통계, 재생 막대, 타임라인, 화자 이름, 대본, TXT 단추가 있다. 번호는 아래 설명과 짝을 이룬다.</desc>
+            <rect class="scr" x="16" y="16" width="848" height="438" rx="12"/>
+            <path class="pan" d="M16,56 V28 a12,12 0 0 1 12,-12 H852 a12,12 0 0 1 12,12 V56 Z"/>
+            <text class="t" x="34" y="41">wav2txt</text>
+            <rect class="ok-pill" x="100" y="27" width="78" height="18" rx="9"/><text class="s mid ok-text" x="139" y="40">모델 준비됨</text>
+            <rect class="ok-pill" x="186" y="27" width="84" height="18" rx="9"/><text class="s mid ok-text" x="228" y="40">오프라인 모드</text>
+            <rect class="inp" x="628" y="26" width="66" height="20" rx="5"/><text class="s mid" x="661" y="40">용어 사전</text>
+            <rect class="inp" x="702" y="26" width="56" height="20" rx="5"/><text class="s mid" x="730" y="40">도움말</text>
+            <rect class="inp" x="766" y="26" width="82" height="20" rx="5"/><text class="s mid" x="807" y="40">테마: 시스템</text>
+
+            <rect class="pan" x="32" y="72" width="230" height="170" rx="8"/>
+            <text class="m" x="46" y="94">1. 오디오 파일</text>
+            <rect class="dash" x="46" y="104" width="202" height="46" rx="8"/>
+            <text class="s mid" x="147" y="131">파일을 끌어다 놓거나 눌러서 선택</text>
+            <rect class="inp" x="46" y="160" width="202" height="24" rx="5"/><text class="m s" x="56" y="176">시험 녹음에서 고르기</text>
+            <rect class="inp" x="46" y="194" width="202" height="30" rx="5"/><circle class="rec-dot" cx="118" cy="209" r="4"/><text class="s" x="128" y="213">녹음 시작</text>
+
+            <rect class="pan" x="32" y="254" width="230" height="184" rx="8"/>
+            <text class="m" x="46" y="276">2. 옵션</text>
+            <rect class="inp" x="46" y="286" width="202" height="22" rx="5"/><text class="s" x="56" y="301">언어: 한국어</text>
+            <rect class="inp" x="46" y="314" width="202" height="22" rx="5"/><text class="s" x="56" y="329">화자 수: 자동으로 추정</text>
+            <rect class="inp" x="46" y="342" width="202" height="22" rx="5"/><text class="s" x="56" y="357">받아쓰기 방식: 말한 그대로</text>
+            <rect class="pri" x="46" y="374" width="202" height="30" rx="5"/><text class="s mid on-pri" x="147" y="393">변환 시작</text>
+            <rect class="inp" x="46" y="410" width="202" height="20" rx="5"/><text class="s mid" x="147" y="424">초기화</text>
+
+            <rect class="pan" x="278" y="72" width="570" height="366" rx="8"/>
+            <g class="num-t">
+              <rect class="cell" x="292" y="86" width="83" height="40" rx="6"/><text class="m s" x="300" y="102">오디오 길이</text><text class="s" x="300" y="118" font-weight="700">02:00</text>
+              <rect class="cell" x="383" y="86" width="83" height="40" rx="6"/><text class="m s" x="391" y="102">받아쓰기</text><text class="s" x="391" y="118" font-weight="700">7.1초</text>
+              <rect class="cell" x="474" y="86" width="83" height="40" rx="6"/><text class="m s" x="482" y="102">화자 분리</text><text class="s" x="482" y="118" font-weight="700">3.4초</text>
+              <rect class="cell" x="565" y="86" width="83" height="40" rx="6"/><text class="m s" x="573" y="102">처리 합계</text><text class="s" x="573" y="118" font-weight="700">10.5초</text>
+              <rect class="cell" x="656" y="86" width="83" height="40" rx="6"/><text class="m s" x="664" y="102">화자</text><text class="s" x="664" y="118" font-weight="700">2명</text>
+              <rect class="cell" x="747" y="86" width="83" height="40" rx="6"/><text class="m s" x="755" y="102">발화 / 단어</text><text class="s" x="755" y="118" font-weight="700">17 / 268</text>
+            </g>
+            <rect class="inp" x="292" y="138" width="540" height="26" rx="13"/>
+            <path d="M306,145 L316,151 L306,157 Z" fill="var(--text)"/>
+            <line x1="328" y1="151" x2="816" y2="151" stroke="var(--line-strong)" stroke-width="3" stroke-linecap="round"/>
+            <line x1="328" y1="151" x2="438" y2="151" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/>
+            <text class="m s" x="292" y="187">화자1</text><rect class="cell" x="336" y="178" width="496" height="10" rx="3"/>
+            <text class="m s" x="292" y="205">화자2</text><rect class="cell" x="336" y="196" width="496" height="10" rx="3"/>
+            <rect class="a0" x="336" y="178" width="96" height="10" rx="3"/><rect class="a0" x="520" y="178" width="130" height="10" rx="3"/><rect class="a0" x="742" y="178" width="60" height="10" rx="3"/>
+            <rect class="a1" x="438" y="196" width="76" height="10" rx="3"/><rect class="a1" x="656" y="196" width="80" height="10" rx="3"/>
+            <line x1="438" y1="174" x2="438" y2="210" stroke="var(--text)" stroke-width="2"/>
+            <circle class="a0" cx="306" cy="229" r="5"/><text class="s" x="316" y="233">화자1</text>
+            <circle class="a1" cx="360" cy="229" r="5"/><text class="s" x="370" y="233">화자2</text>
+            <rect class="inp" x="676" y="218" width="66" height="22" rx="5"/><text class="s mid" x="709" y="233">TXT 복사</text>
+            <rect class="inp" x="750" y="218" width="82" height="22" rx="5"/><text class="s mid" x="791" y="233">TXT 다운로드</text>
+
+            <line class="rule" x1="292" y1="250" x2="832" y2="250"/><line class="rule" x1="292" y1="296" x2="832" y2="296"/>
+            <line class="rule" x1="292" y1="342" x2="832" y2="342"/><line class="rule" x1="292" y1="388" x2="832" y2="388"/>
+            <g class="num-t">
+              <text class="m s" x="292" y="277">00:00 – 00:04</text><text class="s n1" x="376" y="277">화자2</text>
+              <text x="428" y="278">안녕하세요,</text><rect class="hl" x="500" y="263" width="34" height="21" rx="4"/><text class="on-hl" x="504" y="278">견적</text><text x="540" y="278">요청 방법을 여쭤보려고요</text>
+              <text class="m s" x="292" y="323">00:04 – 00:07</text><text class="s n0" x="376" y="323">화자1</text><text x="428" y="324">네, 어떤 물품을 찾으시나요?</text>
+              <text class="m s" x="292" y="369">00:07 – 00:10</text><text class="s n1" x="376" y="369">화자2</text><text x="428" y="370">사무용 의자 스무 개입니다</text>
+              <text class="m s" x="292" y="415">00:10 – 00:12</text><text class="s n0" x="376" y="415">화자1</text><text x="428" y="416">확인해 보겠습니다</text>
+            </g>
+
+            <g class="num"><circle cx="46" cy="104" r="10"/><text x="46" y="108">1</text></g>
+            <g class="num"><circle cx="46" cy="194" r="10"/><text x="46" y="198">2</text></g>
+            <g class="num"><circle cx="46" cy="286" r="10"/><text x="46" y="290">3</text></g>
+            <g class="num"><circle cx="46" cy="374" r="10"/><text x="46" y="378">4</text></g>
+            <g class="num"><circle cx="286" cy="82" r="10"/><text x="286" y="86">5</text></g>
+            <g class="num"><circle cx="292" cy="138" r="10"/><text x="292" y="142">6</text></g>
+            <g class="num"><circle cx="286" cy="229" r="10"/><text x="286" y="233">7</text></g>
+            <g class="num"><circle cx="414" cy="264" r="10"/><text x="414" y="268">8</text></g>
+            <g class="num"><circle cx="676" cy="218" r="10"/><text x="676" y="222">9</text></g>
+            <g class="num"><circle cx="628" cy="26" r="10"/><text x="628" y="30">10</text></g>
+          </svg>
+        </div>
+      </figure>
+      <ol class="keys">
+        <li>파일 칸. 끌어다 놓거나 눌러서 고릅니다. 키보드로는 <kbd>Tab</kbd>으로 가서 <kbd>Enter</kbd>를 누릅니다.</li>
+        <li>녹음 시작. 마이크로 말하면서 바로 받아씁니다.</li>
+        <li>옵션. 언어, 화자 수, 받아쓰기 방식("음", "어" 같은 군말을 둘지 뺄지)을 정합니다.</li>
+        <li>변환 시작과 초기화.</li>
+        <li>걸린 시간, 찾은 화자 수, 발화와 단어 수. 바로 위 알림 줄에 '완료'와 주의, 오류가 나옵니다.</li>
+        <li>재생 막대와 화자별 타임라인. 타임라인을 누르면 그 시각으로 갑니다.</li>
+        <li>화자 이름. 누르면 바꿀 수 있고 TXT에도 반영됩니다.</li>
+        <li>대본. 단어나 시각을 누르면 그 자리부터 재생합니다.</li>
+        <li>TXT 복사와 TXT 다운로드.</li>
+        <li>용어 사전. 자주 틀리는 말을 바른 표기로 고칩니다.</li>
+      </ol>
+    </section>
+
+    <section id="result">
+      <h2>결과 다루기</h2>
+      <h3>들으면서 확인하기</h3>
+      <p>대본의 단어를 누르면 그 단어부터 재생합니다. <kbd>Space</kbd>는 재생과 일시정지입니다. 재생 중에는 지금 나오는 단어가 노랗게 표시되고, 대본이 그 줄을 따라 움직입니다. 따라오지 않게 하려면 "재생 위치 따라가기"를 끕니다.</p>
+      <h3>화자 이름 바꾸기</h3>
+      <p>타임라인 아래의 화자 이름을 누르고 새 이름을 적은 뒤 <kbd>Enter</kbd>를 누릅니다. 대본과 TXT에 바로 반영됩니다. 한 사람이 두 화자로 나뉘어 나왔다면 두 화자에 같은 이름을 주세요. TXT에서 이어지는 줄이 한 사람으로 합쳐집니다.</p>
+      <h3>대본 한 줄의 구성</h3>
+      <div class="line-parts" role="img" aria-label="대본 한 줄: 시작 시각과 끝 시각, 화자 이름, 말한 내용, 동시 발화 표시">
+        <span><code>[00:01:12 - 00:01:19]</code><small>시작 시각 - 끝 시각</small></span>
+        <span class="who"><code>화자1:</code><small>화자 이름</small></span>
+        <span><code>네, 그 건은 내일 처리하겠습니다.</code><small>말한 내용</small></span>
+        <span class="also"><code>(동시 발화: 화자2)</code><small>함께 말한 사람이 있을 때만</small></span>
+      </div>
+      <p>"동시 발화"는 그 줄에서 다른 사람이 1초 이상 함께 말했다는 표시입니다. 받아쓰기는 겹친 소리에서 주로 한 사람 말만 적으므로, 함께 말한 사람의 말은 그 줄에서 빠졌을 수 있습니다.</p>
+      <p>페이지를 닫거나 새로 고치면 결과가 사라집니다. 필요한 대본은 TXT 다운로드로 먼저 받아 두세요.</p>
+    </section>
+
+    <section id="speakers">
+      <h2>화자 수 고르기</h2>
+      <p>말한 사람 수를 아는 만큼 알려 주면 화자 분리가 더 정확해집니다.</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 880 250" role="img" aria-labelledby="f3t f3d">
+            <title id="f3t">화자 수 옵션 고르기</title>
+            <desc id="f3d">말한 사람 수를 정확히 알면 정확히 지정, 대략 알면 범위 지정, 모르면 자동으로 추정을 고른다.</desc>
+            <rect class="box" x="16" y="85" width="230" height="80" rx="10"/>
+            <text class="t mid" x="131" y="120">말한 사람이</text>
+            <text class="t mid" x="131" y="142">몇 명인지 아나요?</text>
+            <path class="arrow" marker-end="url(#ah)" d="M246,125 C330,125 330,47 418,47"/>
+            <path class="arrow" marker-end="url(#ah)" d="M246,125 L418,125"/>
+            <path class="arrow" marker-end="url(#ah)" d="M246,125 C330,125 330,203 418,203"/>
+            <text class="halo mid" x="331" y="90">정확히 안다</text>
+            <text class="halo mid" x="331" y="129">대략 안다</text>
+            <text class="halo mid" x="331" y="168">모른다</text>
+            <rect class="box" x="420" y="16" width="444" height="62" rx="10"/>
+            <text class="t" x="436" y="42">정확히 지정</text>
+            <text class="m" x="436" y="62">통화 2명, 회의 4명처럼 확실할 때. 1분 이하 짧은 녹음에도 권합니다</text>
+            <rect class="box" x="420" y="94" width="444" height="62" rx="10"/>
+            <text class="t" x="436" y="120">범위 지정</text>
+            <text class="m" x="436" y="140">3~5명처럼 어림만 될 때. 최소나 최대 한쪽만 적어도 됩니다</text>
+            <rect class="box" x="420" y="172" width="444" height="62" rx="10"/>
+            <text class="t" x="436" y="198">자동으로 추정</text>
+            <text class="m" x="436" y="218">기본값. 1분 이하 짧은 녹음에서는 실제보다 적게 찾기 쉽습니다</text>
+          </svg>
+        </div>
+      </figure>
+      <p>자동으로 두면 아주 잠깐(10초 미만) 말한 사람은 목소리가 가장 비슷한 화자에 합쳐질 수 있습니다. 화자가 실제와 다르게 나왔다면 수를 정확히 지정해 다시 변환해 보세요.</p>
+    </section>
+
+    <section id="mic">
+      <h2>마이크로 녹음하며 받아쓰기</h2>
+      <p>"녹음 시작"을 누르고 말하면, 말이 잠깐 끊길 때마다 그 문장이 화면에 나옵니다. 화자 이름은 "녹음 끝내기"를 누른 뒤에 붙습니다. 화자 분리는 녹음 전체를 들어야 하기 때문입니다.</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 880 252" role="img" aria-labelledby="f4t f4d">
+            <title id="f4t">마이크 녹음의 흐름</title>
+            <desc id="f4d">말이 쉴 때마다 그 문장이 화면에 나오고, 녹음을 끝내면 녹음 전체로 화자를 나눠 결과 화면을 보여 준다.</desc>
+            <text class="m" x="24" y="24">말소리</text>
+            <rect class="talk" x="24" y="36" width="200" height="44" rx="8"/><text class="s mid" x="124" y="62">“안녕하세요, 문의드립니다”</text>
+            <rect class="talk" x="264" y="36" width="140" height="44" rx="8"/><text class="s mid" x="334" y="62">“네, 말씀하세요”</text>
+            <rect class="talk" x="444" y="36" width="160" height="44" rx="8"/><text class="s mid" x="524" y="62">“견적 요청은요…”</text>
+            <text class="m s mid" x="244" y="62">쉼</text><text class="m s mid" x="424" y="62">쉼</text>
+            <rect class="box" x="24" y="132" width="580" height="104" rx="10"/>
+            <text class="m end" x="588" y="156">화면에 나오는 줄</text>
+            <text class="num-t" x="40" y="162"><tspan class="m">00:01</tspan><tspan dx="8">안녕하세요, 문의드립니다</tspan></text>
+            <text class="num-t" x="40" y="190"><tspan class="m">00:05</tspan><tspan dx="8">네, 말씀하세요</tspan></text>
+            <text class="m" x="40" y="218">듣는 중…</text>
+            <path class="arrow" marker-end="url(#ah)" d="M244,72 V151 Q244,157 238,157 H232"/>
+            <path class="arrow" marker-end="url(#ah)" d="M424,72 V179 Q424,185 418,185 H178"/>
+            <line class="dash" x1="624" y1="16" x2="624" y2="236"/>
+            <text class="m s" x="632" y="112">녹음 끝내기</text>
+            <path class="arrow" marker-end="url(#ah)" d="M604,58 L646,58"/>
+            <rect class="box" x="648" y="36" width="216" height="44" rx="8"/><text class="mid" x="756" y="63">녹음 전체로 화자 분리</text>
+            <path class="arrow" marker-end="url(#ah)" d="M756,80 L756,130"/>
+            <rect class="box" x="648" y="132" width="216" height="104" rx="10"/>
+            <text class="t" x="664" y="156">결과 화면</text>
+            <text x="664" y="184"><tspan class="n0">화자1</tspan><tspan dx="6">안녕하세요, 문의드…</tspan></text>
+            <text x="664" y="210"><tspan class="n1">화자2</tspan><tspan dx="6">네, 말씀하세요</tspan></text>
+          </svg>
+        </div>
+      </figure>
+      <ul>
+        <li>말이 0.5초 이상 끊기면 그 문장을 받아씁니다. 15초 넘게 쉬지 않고 말하면 가장 조용한 곳에서 잘라 받아씁니다.</li>
+        <li>언어와 화자 수는 녹음을 시작할 때의 값을 씁니다. 한 번에 4시간까지 녹음할 수 있습니다.</li>
+        <li>녹음은 <code>마이크-날짜-시각.wav</code>로 남습니다. 다시 재생하거나 "변환 시작"으로 통째로 다시 변환할 수 있습니다.</li>
+        <li>브라우저는 주소가 <code>127.0.0.1</code>이나 <code>localhost</code>일 때만 마이크를 엽니다. 처음 한 번은 브라우저가 마이크 사용을 묻습니다.</li>
+      </ul>
+    </section>
+
+    <section id="terms">
+      <h2>용어 사전</h2>
+      <p>받아쓰기 모델은 회사 이름이나 업무 용어를 들리는 대로 적습니다. 자주 틀리는 말을 사전에 적어 두면 변환할 때마다 바른 표기로 고칩니다.</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 880 224" role="img" aria-labelledby="f5t f5d">
+            <title id="f5t">용어 사전이 대본을 고치는 방법</title>
+            <desc id="f5d">받아쓴 글자에서 사전에 적힌 틀린 표기를 찾아 바른 표기로 바꾼다. 대본에서 틀린 말을 드래그하면 사전에 바로 추가할 수 있다.</desc>
+            <rect class="box" x="16" y="20" width="264" height="84" rx="10"/>
+            <text class="m" x="32" y="44">받아쓴 그대로</text>
+            <text x="32" y="76" font-size="14"><tspan class="bad">예스투비</tspan><tspan dx="5">학교 장터에서 견적을…</tspan></text>
+            <path class="arrow" marker-end="url(#ah)" d="M280,62 L306,62"/>
+            <rect class="box" x="308" y="20" width="264" height="184" rx="10"/>
+            <text class="t" x="324" y="46">용어 사전</text>
+            <text class="m s" x="324" y="64">바른 표기 = 틀린 표기</text>
+            <line class="rule" x1="324" y1="76" x2="556" y2="76"/>
+            <text x="324" y="98"><tspan class="fix">S2B</tspan><tspan dx="5">= 에스투비, 예스투비</tspan></text>
+            <line class="rule" x1="324" y1="110" x2="556" y2="110"/>
+            <text x="324" y="132"><tspan class="fix">1인수의</tspan><tspan dx="5">= 일인 수위</tspan></text>
+            <line class="rule" x1="324" y1="144" x2="556" y2="144"/>
+            <text x="324" y="166"><tspan class="fix">수의계약</tspan><tspan dx="5">= 수위 계약</tspan></text>
+            <text class="m s" x="324" y="190">파일: 모델 폴더 옆의 terms.txt</text>
+            <path class="arrow" marker-end="url(#ah)" d="M572,62 L598,62"/>
+            <rect class="box" x="600" y="20" width="264" height="84" rx="10"/>
+            <text class="m" x="616" y="44">고친 대본</text>
+            <rect class="hl" x="612" y="60" width="36" height="22" rx="4"/>
+            <text x="616" y="76" font-size="14"><tspan class="on-hl">S2B</tspan><tspan dx="9">학교 장터에서 견적을…</tspan></text>
+
+            <rect class="box" x="16" y="120" width="264" height="84" rx="10"/>
+            <text class="m" x="32" y="142">대본에서 틀린 말을 드래그하면</text>
+            <rect class="talk" x="28" y="150" width="60" height="22" rx="4"/>
+            <text x="32" y="166">예스투비<tspan dx="8">학교 장터…</tspan></text>
+            <rect class="pri" x="28" y="177" width="106" height="20" rx="5"/><text class="s mid on-pri" x="81" y="191">용어 사전에 추가</text>
+            <path class="arrow" marker-end="url(#ah)" d="M280,162 L306,162"/>
+            <rect class="box" x="600" y="120" width="264" height="84" rx="10"/>
+            <text class="m" x="616" y="144">뒤에 붙은 조사는 그대로 둡니다</text>
+            <text x="616" y="170"><tspan class="old">에스투비에서는</tspan><tspan class="m" dx="6">→</tspan><tspan dx="6">S2B에서는</tspan></text>
+            <text class="m s" x="616" y="192">띄어쓰기는 있어도 없어도 같게 봅니다</text>
+          </svg>
+        </div>
+      </figure>
+      <ul>
+        <li>오른쪽 위 "용어 사전"을 누르면 목록을 보고 고칠 수 있습니다. 틀린 표기는 쉼표로 나눠 여러 개 적습니다.</li>
+        <li>대본에서 틀린 말을 드래그하면 "용어 사전에 추가" 단추가 나옵니다. 바른 표기만 적고 저장하면 됩니다.</li>
+        <li>저장하면 지금 보고 있는 대본에도 다시 변환하지 않고 바로 적용됩니다.</li>
+        <li>일반 단어는 앞말과 함께 적으세요. "유튜브"만 넣으면 모든 "유튜브"가 바뀌므로 "안녕하십니까 유튜브"처럼 적습니다.</li>
+        <li>사람 이름 같은 개인정보는 이 컴퓨터의 <code>terms.txt</code>에만 두세요. 이 파일은 다시 설치해도 남습니다.</li>
+      </ul>
+    </section>
+
+    <section id="long">
+      <h2>긴 녹음</h2>
+      <p>몇 시간짜리 회의도 그대로 넣으면 됩니다. 받아쓰기는 10분씩 나눠 하고, 나눈 자리에서 말이 잘리지 않도록 앞뒤 15초를 겹쳐 받아쓴 뒤 이어 붙입니다.</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 880 170" role="img" aria-labelledby="f6t f6d">
+            <title id="f6t">긴 녹음을 나눠 받아쓰는 방법</title>
+            <desc id="f6d">10분 구간이 앞뒤로 15초씩 겹치고, 겹친 부분에서 단어가 없는 곳을 골라 잇는다.</desc>
+            <rect class="talk" x="40" y="30" width="215" height="24" rx="6"/><text class="s mid" x="140" y="46">10분 구간</text>
+            <rect class="talk" x="225" y="60" width="230" height="24" rx="6"/><text class="s mid" x="340" y="76">10분 구간</text>
+            <rect class="talk" x="425" y="90" width="230" height="24" rx="6"/><text class="s mid" x="540" y="106">10분 구간</text>
+            <rect class="talk" x="625" y="30" width="215" height="24" rx="6"/><text class="s mid" x="740" y="46">10분 구간</text>
+            <rect class="hl" x="225" y="30" width="30" height="54" rx="4" opacity=".75"/>
+            <rect class="hl" x="425" y="60" width="30" height="54" rx="4" opacity=".75"/>
+            <rect class="hl" x="625" y="30" width="30" height="84" rx="4" opacity=".75"/>
+            <text class="s mid" x="240" y="20">겹치는 15초</text>
+            <line class="rule" x1="40" y1="130" x2="840" y2="130" style="stroke: var(--line-strong)"/>
+            <g class="num-t">
+              <text class="m s mid" x="40" y="150">0</text><text class="m s mid" x="240" y="150">10분</text><text class="m s mid" x="440" y="150">20분</text>
+              <text class="m s mid" x="640" y="150">30분</text><text class="m s mid" x="840" y="150">40분</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>그림에서는 겹치는 부분을 실제보다 넓게 그렸습니다.</figcaption>
+      </figure>
+      <ul>
+        <li>파일은 4GB까지 올릴 수 있습니다. 3시간 녹음을 M4 Max에서 4분 안팎에 변환했습니다.</li>
+        <li>"변환 중지"를 누르면 지금 받아쓰던 구간(최대 10분 분량)을 마친 뒤 멈춥니다.</li>
+        <li>변환하는 동안 페이지를 닫지 마세요. 닫거나 새로 고치려 하면 브라우저가 먼저 묻습니다.</li>
+      </ul>
+    </section>
+
+    <section id="offline">
+      <h2>오프라인 동작</h2>
+      <p>녹음과 대본은 이 컴퓨터 밖으로 나가지 않습니다. 프로그램은 실행할 때 바깥으로 나가는 네트워크 연결을 막아 두고, 모델도 이 컴퓨터의 폴더에서 읽습니다. 화면 위의 "오프라인 모드" 표시가 그 상태를 뜻합니다.</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 880 200" role="img" aria-labelledby="f7t f7d">
+            <title id="f7t">이 컴퓨터 안에서만 동작</title>
+            <desc id="f7d">브라우저와 wav2txt 서버, 모델 폴더가 모두 이 컴퓨터 안에 있고 인터넷으로 나가는 연결은 막혀 있다.</desc>
+            <rect class="box" x="16" y="16" width="620" height="168" rx="14"/>
+            <text class="m" x="36" y="44">이 컴퓨터</text>
+            <rect class="chip" x="36" y="64" width="160" height="88" rx="10"/><text class="t mid" x="116" y="102">브라우저</text><text class="m mid" x="116" y="124">변환 화면, 도움말</text>
+            <rect class="chip" x="256" y="64" width="160" height="88" rx="10"/><text class="t mid" x="336" y="102">wav2txt 서버</text><text class="m mid num-t" x="336" y="124">127.0.0.1:7860</text>
+            <rect class="chip" x="456" y="64" width="160" height="88" rx="10"/><text class="t mid" x="536" y="102">모델 폴더</text><text class="m mid" x="536" y="124">받아쓰기, 화자 분리</text>
+            <path class="arrow" marker-end="url(#ah)" marker-start="url(#ah)" d="M200,108 L252,108"/>
+            <path class="arrow" marker-end="url(#ah)" d="M452,108 L420,108"/>
+            <rect class="dash" x="720" y="64" width="144" height="88" rx="10"/><text class="t mid" x="792" y="102">인터넷</text><text class="m mid" x="792" y="124">연결하지 않음</text>
+            <line class="dash" x1="636" y1="108" x2="720" y2="108"/>
+            <line class="cross" x1="670" y1="100" x2="686" y2="116"/><line class="cross" x1="686" y1="100" x2="670" y2="116"/>
+          </svg>
+        </div>
+      </figure>
+    </section>
+
+    <section id="cli">
+      <h2>명령줄로 쓰기</h2>
+      <p>여러 파일을 한꺼번에 변환할 때는 명령이 편합니다. 설치한 폴더의 <code>bin/wav2txt</code>를 씁니다.</p>
+<pre><code>wav2txt 회의.wav                          <span class="c"># 회의.txt 를 만듭니다</span>
+wav2txt 통화.m4a --num-speakers 2         <span class="c"># 말한 사람이 2명</span>
+wav2txt 통화.wav --speaker-names 상담원,고객  <span class="c"># 먼저 말한 순서대로 이름 붙이기</span>
+wav2txt 녹음폴더/ -o 대본폴더/              <span class="c"># 폴더 안의 녹음을 모두 변환</span>
+wav2txt --doctor                          <span class="c"># 장치, 모델, 용어 사전, 오프라인 설정 점검</span>
+wav2txt-ui                                <span class="c"># 이 화면을 엽니다 (http://127.0.0.1:7860)</span></code></pre>
+      <p>모든 옵션은 <code>wav2txt --help</code>에 있습니다.</p>
+    </section>
+
+    <section id="trouble">
+      <h2>잘 안 될 때</h2>
+      <table>
+        <thead><tr><th>이럴 때</th><th>해 볼 것</th></tr></thead>
+        <tbody>
+          <tr><td>화자가 실제보다 적거나 많게 나옵니다</td><td>화자 수를 "정확히 지정"으로 정해 다시 변환합니다. 한 사람이 둘로 나뉘었다면 두 화자에 같은 이름을 줍니다.</td></tr>
+          <tr><td>회사 이름이나 업무 용어가 틀리게 적힙니다</td><td>틀린 말을 드래그해 용어 사전에 넣습니다. 다음 변환부터 자동으로 고쳐집니다.</td></tr>
+          <tr><td>"녹음 시작"이 눌리지 않습니다</td><td>주소가 <code>127.0.0.1</code>이나 <code>localhost</code>인지, 브라우저 주소창의 사이트 설정에서 마이크가 허용돼 있는지 확인합니다.</td></tr>
+          <tr><td>m4a나 mp3 파일을 고를 수 없습니다</td><td>변환 도구가 없는 컴퓨터에서는 WAV만 받습니다. Mac에는 기본으로 있고, Linux에는 ffmpeg가 설치돼 있어야 합니다.</td></tr>
+          <tr><td>"모델 오류"나 "서버 연결 안 됨"이 보입니다</td><td>프로그램을 실행한 터미널 창이 켜져 있는지 봅니다. 터미널에서 <code>wav2txt --doctor</code>를 실행하면 무엇이 빠졌는지 알려 줍니다.</td></tr>
+          <tr><td>변환이 아주 오래 걸립니다</td><td>화면 맨 위에 "장치 cpu"라고 나오면 GPU 없이 도는 것입니다. Apple silicon Mac이나 NVIDIA GPU가 있는 컴퓨터에서 훨씬 빠릅니다.</td></tr>
+          <tr><td>말소리를 찾지 못했다고 나옵니다</td><td>녹음이 비었거나 소리가 거의 없는 파일입니다. 다른 프로그램으로 재생해 소리가 들리는지 확인합니다.</td></tr>
+          <tr><td>보던 결과가 사라졌습니다</td><td>페이지를 새로 고치면 결과가 지워집니다. 같은 파일을 다시 변환하고, 필요한 대본은 TXT로 받아 둡니다.</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const select = document.getElementById("theme");
+  select.value = document.documentElement.dataset.theme || "system";
+  select.addEventListener("change", () => {
+    const t = select.value;
+    if (t === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = t;
+    try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
+  });
+
+  // 지금 읽는 곳을 목차에 표시한다
+  const links = new Map([...document.querySelectorAll("nav.toc a")].map((a) => [a.hash.slice(1), a]));
+  const mark = (id) => links.forEach((a, key) => a.classList.toggle("here", key === id));
+  if ("IntersectionObserver" in window) {
+    const seen = new IntersectionObserver((entries) => {
+      const top = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+      if (top) mark(top.target.id);
+    }, { rootMargin: "-15% 0px -70% 0px" });
+    document.querySelectorAll("main section[id]").forEach((s) => seen.observe(s));
+  }
+  mark(location.hash.slice(1) || "flow");
+})();
+</script>
+</body>
+</html>

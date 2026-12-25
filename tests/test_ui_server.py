@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -13,7 +14,7 @@ import pytest
 from scipy.io import wavfile
 
 from wav2txt.models import Turn, Utterance, Word
-from wav2txt.pipeline import Result
+from wav2txt.pipeline import JobCancelled, Result
 from wav2txt.ui.server import App, make_handler, speech_spans
 
 
@@ -89,6 +90,59 @@ def test_index_and_info(server):
     assert status == 200 and "wav2txt 테스트".encode() in body
     status, body = request(base + "/api/info")
     assert status == 200 and json.loads(body)["model_status"] == "ready"
+
+
+UI_DIR = Path(__file__).parent.parent / "src" / "wav2txt" / "ui"
+
+
+def test_help_page_is_served_and_linked(server):
+    base, _ = server
+    status, body = request(base + "/help")
+    page = body.decode("utf-8")
+    assert status == 200 and "<title>wav2txt 도움말</title>" in page
+    assert page.count("<svg") >= 6  # 그림으로 설명한다
+    assert 'href="/help"' in request(base + "/")[1].decode("utf-8")
+
+
+@pytest.mark.parametrize("name", ["index.html", "help.html"])
+def test_pages_use_nothing_from_outside(name):
+    # 인터넷이 없는 컴퓨터에서 연다: 밖에서 받아 오는 글꼴·스크립트·그림이 있으면 안 된다
+
+    page = (UI_DIR / name).read_text(encoding="utf-8")
+    loaded = re.findall(r"""(?:src|href|action)\s*=\s*["']([^"']+)|url\(\s*["']?([^"')]+)|@import\s+["']([^"']+)""", page)
+    outside = [u for found in loaded for u in found if u and not u.startswith(("/", "#", "data:"))]
+    assert outside == []
+
+
+def test_help_page_uses_the_same_colours_as_the_main_page():
+
+    def tokens(name):
+        css = (UI_DIR / name).read_text(encoding="utf-8")
+        return dict(re.findall(r"(--[\w-]+):\s*(light-dark\([^;]+\));", css))
+
+    main, page = tokens("index.html"), tokens("help.html")
+    assert page and {k: v for k, v in page.items() if k in main} == {k: main[k] for k in page if k in main}
+    assert {"--bg", "--panel", "--text", "--accent", "--spk0", "--spk1", "--spk2"} <= set(page)
+
+
+def _luminance(colour: str) -> float:
+    channels = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def test_speaker_names_are_readable_in_both_themes():
+    # 대본의 화자 이름(13px 굵은 글씨)은 화자 색으로 쓴다. 보통 줄과 지금 재생 중인 줄의 바탕 모두에서 명암비 4.5:1 이상이어야 한다
+    found = re.findall(r"--([\w-]+):\s*light-dark\((#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)", (UI_DIR / "index.html").read_text(encoding="utf-8"))
+    tokens = {name: (light, dark) for name, light, dark in found}
+    speakers = sorted(name for name in tokens if re.fullmatch(r"spk\d", name))
+    assert len(speakers) == 8
+    for theme in (0, 1):
+        for name in speakers:
+            for ground in ("panel", "current-bg"):
+                lighter, darker = sorted((_luminance(tokens[name][theme]), _luminance(tokens[ground][theme])), reverse=True)
+                ratio = (lighter + 0.05) / (darker + 0.05)
+                assert ratio >= 4.5, f"{name} on {ground} ({'dark' if theme else 'light'}): {ratio:.2f}"
 
 
 def test_job_roundtrip(server):
@@ -295,16 +349,20 @@ def test_live_roundtrip(server):
     samples, words, options, timings = pipeline.attributed[0]
     assert samples == 40000 and len(words) == 1 and options.num_speakers == 3 and "transcribe" in timings
 
-    # 녹음 WAV는 서버가 한 번 준다 (16kHz mono 16bit)
-    status, body = request(f"{base}/api/jobs/{job['id']}/recording.wav")
-    assert status == 200
-    rate, data = wavfile.read(io.BytesIO(body))
-    assert rate == 16000 and data.dtype == np.int16 and len(data) == 40000
-    assert request(f"{base}/api/jobs/{job['id']}/recording.wav")[0] == 404
+    # 녹음 WAV는 서버가 준다 (16kHz mono 16bit). 받다가 연결이 끊기면 다시 받을 수 있다
+    for _ in range(2):
+        status, body = request(f"{base}/api/jobs/{job['id']}/recording.wav")
+        assert status == 200
+        rate, data = wavfile.read(io.BytesIO(body))
+        assert rate == 16000 and data.dtype == np.int16 and len(data) == 40000
 
     # 끝난 녹음에는 더 보낼 수 없다
     assert request(f"{base}/api/live/{live_id}/audio", data=speech_bytes())[0] == 404
-    assert request(f"{base}/api/live/{live_id}/finish", data=b"")[0] == 404
+    # 답이 전달되지 않아 화면이 다시 물으면 같은 작업을 알려 준다 (전에는 404라 끝난 대본과 녹음을 받을 길이 없었다)
+    status, body = request(f"{base}/api/live/{live_id}/finish", data=b"")
+    assert status == 202 and json.loads(body)["id"] == job["id"]
+    assert len(pipeline.attributed) == 1
+    assert request(f"{base}/api/live/nope/finish", data=b"")[0] == 404
 
 
 def test_live_resamples_other_rates(server):
@@ -312,6 +370,39 @@ def test_live_resamples_other_rates(server):
     live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
     reply = json.loads(request(f"{base}/api/live/{live_id}/audio?rate=48000", data=speech_bytes(48000))[1])
     assert reply["duration"] == 2.5 and len(reply["lines"]) == 1
+
+
+@pytest.mark.parametrize("rate", [16000, 48000])
+def test_live_audio_sent_again_is_stored_once(server, rate):
+    # 서버는 받았는데 답이 전달되지 않으면, 화면은 못 받은 줄 알고 같은 소리를 뒤에 쌓인 소리와 함께 다시 보낸다
+    base, pipeline = server
+    live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    first, more = speech_bytes(rate), speech_bytes(rate)
+    url = f"{base}/api/live/{live_id}/audio?rate={rate}"
+    lost = json.loads(request(f"{url}&from=0&lines=0", data=first)[1])
+    again = json.loads(request(f"{url}&from=0&lines=0", data=first)[1])
+    assert again["duration"] == 2.5 and again["lines"] == lost["lines"] and len(pipeline.chunks) == 1  # 못 받은 줄도 다시 온다
+    both = json.loads(request(f"{url}&from=0&lines=1", data=first + more)[1])
+    assert both["duration"] == 5.0 and len(both["lines"]) == 1 and both["lines"][0]["start"] > 2.5
+    new = json.loads(request(f"{url}&from={2 * len(first) // 4}&lines=2", data=more)[1])
+    assert new["duration"] == 7.5 and len(new["lines"]) == 1
+    for bad in ("from=-1", "lines=-1", "from=x"):
+        assert request(f"{url}&{bad}", data=first)[0] == 400
+
+
+@pytest.mark.parametrize("outcome", ["cancelled", "error"])
+def test_last_live_lines_survive_when_speakers_are_not_attached(server, monkeypatch, outcome):
+    base, pipeline = server
+    live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    unfinished = speech_bytes()[: 4 * 28000]  # 말하다 바로 끝냄: 마지막 말은 녹음을 마칠 때 받아쓴다
+    assert json.loads(request(f"{base}/api/live/{live_id}/audio", data=unfinished)[1])["lines"] == []
+
+    def attribute(*args, **kwargs):
+        raise JobCancelled if outcome == "cancelled" else RuntimeError("boom")
+
+    monkeypatch.setattr(pipeline, "attribute", attribute)
+    job = wait_job(base, json.loads(request(f"{base}/api/live/{live_id}/finish", data=b"")[1])["id"])
+    assert job["status"] == outcome and [line["text"] for line in job["lines"]] == ["안녕하세요."]
 
 
 def test_live_rejects_bad_input(server):
@@ -339,6 +430,30 @@ def test_only_recent_live_sessions_are_kept(server):
     assert request(f"{base}/api/live/{ids[2]}/audio", data=speech_bytes())[0] == 200
 
 
+def test_recording_in_use_is_kept_when_others_were_abandoned(server):
+    base, _ = server
+
+    def start():
+        return json.loads(request(base + "/api/live", data=b"")[1])["id"]
+
+    recording, abandoned = start(), start()  # 다른 탭에서 녹음을 켰다가 창을 닫았다
+    assert request(f"{base}/api/live/{recording}/audio", data=speech_bytes())[0] == 200
+    start()
+    assert request(f"{base}/api/live/{recording}/audio", data=speech_bytes())[0] == 200
+    assert request(f"{base}/api/live/{abandoned}/audio", data=speech_bytes())[0] == 404
+
+
+def test_two_recordings_that_end_together_both_keep_their_sound(server):
+    base, _ = server
+    ids = [json.loads(request(base + "/api/live", data=b"")[1])["id"] for _ in range(2)]
+    for live_id in ids:
+        assert request(f"{base}/api/live/{live_id}/audio", data=speech_bytes())[0] == 200
+    jobs = [json.loads(request(f"{base}/api/live/{live_id}/finish", data=b"")[1])["id"] for live_id in ids]
+    for job_id in jobs:
+        assert wait_job(base, job_id)["status"] == "done"
+    assert [request(f"{base}/api/jobs/{job_id}/recording.wav")[0] for job_id in jobs] == [200, 200]
+
+
 def test_live_chunk_failure_is_reported_without_losing_audio(server):
     base, pipeline = server
     live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
@@ -350,7 +465,34 @@ def test_live_chunk_failure_is_reported_without_losing_audio(server):
     reply = json.loads(request(f"{base}/api/live/{live_id}/audio", data=speech_bytes())[1])
     assert len(reply["lines"]) == 1 and reply["errors"] == [] and reply["duration"] == 5.0
     job = wait_job(base, json.loads(request(f"{base}/api/live/{live_id}/finish", data=b"")[1])["id"])
-    assert job["status"] == "done" and len(job["result"]["warnings"]) == 1
+    assert job["status"] == "done"
+    (warning,) = job["result"]["warnings"]
+    assert "받아쓰기에 실패한 조각 1개" in warning and "MPS out of memory" in warning
+
+
+def test_diarization_failure_is_a_finished_job_with_a_warning(server, monkeypatch):
+    base, pipeline = server
+    word = Word("안녕하세요", 0.1, 0.6)
+    result = Result([Utterance("화자 미확인", 0.1, 0.6, "안녕하세요", (word,))], [word], [], 1.0, warnings=["화자 구분 없이 남깁니다"])
+    monkeypatch.setattr(pipeline, "run", lambda audio, options, progress=None: result)
+    created = json.loads(request(base + "/api/jobs", data=wav_bytes())[1])
+    job = wait_job(base, created["id"])
+    assert job["status"] == "done" and job["result"]["warnings"] == ["화자 구분 없이 남깁니다"]
+    assert "안녕하세요" in job["result"]["txt"]
+    again = json.loads(request(f"{base}/api/jobs/{job['id']}/terms", data=b"")[1])  # 사전을 다시 적용해도 경고는 남는다
+    assert again["result"]["warnings"] == ["화자 구분 없이 남깁니다"]
+
+
+def test_live_warnings_keep_both_causes(server, monkeypatch):
+    base, pipeline = server
+    live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    pipeline.fail_next_chunk = True
+    request(f"{base}/api/live/{live_id}/audio", data=speech_bytes())
+    failed = Result([], [], [], 1.0, warnings=["화자 구분 없이 남깁니다"])
+    monkeypatch.setattr(pipeline, "attribute", lambda *args, **kwargs: failed)
+    job = wait_job(base, json.loads(request(f"{base}/api/live/{live_id}/finish", data=b"")[1])["id"])
+    first, second = job["result"]["warnings"]
+    assert first == "화자 구분 없이 남깁니다" and "받아쓰기에 실패한 조각 1개" in second
 
 
 def test_live_unexpected_error_still_answers(server, monkeypatch):
@@ -433,6 +575,58 @@ def test_upload_is_streamed_to_a_temp_file_that_is_removed(server, monkeypatch):
     # 잘못된 옵션으로 거절할 때도 지운다
     status, _ = request(base + "/api/jobs?num_speakers=abc", data=wav_bytes(1.0))
     assert status == 400 and len(made) == 2 and not made[1].exists()
+
+
+@pytest.mark.parametrize("fail", ["mkdtemp", "write"])
+def test_full_disk_during_upload_is_reported(fail, server, monkeypatch, tmp_path):
+    # 답 없이 끊겨 화면에는 '서버에 연결하지 못했습니다'로 보였다
+    import errno
+    import tempfile
+
+    from wav2txt.ui import server as ui
+
+    base, pipeline = server
+    full = OSError(errno.ENOSPC, "No space left on device")
+    made = []
+
+    class Full:
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def write(self, _): raise full
+
+    def mkdtemp(**_):
+        if fail == "mkdtemp":
+            raise full
+        made.append(tmp_path / "upload")
+        made[-1].mkdir()
+        return str(made[-1])
+
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    if fail == "write":
+        monkeypatch.setattr(ui, "open", lambda *_: Full(), raising=False)
+    status, body = request(base + "/api/jobs", data=wav_bytes(1.0))
+    assert status == 507 and "No space left" in json.loads(body)["error"]
+    assert not any(folder.exists() for folder in made) and not pipeline.calls
+
+
+def test_speaker_count_must_be_a_whole_number(server):
+    status, body = request(server[0] + "/api/jobs?num_speakers=2.5", data=wav_bytes(1.0))
+    assert status == 400 and "화자 수" in json.loads(body)["error"]
+
+
+def test_failed_job_has_its_reason_when_the_status_changes():
+    from wav2txt.ui.server import Job
+
+    seen = []
+
+    class Watched(Job):
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if name == "status" and value == "error":
+                seen.append(self.error)  # 화면은 상태가 바뀐 순간에 물어볼 수 있다
+
+    App._finish(Watched(id="1", filename="a", options={}), lambda: 1 / 0)
+    assert seen == ["ZeroDivisionError: division by zero"]
 
 
 # ---------- 긴 작업 취소 · 대기 ----------
@@ -555,6 +749,15 @@ def test_saved_terms_are_applied_to_a_finished_job(terms_server):
     assert request(base + "/api/jobs/nope/terms", data=b"")[0] == 404
 
 
+def test_terms_count_is_the_number_of_listed_terms(terms_server):
+    # 화면의 "용어 사전 N개"는 사전 창에 보이는 줄 수와 같아야 한다 (틀린 표기 수가 아니라)
+    base, path = terms_server()
+    state = json.loads(request(base + "/api/terms")[1])
+    status, saved = save_terms(base, state["version"], ("S2B", ["에스투비", "예스투비", "유스투비"]), ("수의계약", ["수위 계약"]))
+    assert status == 200 and len(saved["entries"]) == 2 and saved["count"] == 2
+    assert json.loads(request(base + "/api/info")[1])["terms"] == 2
+
+
 def test_terms_apply_to_live_lines(terms_server):
     base, path = terms_server()
     path.write_text("반갑습니다 = 안녕하세요\n", encoding="utf-8")  # 서버를 다시 켜지 않아도 바뀐 파일을 쓴다
@@ -605,3 +808,57 @@ def test_port_in_use_is_explained(monkeypatch, capsys, tmp_path):
     finally:
         busy.server_close()
     assert f"{port}번 포트를 다른 프로그램이" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "limit, path, message",
+    [("MAX_LIVE_CHUNK_BYTES", "/api/live/{live}/audio", "너무 깁니다"), ("MAX_UPLOAD_BYTES", "/api/jobs", "너무 큽니다"),
+     ("MAX_TERMS_BYTES", "/api/terms", "너무 큽니다")],
+)
+def test_too_large_request_still_gets_an_answer(server, monkeypatch, limit, path, message):
+    # 본문을 읽지 않고 답하면 연결이 끊겨 브라우저가 까닭을 모른다. 마이크는 연결 실패로 보고 점점 커지는 소리를 끝없이 다시 보냈다
+    from wav2txt.ui import server as ui
+
+    base, _ = server
+    live_id = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    monkeypatch.setattr(ui, limit, 1000)
+    status, body = request(base + path.format(live=live_id), data=bytes(20 * 1024**2))
+    assert status == 413 and message in json.loads(body)["error"]
+
+
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM"])
+def test_waiting_uploads_are_removed_when_the_server_stops(sig, monkeypatch, tmp_path):
+    import os
+    import signal
+    import tempfile
+
+    from wav2txt import pipeline as pipeline_module
+    from wav2txt.runtime import RuntimeInfo
+    from wav2txt.ui import server as ui
+
+    fake = FakePipeline()
+    fake.gate, fake.runtime = threading.Event(), RuntimeInfo("x", "x", "cpu", "float32")
+    monkeypatch.setattr(ui, "block_network", lambda: None)
+    monkeypatch.setattr(ui, "find_models", lambda *a: object())
+    monkeypatch.setattr(pipeline_module, "Wav2TxtPipeline", lambda *a, **k: fake)
+    uploads = tmp_path / "tmp"
+    uploads.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(uploads))
+    previous, serve_forever = signal.getsignal(signal.SIGTERM), ThreadingHTTPServer.serve_forever
+
+    def serve(self):  # 서버가 도는 동안 파일 둘을 올리고(하나는 변환 중, 하나는 차례를 기다림) 종료 신호를 받는다
+        threading.Thread(target=serve_forever, args=(self,), daemon=True).start()
+        base = f"http://127.0.0.1:{self.server_port}"
+        for _ in range(2):
+            assert request(base + "/api/jobs", data=wav_bytes())[0] == 202
+        assert list(uploads.rglob("input*"))
+        os.kill(os.getpid(), getattr(signal, sig))
+        time.sleep(5)
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", serve)
+    try:
+        assert ui.main(["--port", "0", "--no-browser", "--model-dir", str(tmp_path), "--terms", "none"]) == 0
+        assert not list(uploads.iterdir())
+        assert signal.getsignal(signal.SIGTERM) == previous
+    finally:
+        fake.gate.set()

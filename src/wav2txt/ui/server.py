@@ -16,6 +16,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -35,6 +36,7 @@ import numpy as np
 
 from wav2txt.audio import SAMPLE_RATE
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
+from wav2txt.pipeline import JobCancelled
 
 MAX_UPLOAD_BYTES = 4 * 1024**3  # 4 GiB: WAV 파일 형식의 최대 크기 (44.1kHz 스테레오 16비트로 약 6시간)
 UPLOAD_READ_BYTES = 8 * 1024**2  # 올린 파일을 이만큼씩 받아 임시 파일에 쓴다(메모리에 통째로 두지 않음)
@@ -42,8 +44,10 @@ MAX_JOBS_KEPT = 20  # 끝난 작업 기록을 이만큼 들고 있는다 (기다
 MAX_PENDING_JOBS = 3  # 차례를 기다리거나 도는 파일 변환 작업의 최대 개수 (3시간 파일이면 변환 하나에 약 5분)
 MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양 (16kHz float32로 약 4분)
 MAX_TERMS_BYTES = 1024**2  # 용어 사전 저장 요청의 최대 크기
-MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 가장 오래된 것을 버린다)
-MAX_LIVE_AUDIO_KEPT = 1  # 끝난 마이크 녹음 소리를 화면이 받아 갈 때까지 들고 있을 개수 (4시간이면 int16으로 약 460MB)
+MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 소리가 가장 오래 오지 않은 것을 버린다)
+# 끝난 마이크 녹음 소리를 들고 있을 개수 (하나가 4시간이면 int16으로 약 460MB). 받다가 연결이 끊기면 다시 받을 수 있게 둔다.
+# 동시에 녹음할 수 있는 만큼 둬야, 비슷한 때 끝난 두 녹음 가운데 먼저 끝난 쪽이 받기 전에 사라지지 않는다
+MAX_LIVE_AUDIO_KEPT = MAX_LIVE_SESSIONS
 TESTSETS_ENV = "WAV2TXT_TESTSETS_DIR"
 # 이 컴퓨터에서만 열었을 때 받아들일 Host 이름. 다른 이름이면 DNS 리바인딩(외부 웹페이지가 이 서버를 자기 주소처럼 부름)으로 본다
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -57,10 +61,6 @@ class PipelineLike(Protocol):
     def attribute(self, audio: Any, words: Any, options: Any, progress: Any = ..., timings: Any = ...) -> Any: ...
 
 
-class JobCancelled(Exception):
-    """화면에서 취소한 작업. 진행 알림(progress)에서 올려 파이프라인을 멈춘다."""
-
-
 @dataclass
 class Job:
     id: str
@@ -68,6 +68,8 @@ class Job:
     options: dict[str, Any]
     status: str = "queued"  # queued → running → done | error | cancelled
     kind: str = "file"  # file: 올린 파일 변환, live: 마이크 녹음 마무리
+    live_id: str | None = None  # 마이크 녹음이면 그 녹음의 id
+    lines: list[dict[str, Any]] | None = None  # 마이크 녹음에서 받아쓴 줄 전체 (화자를 붙이지 못하면 화면이 이것을 보여 준다)
     stage: str = "대기 중"
     created: float = field(default_factory=time.time)
     finished: float | None = None
@@ -91,15 +93,19 @@ class Job:
             "elapsed": round(end - self.created, 1),
             "result": self.result,
             "error": self.error,
+            "lines": self.lines if self.status in ("cancelled", "error") else None,
         }
 
 
 def _int_or_none(value: str | None) -> int | None:
     if value in (None, "", "auto"):
         return None
-    number = int(value)
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
     if not 1 <= number <= 50:
-        raise ValueError("화자 수는 1~50 사이여야 합니다")
+        raise ValueError("화자 수는 1~50 사이의 정수여야 합니다")
     return number
 
 
@@ -170,6 +176,7 @@ def result_to_json(result: Any) -> dict[str, Any]:
         "timings": {k: round(v, 2) for k, v in result.timings.items()},
         "rtf": round(processing / result.duration, 3) if result.duration else None,
         "txt": result.txt,
+        "warnings": list(result.warnings),
     }
 
 
@@ -211,9 +218,10 @@ class App:
         self.model_status = "loading"
         self.model_error: str | None = None
         self.jobs: OrderedDict[str, Job] = OrderedDict()
-        self._jobs_lock = threading.Lock()
+        self._jobs_lock = threading.RLock()
         self.live: OrderedDict[str, tuple[Any, Any]] = OrderedDict()  # id → (LiveSession, Options)
         self.live_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 녹음 소리(int16)
+        self.uploads: set[Path] = set()  # 올린 파일을 담은 임시 폴더들 (읽고 나면 바로 지운다)
         # 파일 변환은 하나씩: 차례가 온 작업만 소리를 읽는다(기다리는 동안은 임시 파일로만 둠)
         self._file_turn = threading.Lock()
 
@@ -225,13 +233,28 @@ class App:
             self.model_status = "error"
             self.model_error = f"{type(err).__name__}: {err}"
 
+    # ---------- 올린 파일 ----------
+    def new_upload_folder(self) -> Path:
+        folder = Path(tempfile.mkdtemp(prefix="wav2txt-upload-"))
+        self.uploads.add(folder)
+        return folder
+
+    def drop_upload_folder(self, folder: Path) -> None:
+        shutil.rmtree(folder, ignore_errors=True)
+        self.uploads.discard(folder)
+
+    def close(self) -> None:
+        """서버를 끝낼 때: 변환을 기다리던 녹음이 임시 폴더에 남지 않게 지운다 (작업 스레드는 정리할 틈 없이 멈춘다)."""
+        for folder in list(self.uploads):
+            self.drop_upload_folder(folder)
+
     # ---------- 용어 사전 ----------
     def terms_state(self, editable: bool) -> dict[str, Any]:
         """화면에 보일 사전 상태. 네트워크에 연 서버(editable=False)에서는 내용을 보내지 않는다(사람 이름 등이 있을 수 있다)."""
         if self.terms is None:
             return {"available": False, "editable": False, "count": 0}
         terms, version, error = self.terms.state()
-        state = {"available": True, "editable": editable, "count": len(terms) if terms else 0}
+        state = {"available": True, "editable": editable, "count": len(terms.entries) if terms else 0}  # 사전 창에 보이는 줄 수
         if editable:
             state |= {
                 "path": str(self.terms.path),
@@ -262,12 +285,16 @@ class App:
         terms = self.terms.current() if self.terms is not None else None
         return result_to_json(replace(result, utterances=terms.apply(result.utterances)) if terms else result)
 
+    def _corrected_lines(self, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """용어를 고친 실시간 받아쓰기 줄."""
+        terms = self.terms.current() if self.terms is not None else None
+        return [{**line, "text": terms.apply_text(line["text"])} for line in lines] if terms else list(lines)
+
     def reapply_terms(self, job_id: str) -> Job | None:
         """끝난 작업의 대본에 지금 사전을 다시 적용한다. 없는 작업이면 None."""
         job = self.jobs.get(job_id)
         if job is not None and job.raw is not None and job.result is not None:
-            kept = {k: v for k, v in job.result.items() if k == "warnings"}
-            job.result = self._corrected(job.raw) | kept
+            job.result = self._corrected(job.raw)
         return job
 
     def testset_audio(self, name: str) -> Path | None:
@@ -291,8 +318,8 @@ class App:
         threading.Thread(target=self._run, args=(job, upload, options), daemon=True).start()
         return job
 
-    def _new_job(self, filename: str, options: Any, kind: str = "file") -> Job:
-        job = Job(id=uuid.uuid4().hex[:12], filename=filename, options=options.__dict__, kind=kind)
+    def _new_job(self, filename: str, options: Any, kind: str = "file", live_id: str | None = None) -> Job:
+        job = Job(id=uuid.uuid4().hex[:12], filename=filename, options=options.__dict__, kind=kind, live_id=live_id)
         with self._jobs_lock:
             self.jobs[job.id] = job
             # 오래된 기록부터 지우되, 기다리거나 도는 작업은 남긴다(화면이 그 작업을 계속 확인하고 있다)
@@ -330,8 +357,8 @@ class App:
             job.status = "cancelled"
             job.stage = "취소됨"
         except Exception as err:  # noqa: BLE001
+            job.error = f"{type(err).__name__}: {err}"  # 화면이 'error'를 본 순간 까닭도 있게 먼저 적는다
             job.status = "error"
-            job.error = f"{type(err).__name__}: {err}"
             job.stage = "오류"
         finally:
             job.finished = time.time()
@@ -350,45 +377,53 @@ class App:
                 self.live.popitem(last=False)
         return session.id
 
-    def live_audio(self, session_id: str, data: bytes, rate: int) -> dict[str, Any] | None:
-        """마이크 소리(float32 little-endian, mono)를 받아 새로 받아쓴 줄을 돌려준다. 없는 녹음이면 None."""
-        entry = self.live.get(session_id)
-        if entry is None:
-            return None
+    def live_audio(
+        self, session_id: str, data: bytes, rate: int, start: int | None = None, shown: int | None = None
+    ) -> dict[str, Any] | None:
+        """마이크 소리(float32 little-endian, mono)를 받아 새로 받아쓴 줄을 돌려준다. 없는 녹음이면 None.
+
+        start(이 소리가 몇 번째 샘플부터인지)와 shown(화면에 이미 있는 줄 수)을 주면, 답이 전달되지 않아 같은 소리를
+        다시 보내도 소리가 겹치거나 줄이 빠지지 않는다.
+        """
+        with self._jobs_lock:
+            entry = self.live.get(session_id)
+            if entry is None:
+                return None
+            self.live.move_to_end(session_id)  # 녹음 중인 것이 창을 닫아 버려진 녹음보다 먼저 버려지지 않게
         if len(data) % 4:
             raise ValueError("소리 데이터 길이가 4바이트(float32)의 배수가 아닙니다")
         samples = np.frombuffer(data, dtype="<f4").astype(np.float32)
         if not np.all(np.isfinite(samples)):
             raise ValueError("소리 데이터에 숫자가 아닌 값이 있습니다")
-        if rate != SAMPLE_RATE:
-            if not 8000 <= rate <= 192000:
-                raise ValueError("rate는 8000~192000 사이여야 합니다")
-            import torch
-            import torchaudio.functional as F
-
-            samples = F.resample(torch.from_numpy(samples), rate, SAMPLE_RATE).numpy()
+        if not 8000 <= rate <= 192000:
+            raise ValueError("rate는 8000~192000 사이여야 합니다")
+        if min(start or 0, shown or 0) < 0:
+            raise ValueError("from과 lines는 0 이상이어야 합니다")
         session = entry[0]
         failed = len(session.errors)
-        lines = session.feed(samples)
-        if self.terms is not None and lines and (terms := self.terms.current()):
-            lines = [{**line, "text": terms.apply_text(line["text"])} for line in lines]
-        return {"lines": lines, "duration": round(session.duration, 2), "errors": session.errors[failed:]}
+        lines = session.feed(samples, rate, start)
+        if shown is not None:
+            lines = session.lines[shown:]
+        return {"lines": self._corrected_lines(lines), "duration": round(session.duration, 2), "errors": session.errors[failed:]}
 
     def finish_live(self, session_id: str) -> Job | None:
-        """녹음을 마치고, 남은 받아쓰기와 화자 분리를 작업(Job)으로 돌린다. 없는 녹음이면 None."""
+        """녹음을 마치고, 남은 받아쓰기와 화자 분리를 작업(Job)으로 돌린다. 없는 녹음이면 None.
+
+        이미 마친 녹음이면 그 작업을 돌려준다(답이 전달되지 않아 화면이 다시 물은 경우).
+        """
         with self._jobs_lock:
             entry = self.live.pop(session_id, None)
-        if entry is None:
-            return None
-        session, options = entry
-        job = self._new_job("마이크 녹음", options, kind="live")
+            if entry is None:
+                return next((j for j in self.jobs.values() if j.live_id == session_id), None)
+            session, options = entry
+            job = self._new_job("마이크 녹음", options, kind="live", live_id=session_id)
         threading.Thread(target=self._finish_live, args=(job, session, options), daemon=True).start()
         return job
 
     def live_recording_wav(self, job_id: str) -> bytes | None:
-        """끝난 마이크 녹음의 WAV(16kHz mono 16bit). 받아 가면 버린다."""
+        """끝난 마이크 녹음의 WAV(16kHz mono 16bit)."""
         with self._jobs_lock:
-            audio = self.live_audio_kept.pop(job_id, None)
+            audio = self.live_audio_kept.get(job_id)
         if audio is None:
             return None
         from scipy.io import wavfile
@@ -403,6 +438,7 @@ class App:
         def work() -> None:
             job.stage = "남은 말 받아쓰는 중"
             audio = session.finish()
+            job.lines = self._corrected_lines(session.lines)
             with self._jobs_lock:  # 화면이 재생·다시 변환에 쓸 녹음 (브라우저가 따로 쌓아 두지 않게 서버가 준다)
                 self.live_audio_kept[job.id] = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
                 while len(self.live_audio_kept) > MAX_LIVE_AUDIO_KEPT:
@@ -411,9 +447,10 @@ class App:
             result = self.pipeline.attribute(
                 audio, session.words, options, progress=progress, timings={"transcribe": session.transcribe_seconds}
             )
-            job.raw, job.result = result, self._corrected(result)
             if session.errors:
-                job.result["warnings"] = session.errors
+                lost = f"받아쓰기에 실패한 조각 {len(session.errors)}개(글자 없이 소리만 남음)"
+                result = replace(result, warnings=[*result.warnings, "\n".join([lost, *session.errors])])
+            job.raw, job.result = result, self._corrected(result)
 
         self._finish(job, work)
 
@@ -429,7 +466,7 @@ class App:
             try:
                 progress("오디오 읽는 중")
                 audio = load_audio(upload)
-                shutil.rmtree(upload.parent, ignore_errors=True)  # 소리를 읽었으면 원본은 필요 없다(디스크 바로 비움)
+                self.drop_upload_folder(upload.parent)  # 소리를 읽었으면 원본은 필요 없다(디스크 바로 비움)
                 progress("받아쓰기 준비 중")
                 result = self.pipeline.run(audio, options, progress=progress)
                 job.raw, job.result = result, self._corrected(result)
@@ -439,13 +476,14 @@ class App:
         try:
             self._finish(job, work)
         finally:
-            shutil.rmtree(upload.parent, ignore_errors=True)
+            self.drop_upload_folder(upload.parent)
 
 
 def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS) -> type[BaseHTTPRequestHandler]:
     """allowed_hosts가 None이면(--host로 네트워크에 연 경우) Host 이름은 확인하지 않는다. Origin 확인은 항상 한다."""
     editable = allowed_hosts is not None  # 네트워크에 연 서버에서는 누구나 사전을 바꿀 수 있게 되므로 막는다
     index_file = resources.files("wav2txt.ui").joinpath("index.html")
+    help_file = resources.files("wav2txt.ui").joinpath("help.html")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "wav2txt-ui"
@@ -482,6 +520,20 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
         def _json(self, status: int, payload: dict[str, Any]) -> None:
             self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
+        def _discard_body(self, length: int) -> None:
+            """본문을 받아서 버린다. 읽지 않고 답하면 연결이 끊겨 보내는 쪽(브라우저)이 답을 읽지 못한다."""
+            while length > 0 and (chunk := self.rfile.read(min(UPLOAD_READ_BYTES, length))):
+                length -= len(chunk)
+
+        def _too_large(self, length: int, message: str) -> None:
+            self._discard_body(length)
+            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": message})
+
+        def _upload_not_saved(self, left: int, err: OSError) -> None:
+            """디스크가 가득 찼거나 임시 폴더에 쓸 수 없다. 답 없이 끊으면 화면에는 서버 연결 실패로 보인다."""
+            self._discard_body(left)
+            self._json(HTTPStatus.INSUFFICIENT_STORAGE, {"error": f"서버가 파일을 저장하지 못했습니다. 디스크 공간을 확인하세요 ({err.strerror})"})
+
         def _refuse_foreign(self, post: bool) -> bool:
             """다른 사이트에서 온 요청이면 403으로 답하고 True.
 
@@ -504,6 +556,8 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
                 self._send(HTTPStatus.OK, index_file.read_bytes(), "text/html; charset=utf-8")
+            elif path in ("/help", "/help.html"):
+                self._send(HTTPStatus.OK, help_file.read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/info":
                 self._json(
                     HTTPStatus.OK,
@@ -568,38 +622,43 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 self._json(HTTPStatus.BAD_REQUEST, {"error": "오디오 파일이 비어 있습니다"})
                 return
             if length > MAX_UPLOAD_BYTES:
-                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "파일이 너무 큽니다 (최대 4GB)"})
+                self._too_large(length, "파일이 너무 큽니다 (최대 4GB)")
                 return
             try:  # 기다리는 작업이 많으면 파일을 저장하지 않고 거절한다
                 app.check_capacity()
             except ValueError as err:
-                left = length  # 보내는 쪽이 응답을 읽을 수 있게 본문은 받아서 버린다
-                while left > 0 and (chunk := self.rfile.read(min(UPLOAD_READ_BYTES, left))):
-                    left -= len(chunk)
+                self._discard_body(length)
                 self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": str(err)})
                 return
             filename = unquote(self.headers.get("X-Filename") or "audio.wav")
-            folder = Path(tempfile.mkdtemp(prefix="wav2txt-upload-"))
+            left = length
+            try:
+                folder = app.new_upload_folder()
+            except OSError as err:
+                self._upload_not_saved(left, err)
+                return
             # 확장자는 afconvert가 형식을 알아보는 힌트로만 쓴다 (파일 이름 자체는 경로에 쓰지 않는다)
             suffix = Path(filename).suffix
             upload = folder / ("input" + (suffix if suffix[1:].isalnum() and len(suffix) <= 6 else ""))
             try:
                 with open(upload, "wb") as f:
-                    left = length
                     while left > 0:
                         chunk = self.rfile.read(min(UPLOAD_READ_BYTES, left))
                         if not chunk:
                             raise ValueError("파일을 끝까지 받지 못했습니다")
-                        f.write(chunk)
                         left -= len(chunk)
+                        f.write(chunk)
                 job = app.submit(upload, filename, parse_qs(url.query))
             except ValueError as err:
-                shutil.rmtree(folder, ignore_errors=True)
+                app.drop_upload_folder(folder)
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
                 return
-            except BaseException:
-                shutil.rmtree(folder, ignore_errors=True)
-                raise
+            except BaseException as err:
+                app.drop_upload_folder(folder)
+                if not isinstance(err, OSError) or isinstance(err, ConnectionError):  # 보내던 쪽이 끊었으면 답할 곳이 없다
+                    raise
+                self._upload_not_saved(left, err)
+                return
             self._json(HTTPStatus.ACCEPTED, job.to_json())
 
         def _save_terms(self) -> None:
@@ -607,7 +666,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
 
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_TERMS_BYTES:
-                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "용어 사전이 너무 큽니다 (최대 1MB)"})
+                self._too_large(length, "용어 사전이 너무 큽니다 (최대 1MB)")
                 return
             body = self.rfile.read(length) if length > 0 else b""
             if not editable:
@@ -632,10 +691,11 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 elif len(parts) == 5 and parts[4] == "audio":
                     length = int(self.headers.get("Content-Length") or 0)
                     if length > MAX_LIVE_CHUNK_BYTES:
-                        self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "한 번에 보낸 소리가 너무 깁니다"})
+                        self._too_large(length, "한 번에 보낸 소리가 너무 깁니다")
                         return
                     data = self.rfile.read(length) if length > 0 else b""
-                    reply = app.live_audio(parts[3], data, int(query.get("rate", [SAMPLE_RATE])[0]))
+                    start, shown = (int(query[name][0]) if name in query else None for name in ("from", "lines"))
+                    reply = app.live_audio(parts[3], data, int(query.get("rate", [SAMPLE_RATE])[0]), start, shown)
                     if reply is None:
                         self._json(HTTPStatus.NOT_FOUND, {"error": "녹음을 찾을 수 없습니다"})
                     else:
@@ -741,13 +801,20 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[ui] 테스트 UI: {url}  (종료: Ctrl+C)", file=sys.stderr)
     if not args.no_browser:
         threading.Timer(0.5, webbrowser.open, args=(url,)).start()
+    previous = signal.signal(signal.SIGTERM, _stop)  # kill로 끝낼 때도 Ctrl+C처럼 정리하고 끝낸다
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        app.close()
+        signal.signal(signal.SIGTERM, previous)
     return 0
+
+
+def _stop(*_: Any) -> None:
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":
