@@ -799,6 +799,45 @@ def test_terms_apply_to_live_lines(terms_server):
     assert status == 200 and [line["text"] for line in json.loads(body)["lines"]] == ["반갑습니다."]
 
 
+def test_a_job_can_be_converted_without_the_dictionary_and_switched_later(terms_server):
+    base, path = terms_server()
+    path.write_text("반갑습니다 = 안녕하세요\n", encoding="utf-8")
+    status, body = request(base + "/api/jobs?terms=off", data=wav_bytes(), headers={"X-Filename": "a.wav"})
+    job = wait_job(base, json.loads(body)["id"])
+    assert status == 202 and job["terms"] is False
+    assert job["result"]["utterances"][0]["text"] == "안녕하세요"
+
+    def switch(query):
+        status, body = request(f"{base}/api/jobs/{job['id']}/terms{query}", data=b"")
+        assert status == 200
+        again = json.loads(body)
+        return again["terms"], again["result"]["utterances"][0]["text"], "반갑습니다" in again["result"]["txt"]
+
+    assert switch("?terms=on") == (True, "반갑습니다", True)  # 다시 변환하지 않고 켜고 끈다
+    assert switch("?terms=off") == (False, "안녕하세요", False)
+    assert switch("") == (False, "안녕하세요", False)  # 고르지 않으면 그 작업에서 고른 대로 둔다
+    assert request(f"{base}/api/jobs/{job['id']}/terms?terms=maybe", data=b"")[0] == 400
+    assert request(base + "/api/jobs?terms=maybe", data=wav_bytes(), headers={"X-Filename": "a.wav"})[0] == 400
+
+
+def test_live_can_run_without_the_dictionary(terms_server):
+    base, path = terms_server()
+    path.write_text("반갑습니다 = 안녕하세요\n", encoding="utf-8")
+    live = json.loads(request(base + "/api/live?language=ko&terms=off", data=b"")[1])
+    status, body = request(f"{base}/api/live/{live['id']}/audio?rate=16000", data=speech_bytes())
+    assert status == 200 and [line["text"] for line in json.loads(body)["lines"]] == ["안녕하세요."]
+    job = wait_job(base, json.loads(request(f"{base}/api/live/{live['id']}/finish", data=b"")[1])["id"])
+    assert job["terms"] is False and "반갑습니다" not in job["result"]["txt"]
+    assert request(base + "/api/live?terms=maybe", data=b"")[0] == 400
+
+
+def test_terms_are_listed_with_their_section(terms_server):
+    base, path = terms_server()
+    path.write_text("S2B = 에스투비\n# ── 법령 ──────\n지방계약법 = 지방 계약법\n", encoding="utf-8")
+    entries = json.loads(request(base + "/api/terms")[1])["entries"]
+    assert [(e["canonical"], e["section"]) for e in entries] == [("S2B", ""), ("지방계약법", "법령")]
+
+
 def test_bad_or_stale_terms_are_refused(terms_server):
     base, path = terms_server()
     before = path.read_text(encoding="utf-8")

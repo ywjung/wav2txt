@@ -75,6 +75,7 @@ class Job:
     finished: float | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
+    use_terms: bool = True  # 용어 사전을 적용했는가 (변환할 때 고르고, 끝난 뒤에도 바꿀 수 있다)
     raw: Any = field(default=None, repr=False)  # 용어 교정 전 결과. 사전을 고치면 다시 변환하지 않고 이것으로 새로 적용한다
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -88,6 +89,7 @@ class Job:
             "id": self.id,
             "filename": self.filename,
             "options": self.options,
+            "terms": self.use_terms,
             "status": self.status,
             "stage": self.stage,
             "elapsed": round(end - self.created, 1),
@@ -126,6 +128,14 @@ def parse_options(query: dict[str, list[str]]):
         max_speakers=_int_or_none(get("max_speakers")),
         transcript_mode=mode,
     )
+
+
+def wants_terms(query: dict[str, list[str]], default: bool = True) -> bool:
+    """용어 사전을 적용할지: terms=on | off. 적지 않으면 default."""
+    value = query.get("terms", [None])[0]
+    if value not in (None, "on", "off"):
+        raise ValueError("terms는 on 또는 off여야 합니다")
+    return default if value is None else value == "on"
 
 
 # 타임라인 막대: 같은 화자의 단어 사이가 이 값(초) 이하로 비면 한 막대로 잇는다
@@ -219,7 +229,7 @@ class App:
         self.model_error: str | None = None
         self.jobs: OrderedDict[str, Job] = OrderedDict()
         self._jobs_lock = threading.RLock()
-        self.live: OrderedDict[str, tuple[Any, Any]] = OrderedDict()  # id → (LiveSession, Options)
+        self.live: OrderedDict[str, tuple[Any, Any, bool]] = OrderedDict()  # id → (LiveSession, Options, 용어 사전 적용)
         self.live_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 녹음 소리(int16)
         self.uploads: set[Path] = set()  # 올린 파일을 담은 임시 폴더들 (읽고 나면 바로 지운다)
         # 파일 변환은 하나씩: 차례가 온 작업만 소리를 읽는다(기다리는 동안은 임시 파일로만 둠)
@@ -260,7 +270,9 @@ class App:
                 "path": str(self.terms.path),
                 "version": version,
                 "error": error,
-                "entries": [{"canonical": c, "variants": v} for c, v in (terms.entries if terms else [])],
+                "entries": [
+                    {"canonical": c, "variants": v, "section": terms.sections.get(c, "")} for c, v in (terms.entries if terms else [])
+                ],
             }
         return state
 
@@ -280,21 +292,22 @@ class App:
         self.terms.save(entries, version)
         return self.terms_state(editable=True)
 
-    def _corrected(self, result: Any) -> dict[str, Any]:
-        """용어를 고친 결과 JSON."""
-        terms = self.terms.current() if self.terms is not None else None
+    def _corrected(self, result: Any, use_terms: bool) -> dict[str, Any]:
+        """용어를 고친 결과 JSON. use_terms가 False면 받아쓴 그대로."""
+        terms = self.terms.current() if self.terms is not None and use_terms else None
         return result_to_json(replace(result, utterances=terms.apply(result.utterances)) if terms else result)
 
-    def _corrected_lines(self, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """용어를 고친 실시간 받아쓰기 줄."""
-        terms = self.terms.current() if self.terms is not None else None
+    def _corrected_lines(self, lines: list[dict[str, Any]], use_terms: bool) -> list[dict[str, Any]]:
+        """용어를 고친 실시간 받아쓰기 줄. use_terms가 False면 받아쓴 그대로."""
+        terms = self.terms.current() if self.terms is not None and use_terms else None
         return [{**line, "text": terms.apply_text(line["text"])} for line in lines] if terms else list(lines)
 
-    def reapply_terms(self, job_id: str) -> Job | None:
-        """끝난 작업의 대본에 지금 사전을 다시 적용한다. 없는 작업이면 None."""
+    def reapply_terms(self, job_id: str, query: dict[str, list[str]]) -> Job | None:
+        """끝난 작업의 대본에 지금 사전을 다시 적용하거나(terms=on) 받아쓴 그대로 되돌린다(off). 없는 작업이면 None."""
         job = self.jobs.get(job_id)
         if job is not None and job.raw is not None and job.result is not None:
-            job.result = self._corrected(job.raw)
+            job.use_terms = wants_terms(query, default=job.use_terms)
+            job.result = self._corrected(job.raw, job.use_terms)
         return job
 
     def testset_audio(self, name: str) -> Path | None:
@@ -312,14 +325,18 @@ class App:
 
     def submit(self, upload: Path, filename: str, query: dict[str, list[str]]) -> Job:
         """upload(임시 폴더 안의 파일)를 변환한다. 그 임시 폴더는 작업이 끝나면 지운다(거절할 때는 부른 쪽이 지운다)."""
-        options = parse_options(query)  # 잘못된 값은 여기서 ValueError
+        options, use_terms = parse_options(query), wants_terms(query)  # 잘못된 값은 여기서 ValueError
         self.check_capacity()
-        job = self._new_job(filename, options)
+        job = self._new_job(filename, options, use_terms=use_terms)
         threading.Thread(target=self._run, args=(job, upload, options), daemon=True).start()
         return job
 
-    def _new_job(self, filename: str, options: Any, kind: str = "file", live_id: str | None = None) -> Job:
-        job = Job(id=uuid.uuid4().hex[:12], filename=filename, options=options.__dict__, kind=kind, live_id=live_id)
+    def _new_job(
+        self, filename: str, options: Any, kind: str = "file", live_id: str | None = None, use_terms: bool = True
+    ) -> Job:
+        job = Job(
+            id=uuid.uuid4().hex[:12], filename=filename, options=options.__dict__, kind=kind, live_id=live_id, use_terms=use_terms
+        )
         with self._jobs_lock:
             self.jobs[job.id] = job
             # 오래된 기록부터 지우되, 기다리거나 도는 작업은 남긴다(화면이 그 작업을 계속 확인하고 있다)
@@ -369,10 +386,10 @@ class App:
 
         if self.model_status != "ready":
             raise ValueError("모델이 아직 준비되지 않았습니다")
-        options = parse_options(query)
+        options, use_terms = parse_options(query), wants_terms(query)
         session = LiveSession(lambda audio: self.pipeline.transcribe_chunk(audio, options))
         with self._jobs_lock:
-            self.live[session.id] = (session, options)
+            self.live[session.id] = (session, options, use_terms)
             while len(self.live) > MAX_LIVE_SESSIONS:
                 self.live.popitem(last=False)
         return session.id
@@ -399,12 +416,12 @@ class App:
             raise ValueError("rate는 8000~192000 사이여야 합니다")
         if min(start or 0, shown or 0) < 0:
             raise ValueError("from과 lines는 0 이상이어야 합니다")
-        session = entry[0]
+        session, _, use_terms = entry
         failed = len(session.errors)
         lines = session.feed(samples, rate, start)
         if shown is not None:
             lines = session.lines[shown:]
-        return {"lines": self._corrected_lines(lines), "duration": round(session.duration, 2), "errors": session.errors[failed:]}
+        return {"lines": self._corrected_lines(lines, use_terms), "duration": round(session.duration, 2), "errors": session.errors[failed:]}
 
     def finish_live(self, session_id: str) -> Job | None:
         """녹음을 마치고, 남은 받아쓰기와 화자 분리를 작업(Job)으로 돌린다. 없는 녹음이면 None.
@@ -415,8 +432,8 @@ class App:
             entry = self.live.pop(session_id, None)
             if entry is None:
                 return next((j for j in self.jobs.values() if j.live_id == session_id), None)
-            session, options = entry
-            job = self._new_job("마이크 녹음", options, kind="live", live_id=session_id)
+            session, options, use_terms = entry
+            job = self._new_job("마이크 녹음", options, kind="live", live_id=session_id, use_terms=use_terms)
         threading.Thread(target=self._finish_live, args=(job, session, options), daemon=True).start()
         return job
 
@@ -438,7 +455,7 @@ class App:
         def work() -> None:
             job.stage = "남은 말 받아쓰는 중"
             audio = session.finish()
-            job.lines = self._corrected_lines(session.lines)
+            job.lines = self._corrected_lines(session.lines, job.use_terms)
             with self._jobs_lock:  # 화면이 재생·다시 변환에 쓸 녹음 (브라우저가 따로 쌓아 두지 않게 서버가 준다)
                 self.live_audio_kept[job.id] = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
                 while len(self.live_audio_kept) > MAX_LIVE_AUDIO_KEPT:
@@ -450,7 +467,7 @@ class App:
             if session.errors:
                 lost = f"받아쓰기에 실패한 조각 {len(session.errors)}개(글자 없이 소리만 남음)"
                 result = replace(result, warnings=[*result.warnings, "\n".join([lost, *session.errors])])
-            job.raw, job.result = result, self._corrected(result)
+            job.raw, job.result = result, self._corrected(result, job.use_terms)
 
         self._finish(job, work)
 
@@ -469,7 +486,7 @@ class App:
                 self.drop_upload_folder(upload.parent)  # 소리를 읽었으면 원본은 필요 없다(디스크 바로 비움)
                 progress("받아쓰기 준비 중")
                 result = self.pipeline.run(audio, options, progress=progress)
-                job.raw, job.result = result, self._corrected(result)
+                job.raw, job.result = result, self._corrected(result, job.use_terms)
             finally:
                 self._file_turn.release()
 
@@ -601,7 +618,11 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 return
             parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms"]
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "terms":
-                job = app.reapply_terms(parts[3])
+                try:
+                    job = app.reapply_terms(parts[3], parse_qs(url.query))
+                except ValueError as err:
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
+                    return
                 if job is None:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
                 else:
