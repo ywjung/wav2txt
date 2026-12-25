@@ -43,7 +43,7 @@ UPLOAD_READ_BYTES = 8 * 1024**2  # 올린 파일을 이만큼씩 받아 임시 �
 MAX_JOBS_KEPT = 20  # 끝난 작업 기록을 이만큼 들고 있는다 (기다리거나 도는 작업은 지우지 않는다)
 MAX_PENDING_JOBS = 3  # 차례를 기다리거나 도는 파일 변환 작업의 최대 개수 (3시간 파일이면 변환 하나에 약 5분)
 MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양 (16kHz float32로 약 4분)
-MAX_TERMS_BYTES = 1024**2  # 용어 사전 저장 요청의 최대 크기
+MAX_TERMS_BYTES = 16 * 1024**2  # 용어 사전 저장 요청의 최대 크기 (항목 2만 개가 약 2MB다. 1MB였을 때는 1만 개쯤에서 저장이 막혔다)
 MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 소리가 가장 오래 오지 않은 것을 버린다)
 # 끝난 마이크 녹음 소리를 들고 있을 개수 (하나가 4시간이면 int16으로 약 460MB). 받다가 연결이 끊기면 다시 받을 수 있게 둔다.
 # 동시에 녹음할 수 있는 만큼 둬야, 비슷한 때 끝난 두 녹음 가운데 먼저 끝난 쪽이 받기 전에 사라지지 않는다
@@ -666,7 +666,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
 
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_TERMS_BYTES:
-                self._too_large(length, "용어 사전이 너무 큽니다 (최대 1MB)")
+                self._too_large(length, "용어 사전이 너무 큽니다 (최대 16MB)")
                 return
             body = self.rfile.read(length) if length > 0 else b""
             if not editable:

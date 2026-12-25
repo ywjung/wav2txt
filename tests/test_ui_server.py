@@ -758,6 +758,20 @@ def test_terms_count_is_the_number_of_listed_terms(terms_server):
     assert json.loads(request(base + "/api/info")[1])["terms"] == 2
 
 
+def test_a_very_large_dictionary_can_be_saved_from_the_page(terms_server):
+    # 저장 요청이 1MB를 넘으면 거절해, 항목이 1만 개쯤 되는 사전은 화면에서 한 줄도 고칠 수 없었다
+    base, path = terms_server()
+    version = json.loads(request(base + "/api/terms")[1])["version"]
+    entries = [(f"바른말{i:05d}", [f"틀린말{i:05d}가", f"틀린 말{i:05d}나"]) for i in range(20000)]
+    body = json.dumps({"version": version, "entries": [{"canonical": c, "variants": v} for c, v in entries]}).encode()
+    assert len(body) > 2 * 1024**2
+    started = time.perf_counter()
+    status, saved = save_terms(base, version, *entries)
+    assert status == 200 and saved["count"] == 20000
+    assert time.perf_counter() - started < 10  # 읽기가 느리던 때는 항목 5,000개를 읽는 데 20초가 걸렸다
+    assert path.read_text(encoding="utf-8").count("\n") == 20001  # 주석 한 줄 + 항목들
+
+
 def test_terms_apply_to_live_lines(terms_server):
     base, path = terms_server()
     path.write_text("반갑습니다 = 안녕하세요\n", encoding="utf-8")  # 서버를 다시 켜지 않아도 바뀐 파일을 쓴다

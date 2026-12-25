@@ -201,6 +201,7 @@
   .term-row button { color: var(--muted); padding: 7px 10px; }
   .term-row button:hover { color: var(--danger); }
   .terms-body .none { color: var(--muted); padding: 28px 0; text-align: center; font-size: 13px; }
+  .terms-body .more { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0 6px; color: var(--muted); font-size: 13px; }
   .terms-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
   .terms-foot .msg { flex: 1; font-size: 13px; color: var(--muted); }
   .terms-foot .msg.err { color: var(--danger); }
@@ -1233,7 +1234,9 @@
 
   // ---------- 용어 사전 ----------
   // 사전 파일은 서버가 읽고 쓴다. 저장하면 다음 변환부터 쓰이고, 지금 보는 대본에도 다시 변환하지 않고 적용한다
-  const dict = { version: "", dirty: false, busy: false };
+  // items: 사전 창의 용어들(화면 순서: 새로 넣은 것이 위). 창에는 이 가운데 limit개까지만 그린다
+  const dict = { version: "", dirty: false, busy: false, items: [], limit: 0 };
+  const TERMS_PAGE = 200;  // 한 번에 그리는 줄 수. 2만 줄을 모두 그리면 창이 1초 걸려 열리고 글자 넣기가 굼뜨다
   const TERMS_LABEL = "용어 사전";
   const showTermsCount = (n) => { $("termsOpen").textContent = n ? `${TERMS_LABEL} ${n}개` : TERMS_LABEL; };
   async function fetchTerms() {
@@ -1253,41 +1256,52 @@
   }
   const termsMsg = (text = "", isErr = false) => { const m = $("termsMsg"); m.textContent = text; m.className = "msg" + (isErr ? " err" : ""); };
   const setDirty = (on) => { dict.dirty = on; $("termsSave").disabled = !on || dict.busy; $("termsCancel").textContent = on ? "저장 안 함" : "닫기"; };
-  function termRow(canonical = "", variants = "") {
+  function termRow(item) {
     const row = el("div", "term-row item");
     const good = el("input", "canonical"), bad = el("input", "variants"), del = el("button", null, "삭제");
     good.type = bad.type = "text";
-    good.value = canonical; bad.value = variants;
+    good.value = item.canonical; bad.value = item.variants;
     good.placeholder = "예: S2B"; bad.placeholder = "예: 에스투비, 예스투비";
     good.setAttribute("aria-label", "바른 표기"); bad.setAttribute("aria-label", "틀린 표기 (쉼표로 나눔)");
     del.title = "이 용어 삭제";
+    good.addEventListener("input", () => { item.canonical = good.value; setDirty(true); termsMsg(); });
+    bad.addEventListener("input", () => { item.variants = bad.value; setDirty(true); termsMsg(); });
     [good, bad].forEach((i) => {
-      i.addEventListener("input", () => { setDirty(true); termsMsg(); });
       i.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing && dict.dirty) { e.preventDefault(); saveTerms(); } });
     });
-    del.addEventListener("click", () => { row.remove(); setDirty(true); termsMsg(); filterTerms(); });
+    del.addEventListener("click", () => { dict.items.splice(dict.items.indexOf(item), 1); setDirty(true); termsMsg(); drawTerms(); });
     row.append(good, bad, del);
     return row;
   }
-  function filterTerms() {
+  // 찾기에 맞는 용어를 limit개까지 그린다. 고친 내용은 dict.items에 있으므로 줄을 다시 그려도 남는다
+  function drawTerms() {
     const q = $("termsFilter").value.replace(/\s+/g, "").toLowerCase();
-    const rows = [...$("termsBody").querySelectorAll(".item")];
-    let shown = 0;
-    rows.forEach((r) => {
-      const text = [...r.querySelectorAll("input")].map((i) => i.value).join(" ").replace(/\s+/g, "").toLowerCase();
-      const hit = !q || text.includes(q);
-      r.classList.toggle("hidden", !hit); shown += hit;
-    });
-    $("termsBody").querySelector(".none")?.remove();
-    if (!shown) $("termsBody").append(el("div", "none", rows.length ? "찾는 용어가 없습니다" : "아직 등록한 용어가 없습니다. '+ 용어 추가'를 누르세요"));
+    const hits = q ? dict.items.filter((t) => `${t.canonical} ${t.variants}`.replace(/\s+/g, "").toLowerCase().includes(q)) : dict.items;
+    const body = $("termsBody"), top = body.scrollTop;
+    const head = el("div", "term-row head");
+    head.append(el("span", null, "바른 표기"), el("span", null, "틀린 표기 (쉼표로 나눔)"), el("span"));
+    body.replaceChildren(head, ...hits.slice(0, dict.limit).map(termRow));
+    if (!hits.length) {
+      body.append(el("div", "none", dict.items.length ? "찾는 용어가 없습니다" : "아직 등록한 용어가 없습니다. '+ 용어 추가'를 누르세요"));
+    } else if (hits.length > dict.limit) {
+      const more = el("div", "more"), next = el("button", null, "더 보기");
+      next.addEventListener("click", () => {
+        dict.limit += TERMS_PAGE;
+        drawTerms();
+        body.querySelectorAll(".item")[dict.limit - TERMS_PAGE]?.querySelector("input").focus();  // 새로 보인 첫 줄로
+      });
+      more.append(el("span", null, `${hits.length.toLocaleString()}개 가운데 ${dict.limit.toLocaleString()}개만 보입니다. 찾기에 글자를 넣으면 바로 찾습니다`), next);
+      body.append(more);
+    }
+    body.scrollTop = top;
   }
   function addTermRow(canonical = "", variants = "") {
     $("termsFilter").value = "";
-    const row = termRow(canonical, variants);
-    $("termsBody").querySelector(".head").after(row);  // 새 용어는 맨 위에 보여 준다 (파일에는 끝에 적힌다)
-    filterTerms();
+    dict.limit = TERMS_PAGE;
+    dict.items.unshift({ canonical, variants });  // 새 용어는 맨 위에 보여 준다 (파일에는 끝에 적힌다)
+    drawTerms();
     $("termsBody").scrollTop = 0;
-    row.querySelector(canonical ? ".variants" : ".canonical").focus();
+    $("termsBody").querySelector(canonical ? ".item .variants" : ".item .canonical").focus();
   }
   async function openTerms(variant = "") {
     let t;
@@ -1295,20 +1309,17 @@
     dict.version = t.version;
     $("termsPath").textContent = `파일: ${t.path}`;
     $("termsFilter").value = "";
-    const head = el("div", "term-row head");
-    head.append(el("span", null, "바른 표기"), el("span", null, "틀린 표기 (쉼표로 나눔)"), el("span"));
-    $("termsBody").replaceChildren(head, ...t.entries.map((e) => termRow(e.canonical, e.variants.join(", "))));
-    filterTerms(); setDirty(false);
+    dict.items = t.entries.map((e) => ({ canonical: e.canonical, variants: e.variants.join(", ") }));
+    dict.limit = TERMS_PAGE;
+    drawTerms(); setDirty(false);
+    $("termsBody").scrollTop = 0;
     termsMsg(t.error ? `사전 파일에 오류가 있습니다: ${t.error}` : "", !!t.error);
     if (!$("terms").open) $("terms").showModal();
     if (variant) { addTermRow("", variant); setDirty(true); termsMsg("바른 표기를 적고 저장하세요"); }
   }
   async function saveTerms() {
     if (dict.busy) return;
-    const entries = [...$("termsBody").querySelectorAll(".item")].map((r) => ({
-      canonical: r.querySelector(".canonical").value,
-      variants: r.querySelector(".variants").value.split(","),
-    }));
+    const entries = dict.items.map((t) => ({ canonical: t.canonical, variants: t.variants.split(",") }));
     entries.reverse();  // 화면 위쪽에 새로 넣은 줄이 파일에서는 넣은 순서대로 끝에 붙게 한다
     dict.busy = true; setDirty(true); termsMsg("저장하는 중");
     try {
@@ -1342,7 +1353,7 @@
   }
   $("termsOpen").addEventListener("click", () => openTerms());
   $("termsAdd").addEventListener("click", () => addTermRow());
-  $("termsFilter").addEventListener("input", filterTerms);
+  $("termsFilter").addEventListener("input", () => { dict.limit = TERMS_PAGE; $("termsBody").scrollTop = 0; drawTerms(); });
   $("termsSave").addEventListener("click", saveTerms);
   $("termsCancel").addEventListener("click", () => $("terms").close());
   const keepTermsOpen = (e) => {  // Esc: 고친 것이 있으면 바로 닫지 않는다

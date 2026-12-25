@@ -25,7 +25,7 @@ import os
 import re
 import tempfile
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -39,6 +39,9 @@ NO_TERMS = "none"  # --terms none: 기본 사전도 쓰지 않는다
 _WORD_CHAR = r"[0-9A-Za-z가-힣]"
 _LEFT = rf"(?<!{_WORD_CHAR})"
 _RIGHT = r"(?![0-9A-Za-z])"
+# 단어가 시작할 수 있는 자리. '가-힣'이 든 식은 만드는 데만 0.08ms가 걸려, 표기마다 _LEFT를 붙인 식을 만들면
+# 2만 줄 사전을 읽는 데 9초가 걸린다. 그래서 자리는 이 식 하나로 찾고 표기의 식은 그 자리에 대 본다 (_search)
+_EDGE = re.compile(_LEFT)
 
 
 class TermsError(ValueError):
@@ -53,7 +56,37 @@ def _key(text: str) -> str:
 
 
 def _variant_pattern(variant: str) -> str:
-    return r"[\s,]*".join(re.escape(part) for part in variant.split())
+    # 대소문자는 표기 안에서만 가리지 않는다((?i:...)). 식 전체에 걸면(re.IGNORECASE) 경계에 쓰는 '가-힣' 1만여 자의
+    # 대소문자까지 따지느라 식 하나를 만드는 데 0.6ms가 걸려, 표기가 수천 개인 사전은 읽는 데만 수 초가 걸린다.
+    # (플래그를 걸었을 때는 경계의 A-Za-z가 ı İ ſ K 네 글자도 영문자로 쳤다. 지금은 영문 52자만이다)
+    return "(?i:" + r"[\s,]*".join(re.escape(part) for part in variant.split()) + ")"
+
+
+def _cased(char: str) -> bool:
+    """대소문자가 있는 글자인가 (한글·숫자·문장부호는 아니다)."""
+    return char.lower() != char.upper()
+
+
+def _search(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """text에서 단어의 앞에 놓인 pattern을 찾는다 (식 앞에 _LEFT를 붙여 search 하는 것과 같다)."""
+    for edge in _EDGE.finditer(text):
+        m = pattern.match(text, edge.start())
+        if m:
+            return m
+    return None
+
+
+def _inside(variant: str, pattern: str, canonical: str, key: str) -> bool:
+    """바른 표기 canonical(글자만 모으면 key) 안에 그 줄의 틀린 표기가 들어 있는가.
+
+    'S2B 학교장터 = S2B'와 '학교장터 = 학교 장터'가 그렇다.
+    """
+    own = _key(variant)
+    if own not in key:
+        return False
+    if own == key and canonical.casefold() == key and all(c.isascii() or not _cased(c) for c in canonical + variant):
+        return True  # 붙여 쓴 바른 표기를 띄어 쓴 것. 가장 흔한 꼴이라 식을 만들지 않고 답한다
+    return _search(re.compile(pattern), canonical) is not None
 
 
 class Terms:
@@ -65,7 +98,11 @@ class Terms:
         self.entries: list[Entry] = []  # 파일에 적힌 순서대로. 같은 바른 표기가 여러 줄이면 하나로 모은다
         self._right: dict[str, str] = {}  # 안에 틀린 표기가 들어 있는 바른 표기 (이미 바른 말은 또 고치지 않는다)
         self._spoken: dict[str, str] = {}  # 틀린 표기 속의 다른 바른 표기를, 받아쓰기가 적는 틀린 표기로 풀어 쓴 것 (_spell_out)
-        self._pattern: re.Pattern[str] | None = None
+        # 찾을 표기들의 식을 첫 글자별로 나눠 둔다. 한 식으로 묶으면 단어마다 모든 표기를 대 보아, 표기가 1만 개를
+        # 넘는 사전은 1시간 분량을 고치는 데 1초 가까이 걸린다. 나누면 그 글자로 시작하는 표기만 대 본다
+        self._sources: dict[str, list[tuple[int, str]]] = {}  # 표기의 첫 글자 → (찾는 순서, 식). 긴 표기가 먼저다
+        self._patterns: dict[str, re.Pattern[str] | None] = {}  # 글의 글자 → 거기서 대 볼 식들을 묶은 정규식 (_pattern_at)
+        self._starts: re.Pattern[str] | None = None  # 표기가 시작할 수 있는 자리: 단어의 앞이고 어느 표기의 첫 글자인 곳
 
     @classmethod
     def parse(cls, text: str, source: str = "") -> Terms:
@@ -98,7 +135,8 @@ class Terms:
             found = {v: _variant_pattern(v) + _RIGHT for v in variants}
             for canonical, wrong in terms.entries:
                 # 'S2B 학교장터 = S2B': 바른 표기도 함께 찾아, 그 안의 'S2B'를 고쳐 '학교장터'가 겹치지 않게 한다
-                inside = any(re.search(f"{_LEFT}{found[v]}", canonical, re.IGNORECASE) for v in wrong if v in found)
+                key = _key(canonical)
+                inside = any(_inside(v, found[v], canonical, key) for v in wrong if v in found)
                 if inside and rules.get(_key(canonical), canonical) == canonical:
                     terms._right[_key(canonical)] = canonical
                     found[canonical] = _variant_pattern(canonical)
@@ -107,9 +145,13 @@ class Terms:
                     terms._spoken.setdefault(_key(text), terms._replacement(_key(target)))
                     found[text] = _variant_pattern(text) + (_RIGHT if _key(target) in terms.rules else "")
             # 긴 표기부터 찾는다 ('에스투비'가 '에스투'보다 먼저)
-            ordered = sorted(found, key=lambda v: len(_key(v)), reverse=True)
-            body = "|".join(dict.fromkeys(found[v] for v in ordered))
-            terms._pattern = re.compile(f"{_LEFT}(?:{body})", re.IGNORECASE)
+            seen: set[str] = set()
+            for text in sorted(found, key=lambda v: len(_key(v)), reverse=True):
+                if found[text] not in seen:
+                    seen.add(found[text])
+                    terms._sources.setdefault(text.lstrip()[0], []).append((len(seen), found[text]))
+            firsts = "".join(re.escape(char) for char in terms._sources)
+            terms._starts = re.compile(f"{_LEFT}(?i:[{firsts}])")
         return terms
 
     @classmethod
@@ -133,14 +175,41 @@ class Terms:
     def _fixed(self, match: re.Match[str]) -> str:
         return self._replacement(_key(match.group(0)))
 
+    def _pattern_at(self, char: str) -> re.Pattern[str] | None:
+        """글에서 char로 시작하는 자리에 대 볼 표기들을 묶은 정규식 (없으면 None). 글자마다 처음 쓸 때 만든다."""
+        if char not in self._patterns:
+            ranked = list(self._sources.get(char, ()))
+            if _cased(char):  # 's'로 적은 표기는 'S'로 시작하는 글에서도 찾는다. 같은 글자인지는 정규식에 묻는다
+                for first, sources in self._sources.items():
+                    if first != char and _cased(first) and re.fullmatch(f"(?i:{re.escape(first)})", char):
+                        ranked += sources
+                ranked.sort()
+            self._patterns[char] = re.compile("|".join(source for _, source in ranked)) if ranked else None
+        return self._patterns[char]
+
+    def _matches(self, text: str) -> Iterator[re.Match[str]]:
+        """text에서 고칠 곳을 앞에서부터 겹치지 않게 찾는다 (찾을 표기를 한 식으로 묶어 finditer로 찾는 것과 같다)."""
+        done = 0
+        for start in self._starts.finditer(text) if self._starts else ():
+            at = start.start()
+            if at < done:
+                continue  # 방금 찾은 표기 안이다
+            pattern = self._pattern_at(text[at])
+            m = pattern.match(text, at) if pattern else None
+            if m:
+                done = m.end()
+                yield m
+
     def apply_text(self, text: str) -> str:
-        if self._pattern is None:
-            return text
-        return self._pattern.sub(self._fixed, text)
+        parts, pos = [], 0
+        for m in self._matches(text):
+            parts += [text[pos : m.start()], self._fixed(m)]
+            pos = m.end()
+        return "".join([*parts, text[pos:]]) if parts else text
 
     def apply_words(self, words: Sequence[Word]) -> list[Word]:
         """단어 목록을 고친다. 틀린 표기가 여러 단어에 걸치면 한 단어로 합친다(시간은 첫 단어 시작 ~ 끝 단어 끝)."""
-        if self._pattern is None or not words:
+        if self._starts is None or not words:
             return list(words)
         texts = [w.text.strip() for w in words]
         starts: list[int] = []
@@ -163,7 +232,7 @@ class Terms:
         # 같은 단어에 걸친 교정은 한 묶음으로 모아 한 번에 바꾼다. 고친 글자를 다시 훑지 않아야
         # 바른 표기 안에 틀린 표기가 들어 있을 때('S2B 학교장터 = S2B') 두 번 고치지 않는다
         groups: list[tuple[int, int, list[re.Match[str]]]] = []  # (첫 단어, 끝 단어, 고칠 곳들)
-        for m in self._pattern.finditer(joined):
+        for m in self._matches(joined):
             if self._fixed(m) == m.group(0):
                 continue  # 이미 바른 표기: 단어를 합치지 않고 그대로 둔다
             first, last = word_at(m.start()), word_at(m.end() - 1)
@@ -189,7 +258,7 @@ class Terms:
 
     def apply(self, utterances: Sequence[Utterance]) -> list[Utterance]:
         """발화마다 단어와 글자를 함께 고친다 (화면의 단어 강조와 TXT가 같은 표기가 되게)."""
-        if self._pattern is None:
+        if self._starts is None:
             return list(utterances)
         fixed: list[Utterance] = []
         for u in utterances:
@@ -220,14 +289,42 @@ def _spell_out(texts: Iterable[str], entries: Sequence[Entry]) -> dict[str, str]
     풀어 쓰지 않으면 찾지 못한다.
     """
     forms = {text: text for text in texts}
-    for canonical, wrong in entries:
-        shown = re.compile(f"{_LEFT}{_variant_pattern(canonical)}{_RIGHT}", re.IGNORECASE)
-        for text, origin in list(forms.items()):
-            m = shown.search(text)
+    # 줄마다 모든 글자를 훑으면 줄 수 × 표기 수만큼 걸린다(5,000줄이면 7천만 번). 글자마다 그 안에 들어 있을 수 있는
+    # 바른 표기를 먼저 추려 두고(waiting), 줄 차례가 오면 추린 글자만 본다. 보는 순서는 모두 훑을 때와 같다
+    by_key: dict[str, list[int]] = {}
+    for i, (canonical, _) in enumerate(entries):
+        by_key.setdefault(_key(canonical), []).append(i)
+    lengths = sorted({len(key) for key in by_key})
+    waiting: dict[int, list[str]] = {}  # 줄 번호 → 그 줄의 바른 표기가 들어 있을 수 있는 글자들 (넣은 순서)
+
+    def enlist(text: str, after: int) -> None:
+        key = _key(text)
+        lines = {
+            i
+            for n in lengths
+            if n < len(key)  # 글자가 모두 같은 줄(자기 줄의 띄어 쓴 표기)은 아래에서 어차피 건너뛴다
+            for at in range(len(key) - n + 1)
+            for i in by_key.get(key[at : at + n], ())
+            if i > after
+        }
+        for i in lines:
+            waiting.setdefault(i, []).append(text)
+
+    for text in forms:
+        enlist(text, -1)
+    for i, (canonical, wrong) in enumerate(entries):
+        candidates = waiting.pop(i, None)
+        if not candidates:
+            continue
+        shown = re.compile(_variant_pattern(canonical) + _RIGHT)
+        for text in candidates:
+            m = _search(shown, text)
             if m and _key(text) != _key(canonical):
                 for variant in wrong:
-                    if variant != text:
-                        forms.setdefault(text[: m.start()] + variant + text[m.end() :], origin)
+                    spoken = text[: m.start()] + variant + text[m.end() :]
+                    if variant != text and spoken not in forms:
+                        forms[spoken] = forms[text]
+                        enlist(spoken, i)  # 뒤에 오는 줄의 바른 표기가 또 들어 있을 수 있다
     return {text: origin for text, origin in forms.items() if text != origin}
 
 
@@ -288,9 +385,12 @@ def rewrite(text: str, entries: Sequence[Entry]) -> str:
         plan.append((name, kept))
         if kept or name not in home:
             home[name] = i
+    placed: dict[str, set[str]] = {}  # 바른 표기 → 이미 어느 줄엔가 적힌 틀린 표기들
+    for row in plan:
+        if row:
+            placed.setdefault(row[0], set()).update(row[1])
     for name, i in home.items():
-        placed = {v for row in plan if row and row[0] == name for v in row[1]}
-        plan[i][1].extend(v for v in wanted[name] if v not in placed)
+        plan[i][1].extend(v for v in wanted[name] if v not in placed[name])
 
     lines: list[str] = []
     for (raw, parsed), row in zip(rows, plan):

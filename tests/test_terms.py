@@ -1,9 +1,11 @@
+import random
+import time
 from pathlib import Path
 
 import pytest
 
 from wav2txt.models import Utterance, Word
-from wav2txt.terms import Terms, TermsConflict, TermsError, TermsStore, load_terms
+from wav2txt.terms import Terms, TermsConflict, TermsError, TermsStore, load_terms, rewrite
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "terms-s2b.txt"
 
@@ -107,6 +109,57 @@ def test_example_file_is_valid() -> None:
     terms = Terms.load(EXAMPLE)
     assert terms.apply_text("안녕하십니까 예스토비 홍길동입니다") == "안녕하십니까 S2B 홍길동입니다"
     assert terms.apply_text("이인 수위도 가능") == "2인수의도 가능"
+
+
+@pytest.mark.parametrize(
+    ("heard", "right"),
+    [
+        ("지투비 말고 학교 장터에서 견적 요청을 했어요", "G2B 말고 학교장터에서 견적요청을 했어요"),
+        ("에드투비 학교 장터 고객센터입니다", "S2B 학교장터 고객센터입니다"),
+        ("K 에듀바인에서 품위서를 올렸습니다", "K-에듀파인에서 품의서를 올렸습니다"),  # 두 줄을 이어 고친다
+        ("일인수에로 진행하면 됩니다", "1인수의로 진행하면 됩니다"),
+        ("수익 계약 각서도 내야 하나요", "수의계약각서도 내야 하나요"),
+        ("수의 계약 배제 사유에 해당합니다", "수의계약 배제사유에 해당합니다"),
+        ("안내공 고문을 올렸고 제안 내 공고도 했습니다", "안내공고문을 올렸고 재안내공고도 했습니다"),
+        ("접격 여부를 확인하고 석격 심사 서류를 냈습니다", "적격여부를 확인하고 적격심사 서류를 냈습니다"),
+        ("전자세금 계산서를 발행했어요", "전자세금계산서를 발행했어요"),
+        ("홈텍스에서 통장 자본을 뽑았어요", "홈택스에서 통장 사본을 뽑았어요"),
+    ],
+)
+def test_example_dictionary_fixes_s2b_terms(heard: str, right: str) -> None:
+    assert Terms.load(EXAMPLE).apply_text(heard) == right
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        # 측정에서 자주 나왔지만 일반 말이라 사전에 넣지 않은 표기들 (사전 파일 머리말에 적어 두었다)
+        "제 입찰 건은 언제 열리나요",
+        "예전 가격이 더 쌌어요",
+        "인수위에서 연락이 왔습니다",
+        "이인수에게 전달해 주세요",
+        "그 일이 있은 후에 계약했습니다",
+        "검사 점수가 나왔습니다",
+        "소액 수익이 났습니다",
+        # 사전의 표기와 앞부분이 겹치는 보통 말
+        "유튜브에서 봤어요",
+        "자료 제공 고맙습니다",
+        "수익이 나면 계약하겠습니다",
+        "학교 장소가 어디죠",
+        "S2B 학교장터에서 수의계약으로 했습니다",  # 이미 바른 글
+    ],
+)
+def test_example_dictionary_leaves_ordinary_words_alone(sentence: str) -> None:
+    assert Terms.load(EXAMPLE).apply_text(sentence) == sentence
+
+
+def test_example_dictionary_keeps_its_own_right_forms() -> None:
+    terms = Terms.load(EXAMPLE)
+    assert len(terms.entries) > 90
+    for canonical, variants in terms.entries:
+        assert terms.apply_text(f"{canonical}입니다") == f"{canonical}입니다"
+        for variant in variants:  # 적어 둔 표기는 모두 그 줄의 바른 표기가 된다
+            assert terms.apply_text(f"{variant}입니다") == f"{canonical}입니다", variant
 
 
 def test_spaces_and_commas_between_words_do_not_matter():
@@ -314,3 +367,78 @@ def test_saving_changes_only_the_edited_lines(file, change, saved, tmp_path):
     terms, version, _ = store.state()
     store.save([*(change.get(c, (c, v)) for c, v in terms.entries), ("새말", ["세말"])], version)
     assert path.read_text(encoding="utf-8") == saved + "새말 = 세말\n"
+
+
+def big_dictionary(count: int, like_s2b: bool = False) -> tuple[str, list[tuple[str, list[str]]]]:
+    """항목이 count개인 사전 파일 내용과 그 항목들. 임의의 한글 낱말로 만들어 늘 같은 내용이 나온다.
+
+    like_s2b: examples/terms-s2b.txt처럼 만든다. 틀린 표기의 하나는 바른 표기를 띄어 쓴 것이고('견적요청 = 견적 요청'),
+    넷 중 하나는 앞의 용어에 말을 덧붙인 긴 용어다('견적요청' 다음의 '견적요청서').
+    """
+    rng = random.Random(count)
+
+    def word(length: int) -> str:
+        return "".join(chr(rng.randrange(0xAC00, 0xD7A4)) for _ in range(length))
+
+    def spaced(text: str) -> str:
+        cut = rng.randint(1, len(text) - 1)
+        return f"{text[:cut]} {text[cut:]}"
+
+    entries: list[tuple[str, list[str]]] = []
+    for _ in range(count):
+        if like_s2b:
+            longer = entries and rng.random() < 0.25
+            canonical = rng.choice(entries)[0] + word(rng.randint(1, 3)) if longer else word(rng.randint(3, 6))
+            entries.append((canonical, [spaced(canonical), *([word(rng.randint(3, 6))] if rng.random() < 0.6 else [])]))
+        else:
+            variants = [word(rng.randint(3, 6)) for _ in range(rng.randint(2, 4))]
+            entries.append((word(rng.randint(2, 6)), [spaced(v) if rng.random() < 0.5 else v for v in variants]))
+    return "".join(f"{c} = {', '.join(v)}\n" for c, v in entries), entries
+
+
+def seconds(run) -> float:
+    started = time.perf_counter()
+    run()
+    return time.perf_counter() - started
+
+
+@pytest.mark.parametrize("like_s2b", [False, True])
+def test_a_large_dictionary_is_read_quickly(like_s2b):
+    # 항목 3,000개를 읽는 데 10초가 걸렸다(틀린 표기마다 정규식을 새로 만들었다). 저장할 때마다 이만큼 멈췄다
+    text, _ = big_dictionary(3000, like_s2b)
+    assert seconds(lambda: Terms.parse(text)) < 1.0
+
+
+@pytest.mark.parametrize("like_s2b", [False, True])
+def test_a_large_dictionary_corrects_every_entry_quickly(like_s2b):
+    text, entries = big_dictionary(3000, like_s2b)
+    terms = Terms.parse(text)
+    spoken = " ".join(f"{v}에서는" for _, variants in entries for v in variants)
+    right = " ".join(f"{c}에서는" for c, variants in entries for _ in variants)
+    assert terms.apply_text(spoken) == right
+    # 1시간 분량(약 8천 단어)을 고치는 데 0.5초가 걸렸다. 마이크 받아쓰기는 화면을 고칠 때마다 전체를 다시 고친다
+    rng = random.Random(1)
+    hour = " ".join(rng.choice(entries)[1][0] if rng.random() < 0.03 else chr(rng.randrange(0xAC00, 0xD7A4)) * 2 for _ in range(8000))
+    assert seconds(lambda: terms.apply_text(hour)) < 0.15
+
+
+def test_saving_a_large_dictionary_is_quick(tmp_path):
+    # 화면에서 항목 하나를 고쳐 저장하면 사전 전체를 다시 읽는다. 3,000개에서 20초가 걸렸다
+    text, entries = big_dictionary(3000)
+    path = tmp_path / "terms.txt"
+    path.write_text(text, encoding="utf-8")
+    store = TermsStore(path)
+    _, version, _ = store.state()
+    changed = [(c, [*v, "새로넣은말"] if i == 1500 else v) for i, (c, v) in enumerate(entries)]
+    assert seconds(lambda: store.save(changed, version)) < 2.5
+    assert store.current().apply_text("새로넣은말은") == f"{entries[1500][0]}은"
+    assert path.read_text(encoding="utf-8").count("\n") == 3000  # 줄 수는 그대로
+
+
+def test_rewriting_a_very_large_file_is_quick():
+    # 항목마다 파일의 모든 줄을 다시 훑어, 20,000줄에서 6초가 걸렸다
+    text, entries = big_dictionary(20000)
+    changed = [(c, [*v, "새로넣은말"] if i == 7 else v) for i, (c, v) in enumerate(entries)]
+    written: list[str] = []
+    assert seconds(lambda: written.append(rewrite(text, changed))) < 1.0
+    assert written[0].splitlines()[7].endswith(", 새로넣은말") and written[0].count("\n") == 20000
