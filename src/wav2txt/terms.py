@@ -14,6 +14,8 @@
 - 틀린 표기에 다른 줄의 바른 표기를 적어도 된다. 'S2B = 예스투비'가 있으면 'S2B 학교장터 = S2B 학교 장터'는
   '예스투비 학교 장터'도 고친다 (화면에서 이미 고쳐진 말을 골라 사전에 넣은 경우).
 
+- '# ── 법령 ──'처럼 줄표나 등호 두 개 이상으로 시작하는 주석은 묶음 제목이다. 웹 화면에서 묶음별로 골라 볼 수 있다.
+
 사전 파일은 --terms > $WAV2TXT_TERMS > 모델 폴더 옆의 terms.txt 순서로 정한다(resolve_terms).
 웹 화면의 사전 관리는 같은 파일을 읽고 쓴다(TermsStore).
 """
@@ -42,6 +44,9 @@ _RIGHT = r"(?![0-9A-Za-z])"
 # 단어가 시작할 수 있는 자리. '가-힣'이 든 식은 만드는 데만 0.08ms가 걸려, 표기마다 _LEFT를 붙인 식을 만들면
 # 2만 줄 사전을 읽는 데 9초가 걸린다. 그래서 자리는 이 식 하나로 찾고 표기의 식은 그 자리에 대 본다 (_search)
 _EDGE = re.compile(_LEFT)
+
+
+ADDED_SECTION = "직접 추가한 용어"  # 묶음으로 나눈 사전에 화면에서 새로 넣은 용어가 들어가는 묶음
 
 
 class TermsError(ValueError):
@@ -96,6 +101,7 @@ class Terms:
         self.rules = dict(rules)  # 틀린 표기(띄어쓰기 없앤 소문자) → 바른 표기
         self.source = source
         self.entries: list[Entry] = []  # 파일에 적힌 순서대로. 같은 바른 표기가 여러 줄이면 하나로 모은다
+        self.sections: dict[str, str] = {}  # 바른 표기 → 묶음 제목 (제목 아래에 적힌 것만. 여러 줄이면 첫 줄의 묶음)
         self._right: dict[str, str] = {}  # 안에 틀린 표기가 들어 있는 바른 표기 (이미 바른 말은 또 고치지 않는다)
         self._spoken: dict[str, str] = {}  # 틀린 표기 속의 다른 바른 표기를, 받아쓰기가 적는 틀린 표기로 풀어 쓴 것 (_spell_out)
         # 찾을 표기들의 식을 첫 글자별로 나눠 둔다. 한 식으로 묶으면 단어마다 모든 표기를 대 보아, 표기가 1만 개를
@@ -109,14 +115,19 @@ class Terms:
         rules: dict[str, str] = {}
         variants: list[str] = []
         entries: dict[str, list[str]] = {}
+        sections: dict[str, str] = {}
+        section = ""
         where = f"{source}:" if source else "줄 "
         for number, raw in enumerate(text.splitlines(), 1):
             parsed = _parse_line(raw)
             if parsed is None:
+                section = _section_title(raw) or section
                 continue
             canonical, wrong = parsed
             if not canonical or not wrong:
                 raise TermsError(f"{where}{number}: '바른 표기 = 틀린 표기1, 틀린 표기2' 형식이 아닙니다: {raw.strip()}")
+            if section and canonical not in entries:
+                sections[canonical] = section
             listed = entries.setdefault(canonical, [])
             listed.extend(v for v in dict.fromkeys(wrong) if v not in listed)
             for variant in wrong:
@@ -130,7 +141,7 @@ class Terms:
                 variants.append(variant)  # 띄어쓰기만 다른 표기도 모두 찾는다 ('일인수위'는 '일인 수위'를 찾지 못한다)
                 rules[key] = canonical
         terms = cls({key: _final(rules, key) for key in rules}, source)
-        terms.entries = list(entries.items())
+        terms.entries, terms.sections = list(entries.items()), sections
         if variants:
             found = {v: _variant_pattern(v) + _RIGHT for v in variants}
             for canonical, wrong in terms.entries:
@@ -337,6 +348,15 @@ def _parse_line(raw: str) -> Entry | None:
     return canonical.strip(), [v.strip() for v in rest.split(",") if v.strip()]
 
 
+def _section_title(raw: str) -> str:
+    """묶음 제목 주석('# ── 법령 ─────', '# == 견적 ==')이면 그 제목, 아니면 빈 글자."""
+    text = raw.strip()
+    comment = text.lstrip("# \t")
+    if not text.startswith("#") or len(comment) < 2 or not set(comment[:2]) <= set("─=-"):
+        return ""
+    return comment.strip("─=- \t")
+
+
 def check_entries(entries: Sequence[Entry]) -> list[Entry]:
     """화면에서 받은 항목을 다듬고 확인한다. 파일에 적을 수 없거나 위험한 값이면 TermsError."""
     merged: dict[str, list[str]] = {}
@@ -362,7 +382,10 @@ def check_entries(entries: Sequence[Entry]) -> list[Entry]:
 
 
 def rewrite(text: str, entries: Sequence[Entry]) -> str:
-    """사전 파일 내용(text)의 규칙을 entries로 바꾼다. 고치지 않은 줄과 주석·빈 줄·줄 순서는 남기고, 새 항목은 끝에 붙인다."""
+    """사전 파일 내용(text)의 규칙을 entries로 바꾼다. 고치지 않은 줄과 주석·빈 줄·줄 순서는 남기고, 새 항목은 끝에 붙인다.
+
+    묶음 제목으로 나눈 파일이면 새 항목이 마지막 묶음에 섞이지 않게 '직접 추가한 용어' 묶음을 만들어 그 아래에 붙인다.
+    """
     wanted = dict(entries)
     rows: list[tuple[str, Entry | None]] = []
     for raw in text.splitlines():
@@ -399,7 +422,11 @@ def rewrite(text: str, entries: Sequence[Entry]) -> str:
         elif row and row[1]:
             note = raw.partition("#")[2].strip()
             lines.append(f"{row[0]} = {', '.join(row[1])}" + (f"  # {note}" if note else ""))
-    lines += [f"{canonical} = {', '.join(variants)}" for canonical, variants in entries if canonical not in home]
+    added = [f"{canonical} = {', '.join(variants)}" for canonical, variants in entries if canonical not in home]
+    last = next(filter(None, map(_section_title, reversed(lines))), "")
+    if added and last not in ("", ADDED_SECTION):
+        lines += ["", f"# ── {ADDED_SECTION} ──"]
+    lines += added
     return "\n".join(lines) + "\n" if lines else ""
 
 

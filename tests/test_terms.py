@@ -124,6 +124,15 @@ def test_example_file_is_valid() -> None:
         ("접격 여부를 확인하고 석격 심사 서류를 냈습니다", "적격여부를 확인하고 적격심사 서류를 냈습니다"),
         ("전자세금 계산서를 발행했어요", "전자세금계산서를 발행했어요"),
         ("홈텍스에서 통장 자본을 뽑았어요", "홈택스에서 통장 사본을 뽑았어요"),
+        # 법령 이름은 국가법령정보센터의 띄어쓰기를 따른다
+        ("팔로 지원법에 따라 삽니다", "판로지원법에 따라 삽니다"),
+        ("공유재산 및 물품관리법 시행 규칙을 보세요", "공유재산 및 물품 관리법 시행규칙을 보세요"),
+        ("중증 장애인 생산품 우선 구매 특별법이 있습니다", "중증장애인생산품 우선구매 특별법이 있습니다"),
+        ("순간기 안전 관리법과 학교 복권법을 찾아요", "승강기 안전관리법과 학교보건법을 찾아요"),
+        ("제삼자 단가 계약이나 영역 계약으로 하세요", "제3자 단가계약이나 용역계약으로 하세요"),
+        ("제공 고입찰에서 단독 음찰이 됐어요", "재공고입찰에서 단독 응찰이 됐어요"),
+        ("아자 보수 보증금하고 간접 로무비요", "하자보수보증금하고 간접노무비요"),
+        ("사대보험 완납 증명서는 어디에 올리죠", "4대보험 완납증명서는 어디에 올리죠"),
     ],
 )
 def test_example_dictionary_fixes_s2b_terms(heard: str, right: str) -> None:
@@ -141,6 +150,14 @@ def test_example_dictionary_fixes_s2b_terms(heard: str, right: str) -> None:
         "그 일이 있은 후에 계약했습니다",
         "검사 점수가 나왔습니다",
         "소액 수익이 났습니다",
+        "투자율이 높네요",
+        "계속 이 계약을 유지할게요",
+        "화재 예방법을 알려 주세요",
+        "보증금은 현금, 보증서 다 됩니다",
+        "청소 영역이 어디까지인가요",
+        "특히 시방서를 잘 보세요",
+        "우선 구매하시고 연락 주세요",
+        "녹색 제품으로 바꿔 주세요",
         # 사전의 표기와 앞부분이 겹치는 보통 말
         "유튜브에서 봤어요",
         "자료 제공 고맙습니다",
@@ -155,7 +172,8 @@ def test_example_dictionary_leaves_ordinary_words_alone(sentence: str) -> None:
 
 def test_example_dictionary_keeps_its_own_right_forms() -> None:
     terms = Terms.load(EXAMPLE)
-    assert len(terms.entries) > 90
+    assert len(terms.entries) > 300
+    assert all(terms.sections[canonical] for canonical, _ in terms.entries)  # 화면에서 묶음별로 볼 수 있게 모두 제목 아래에 둔다
     for canonical, variants in terms.entries:
         assert terms.apply_text(f"{canonical}입니다") == f"{canonical}입니다"
         for variant in variants:  # 적어 둔 표기는 모두 그 줄의 바른 표기가 된다
@@ -210,6 +228,32 @@ S2B = 에스투비, 유스투 비  # 회사 이름
 """
     assert store.current().apply_text("유스투비 세말") == "S2B 새말"
     assert [p.name for p in tmp_path.iterdir()] == ["terms.txt"]  # 임시 파일을 남기지 않는다
+
+
+SECTIONED = """# 사전 설명
+S2B = 에스투비
+
+# ── 법령 ─────────
+지방계약법 = 지방 계약법
+# 메모 - 제목이 아니다
+근로기준법 = 근로 기준법
+"""
+
+
+def test_terms_know_their_section():
+    terms = Terms.parse(SECTIONED + "# == 견적 ==\n견적요청 = 견적 요청\nS2B = 예스투비\n")
+    assert terms.sections == {"지방계약법": "법령", "근로기준법": "법령", "견적요청": "견적"}  # 첫 줄이 있는 묶음
+
+
+def test_added_terms_get_their_own_section():
+    # 묶음으로 나눈 사전에 새 용어를 그냥 끝에 붙이면 마지막 묶음('법령')에 섞인다
+    kept = [("S2B", ["에스투비"]), ("지방계약법", ["지방 계약법"]), ("근로기준법", ["근로 기준법"])]
+    once = rewrite(SECTIONED, [*kept, ("학교장터", ["학교 장터"])])
+    assert once == SECTIONED + "\n# ── 직접 추가한 용어 ──\n학교장터 = 학교 장터\n"
+    twice = rewrite(once, [*kept, ("학교장터", ["학교 장터"]), ("검수", ["검쑤"])])
+    assert twice == once + "검수 = 검쑤\n"  # 제목은 한 번만 넣는다
+    assert Terms.parse(twice).sections["검수"] == "직접 추가한 용어"
+    assert rewrite("S2B = 에스투비\n", [("S2B", ["에스투비"]), ("검수", ["검쑤"])]) == "S2B = 에스투비\n검수 = 검쑤\n"
 
 
 def test_same_correct_form_twice_is_merged(tmp_path):
