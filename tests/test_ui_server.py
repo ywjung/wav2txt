@@ -1,6 +1,8 @@
+import html
 import io
 import json
 import re
+import shlex
 import threading
 import time
 import urllib.error
@@ -13,6 +15,7 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 
+from wav2txt.cli import build_parser
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.pipeline import JobCancelled, Result
 from wav2txt.ui.server import App, make_handler, speech_spans
@@ -102,6 +105,22 @@ def test_help_page_is_served_and_linked(server):
     assert status == 200 and "<title>wav2txt 도움말</title>" in page
     assert page.count("<svg") >= 6  # 그림으로 설명한다
     assert 'href="/help"' in request(base + "/")[1].decode("utf-8")
+
+
+def test_help_commands_run_as_they_are_copied():
+    # 설치만 하면 PATH에 없으므로 짧은 이름은 "command not found"가 되고, zsh는 직접 친 명령 뒤의 '# 설명'을 파일 이름으로 읽는다
+    page = (UI_DIR / "help.html").read_text(encoding="utf-8")
+    codes = [html.unescape(re.sub(r"<[^>]+>", "", c)) for c in re.findall(r"<code>(.*?)</code>", page, re.S)]
+    lines = [line.strip() for code in codes for line in code.splitlines()]
+    commands = [line for line in lines if re.match(r"(\S*/bin/)?wav2txt(-ui)?(\s|$)", line)]
+    commands = [line for line in commands if line != "wav2txt"]  # 짧게 쓰는 방법을 설명하는 문장 속의 이름
+    assert len(commands) >= 7
+    for command in commands:
+        program, *args = shlex.split(command)
+        assert program in ("~/wav2txt/bin/wav2txt", "~/wav2txt/bin/wav2txt-ui"), command
+        assert "#" not in command
+        if program.endswith("/wav2txt") and args != ["--help"]:
+            build_parser().parse_args(args)  # 없는 옵션이면 SystemExit
 
 
 @pytest.mark.parametrize("name", ["index.html", "help.html"])

@@ -70,7 +70,6 @@
   kbd { border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--panel); }
   pre { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; overflow-x: auto; font-size: 13px; line-height: 1.75; margin: 12px 0; }
   pre code { background: none; padding: 0; font-size: inherit; }
-  pre .c { color: var(--muted); }
 
   /* 그림: 좁은 화면에서는 글자가 작아지지 않게 옆으로 민다 */
   figure { margin: 18px 0 14px; }
@@ -143,6 +142,8 @@
   th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
   th { font-size: 12px; color: var(--muted); font-weight: 600; }
   td:first-child { width: 38%; font-weight: 600; }
+  td code { overflow-wrap: anywhere; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+  table + p { margin-top: 12px; }
 
   @media (max-width: 900px) {
     header { padding: 10px 16px; }
@@ -573,14 +574,23 @@
 
     <section id="cli">
       <h2>명령줄로 쓰기</h2>
-      <p>여러 파일을 한꺼번에 변환할 때는 명령이 편합니다. 설치한 폴더의 <code>bin/wav2txt</code>를 씁니다.</p>
-<pre><code>wav2txt 회의.wav                          <span class="c"># 회의.txt 를 만듭니다</span>
-wav2txt 통화.m4a --num-speakers 2         <span class="c"># 말한 사람이 2명</span>
-wav2txt 통화.wav --speaker-names 상담원,고객  <span class="c"># 먼저 말한 순서대로 이름 붙이기</span>
-wav2txt 녹음폴더/ -o 대본폴더/              <span class="c"># 폴더 안의 녹음을 모두 변환</span>
-wav2txt --doctor                          <span class="c"># 장치, 모델, 용어 사전, 오프라인 설정 점검</span>
-wav2txt-ui                                <span class="c"># 이 화면을 엽니다 (http://127.0.0.1:7860)</span></code></pre>
-      <p>모든 옵션은 <code>wav2txt --help</code>에 있습니다.</p>
+      <p>여러 파일을 한꺼번에 변환할 때는 터미널 명령이 편합니다. 명령은 설치한 폴더의 <code>bin</code> 안에 있습니다. 아래는 기본 위치인 <code>~/wav2txt</code>에 설치했을 때의 예시이고, 다른 폴더에 설치했다면 그 부분만 바꿉니다.</p>
+      <table>
+        <thead><tr><th>할 일</th><th>명령</th></tr></thead>
+        <tbody>
+          <tr><td>녹음 하나를 변환해 <code>회의.txt</code> 만들기</td><td><code>~/wav2txt/bin/wav2txt 회의.wav</code></td></tr>
+          <tr><td>말한 사람이 2명이라고 알려 주기</td><td><code>~/wav2txt/bin/wav2txt 통화.m4a --num-speakers 2</code></td></tr>
+          <tr><td>먼저 말한 순서대로 이름 붙이기</td><td><code>~/wav2txt/bin/wav2txt 통화.wav --speaker-names 상담원,고객</code></td></tr>
+          <tr><td>폴더 안의 녹음을 모두 변환하기</td><td><code>~/wav2txt/bin/wav2txt 녹음폴더/ -o 대본폴더/</code></td></tr>
+          <tr><td>장치, 모델, 용어 사전, 오프라인 설정 점검하기</td><td><code>~/wav2txt/bin/wav2txt --doctor</code></td></tr>
+          <tr><td>이 화면 열기</td><td><code>~/wav2txt/bin/wav2txt-ui</code></td></tr>
+          <tr><td>모든 옵션 보기</td><td><code>~/wav2txt/bin/wav2txt --help</code></td></tr>
+        </tbody>
+      </table>
+      <p>파일 이름 자리에는 실제 녹음 파일을 적습니다. 파일을 터미널 창으로 끌어다 놓으면 경로가 저절로 들어갑니다.</p>
+      <h3>짧게 <code>wav2txt</code>로 쓰기</h3>
+      <p>Mac에서는 아래 명령을 한 번 실행하고 터미널을 새로 열면, 그다음부터 앞의 경로를 빼고 쓸 수 있습니다. Linux에서 bash를 쓴다면 <code>~/.zshrc</code>를 <code>~/.bashrc</code>로 바꿉니다.</p>
+<pre><code>echo 'export PATH="$HOME/wav2txt/bin:$PATH"' &gt;&gt; ~/.zshrc</code></pre>
     </section>
 
     <section id="trouble">
@@ -592,7 +602,7 @@ wav2txt-ui                                <span class="c"># 이 화면을 엽니
           <tr><td>회사 이름이나 업무 용어가 틀리게 적힙니다</td><td>틀린 말을 드래그해 용어 사전에 넣습니다. 다음 변환부터 자동으로 고쳐집니다.</td></tr>
           <tr><td>"녹음 시작"이 눌리지 않습니다</td><td>주소가 <code>127.0.0.1</code>이나 <code>localhost</code>인지, 브라우저 주소창의 사이트 설정에서 마이크가 허용돼 있는지 확인합니다.</td></tr>
           <tr><td>m4a나 mp3 파일을 고를 수 없습니다</td><td>변환 도구가 없는 컴퓨터에서는 WAV만 받습니다. Mac에는 기본으로 있고, Linux에는 ffmpeg가 설치돼 있어야 합니다.</td></tr>
-          <tr><td>"모델 오류"나 "서버 연결 안 됨"이 보입니다</td><td>프로그램을 실행한 터미널 창이 켜져 있는지 봅니다. 터미널에서 <code>wav2txt --doctor</code>를 실행하면 무엇이 빠졌는지 알려 줍니다.</td></tr>
+          <tr><td>"모델 오류"나 "서버 연결 안 됨"이 보입니다</td><td>프로그램을 실행한 터미널 창이 켜져 있는지 봅니다. 터미널에서 <code>~/wav2txt/bin/wav2txt --doctor</code>를 실행하면 무엇이 빠졌는지 알려 줍니다.</td></tr>
           <tr><td>변환이 아주 오래 걸립니다</td><td>화면 맨 위에 "장치 cpu"라고 나오면 GPU 없이 도는 것입니다. Apple silicon Mac이나 NVIDIA GPU가 있는 컴퓨터에서 훨씬 빠릅니다.</td></tr>
           <tr><td>말소리를 찾지 못했다고 나옵니다</td><td>녹음이 비었거나 소리가 거의 없는 파일입니다. 다른 프로그램으로 재생해 소리가 들리는지 확인합니다.</td></tr>
           <tr><td>보던 결과가 사라졌습니다</td><td>페이지를 새로 고치면 결과가 지워집니다. 같은 파일을 다시 변환하고, 필요한 대본은 TXT로 받아 둡니다.</td></tr>
