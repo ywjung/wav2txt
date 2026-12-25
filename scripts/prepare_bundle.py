@@ -186,7 +186,7 @@ def source_commit(root: Path = ROOT) -> str | None:
 def stage_source(dest: Path, commit: str | None) -> None:
     """wheel을 만들 소스를 dest로 복사하고 커밋을 적어 넣는다 (`wav2txt --doctor`가 설치된 코드의 커밋을 보여 준다)."""
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ("pyproject.toml", "README.md"):
+    for name in ("pyproject.toml", "README.md", "LICENSE"):  # LICENSE: pyproject의 license-files가 가리킨다
         shutil.copy(ROOT / name, dest / name)
     shutil.copytree(ROOT / "src", dest / "src", ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
     if commit:

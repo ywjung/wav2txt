@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -370,6 +371,25 @@ def test_recordings_transcripts_and_the_dictionary_stay_out_of_git(path):
 
 
 @pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="git 저장소가 아니다")
-@pytest.mark.parametrize("path", ["examples/terms-s2b.txt", "docs/images/screen.png", "docs/accuracy.md", "src/wav2txt/ui/help.html", ".env.example", ".claude/launch.json"])
+@pytest.mark.parametrize("path", ["examples/terms-s2b.txt", "docs/images/screen.png", "docs/accuracy.md", "src/wav2txt/ui/help.html", ".env.example", ".claude/launch.json", "LICENSE"])
 def test_files_the_repository_needs_are_not_ignored(path):
     assert not _ignored(path), path
+
+
+def test_the_project_states_its_own_licence():
+    # 이 저장소의 코드는 조건이 없는 MIT-0. 출처 표시 조건이 붙은 보통 MIT로 바뀌면 안 된다
+    text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert text.startswith("MIT No Attribution\n\nCopyright ")
+    assert "Permission is hereby granted, free of charge" in text
+    assert 'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND' in text
+    assert "shall be included in all copies" not in text and "subject to the following conditions" not in text
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["license"] == "MIT-0" and project["license-files"] == ["LICENSE"]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "(LICENSE)" in readme and "MIT-0" in readme
+
+
+def test_bundled_source_carries_the_licence(tmp_path):
+    # wheel은 복사한 소스에서 만든다. LICENSE가 빠지면 pyproject의 license-files가 가리키는 파일이 없어 빌드가 멈춘다
+    load_prepare_bundle().stage_source(tmp_path / "src-copy", None)
+    assert (tmp_path / "src-copy" / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()

@@ -3,6 +3,9 @@ name = "wav2txt"
 version = "0.1.0"
 description = "WAV 파일을 화자 분리된 TXT 대본으로 변환 (Cohere Transcribe 2.0 + pyannote)"
 readme = "README.md"
+# 이 저장소의 코드에만 해당한다. 함께 설치되는 패키지와 모델은 각자의 라이선스를 따른다 (licenses/)
+license = "MIT-0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     # Cohere Transcribe 2.0 지원은 아직 transformers main 브랜치에만 있음 (uv.lock에 커밋 고정).
