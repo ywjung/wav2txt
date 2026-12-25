@@ -195,6 +195,10 @@ def test_source_commit_marks_uncommitted_changes(tmp_path):
     assert clean and "dirty" not in clean
     (tmp_path / "a").write_text("2")
     assert pb.source_commit(tmp_path) == f"{clean}-dirty"
+    git("commit", "-qam", "second")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "new.py").write_text("1")  # git에 넣지 않은 새 파일도 번들에는 들어간다
+    assert pb.source_commit(tmp_path).endswith("-dirty")
 
 
 # ---------------------------------------------------------------- wav2txt --doctor
@@ -242,3 +246,130 @@ def test_doctor_shows_which_code_is_installed(tmp_path, monkeypatch):
     (tmp_path / "_commit").write_text("01bc8a3\n")
     _, text = doctor_lines(model_dir=str(tmp_path))
     assert f"버전: wav2txt {__version__} (커밋 01bc8a3)" in text
+
+
+# ---------------------------------------------------------------- 남의 파일을 지우지 않는다
+
+
+def install(tmp_path, bundle, *args, cwd=None):
+    return subprocess.run(
+        ["bash", str(bundle / "install_offline.sh"), *args],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=cwd or tmp_path,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHON": sys.executable},
+    )
+
+
+def test_installing_into_the_bundle_itself_is_refused(tmp_path):
+    bundle = make_bundle(tmp_path / "bundle", "x")
+    (bundle / "models" / "weights").write_text("4GB")
+    proc = install(tmp_path, bundle, ".", cwd=bundle)
+    assert proc.returncode == 1 and "번들 폴더" in proc.stderr
+    assert (bundle / "models" / "weights").is_file()  # 전에는 복사할 원본인 models를 먼저 지웠다
+
+
+@pytest.mark.parametrize("mine", ["models/mine.bin", "licenses/allowlist.toml", "README.md", "venv/pyvenv.cfg", "bin/wav2txt"])
+def test_installing_over_someone_elses_folder_is_refused(mine, tmp_path):
+    # 기본 설치 폴더가 ~/wav2txt라, 같은 이름으로 받아 둔 소스 폴더의 models·licenses를 지울 수 있었다
+    bundle, target = make_bundle(tmp_path / "bundle", "x"), tmp_path / "wav2txt"
+    (target / mine).parent.mkdir(parents=True)
+    (target / mine).write_text("내 파일", encoding="utf-8")
+    proc = install(tmp_path, bundle)
+    assert proc.returncode == 1 and mine.split("/")[0] in proc.stderr
+    assert (target / mine).read_text(encoding="utf-8") == "내 파일"
+    assert not (target / ".wav2txt-install").exists()
+
+
+def test_reinstalling_works_after_an_older_or_interrupted_install(tmp_path):
+    bundle, target = make_bundle(tmp_path / "bundle", "x"), tmp_path / "wav2txt"
+    target.mkdir()
+    (target / "terms.txt").touch()  # 바꿀 파일과 겹치지 않는 파일은 있어도 된다
+    assert install(tmp_path, bundle).returncode == 0
+    (target / ".wav2txt-install").unlink()  # 표시를 남기지 않던 예전 설치: 실행 명령으로 알아본다
+    assert install(tmp_path, bundle).returncode == 0
+    shutil.rmtree(target / "bin")  # 설치하다 멈춤
+    assert install(tmp_path, bundle).returncode == 0
+    assert (target / "terms.txt").is_file()
+
+
+def test_options_are_understood_in_any_order_and_unknown_ones_refused(tmp_path):
+    bundle, target = make_bundle(tmp_path / "bundle", "x"), tmp_path / "new"
+    checked = install(tmp_path, bundle, str(target), "--check")  # 전에는 --check를 무시하고 설치했다
+    assert checked.returncode == 0 and "점검 통과" in checked.stdout and not target.exists()
+    helped = install(tmp_path, bundle, "--help")
+    assert helped.returncode == 0 and "--check" in helped.stdout
+    for args in (["--chek"], [str(target), "other"]):
+        assert install(tmp_path, bundle, *args).returncode == 2
+    assert not target.exists()
+
+
+def test_copying_models_onto_themselves_keeps_them(tmp_path):
+    pb = load_prepare_bundle()
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "REVISIONS.json").write_text(json.dumps({name: {"revision": "x"} for name in pb.MODELS}))
+    (models / "weights").write_text("4GB")
+    (models / ".DS_Store").write_text("Finder")
+    (tmp_path / "link").symlink_to(tmp_path)
+    assert set(pb.copy_models(models, tmp_path / "link" / "models")) == set(pb.MODELS)
+    assert (models / "weights").is_file()  # 전에는 지운 뒤에 복사했다
+    pb.copy_models(models, tmp_path / "bundle")
+    assert (tmp_path / "bundle" / "weights").is_file() and not (tmp_path / "bundle" / ".DS_Store").exists()
+
+
+def test_rebuilding_a_bundle_drops_old_wheels(tmp_path, monkeypatch):
+    pb = load_prepare_bundle()
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    (wheels / "wav2txt-0.0.9-py3-none-any.whl").touch()  # 남으면 설치가 실패하고, 라이선스를 점검하지 않은 패키지가 섞인다
+    monkeypatch.setattr(pb, "run", lambda cmd, **kw: (wheels / "wav2txt-0.1.0-py3-none-any.whl").touch())
+    pb.collect_wheels(wheels, tmp_path / "requirements.txt", None)
+    assert [w.name for w in wheels.iterdir()] == ["wav2txt-0.1.0-py3-none-any.whl"]
+
+
+def test_finder_files_do_not_break_the_manifest(tmp_path):
+    bundle = make_bundle(tmp_path / "bundle", "x")
+    (bundle / ".DS_Store").write_text("1")
+    load_prepare_bundle().write_manifest(bundle)
+    (bundle / ".DS_Store").write_text("2")  # Finder는 폴더를 열기만 해도 이 파일을 고친다
+    proc = install(tmp_path, bundle, str(tmp_path / "new"))
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_reinstalling_does_not_keep_the_old_python(tmp_path):
+    bundle, target = make_bundle(tmp_path / "bundle", "x"), tmp_path / "wav2txt"
+    assert install(tmp_path, bundle).returncode == 0
+    python = target / "venv" / "bin" / "python"
+    python.unlink()
+    python.symlink_to("/usr/bin/false")  # 번들의 파이썬 버전이 바뀌면, 남아 있던 링크가 옛 파이썬을 가리킨다
+    proc = install(tmp_path, bundle)
+    assert proc.returncode == 0, proc.stderr
+    assert subprocess.run([str(python), "-c", ""]).returncode == 0
+
+
+@pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="git 저장소가 아니다")
+def test_bundles_are_ignored_by_git():
+    pb = load_prepare_bundle()
+    for cuda, system, machine in ((None, "darwin", "arm64"), ("13.2", "linux", "x86_64")):
+        name = pb.bundle_name({"os": system, "machine": machine, "python": "3.12", "cuda": cuda})
+        assert subprocess.run(["git", "check-ignore", "-q", f"{name}/models/model.safetensors"], cwd=ROOT).returncode == 0, name
+        assert subprocess.run(["git", "check-ignore", "-q", f"{name}/README.md"], cwd=ROOT).returncode == 0, name
+
+
+def _ignored(path: str) -> bool:
+    return subprocess.run(["git", "check-ignore", "-q", "--no-index", path], cwd=ROOT).returncode == 0
+
+
+@pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="git 저장소가 아니다")
+@pytest.mark.parametrize("path", [
+    "terms.txt", "통화.wav", "통화.m4a", "녹음/회의.mp3", "a.aac", "a.flac", "a.aiff", "a.aif", "a.caf", "a.mp4", "a.ogg", "a.opus", "a.wma", "a.amr", "a.3gp", "A.MP3",
+    "통화.txt", "samples/내부녹음/통화.wav", "samples/testsets/REPORT.md", ".env", ".claude/settings.local.json",
+])
+def test_recordings_transcripts_and_the_dictionary_stay_out_of_git(path):
+    # 실제 통화 녹음과 그 대본, 사람 이름이 들어갈 수 있는 용어 사전은 저장소에 올라가면 안 된다
+    assert _ignored(path), path
+
+
+@pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="git 저장소가 아니다")
+@pytest.mark.parametrize("path", ["examples/terms-s2b.txt", "docs/images/screen.png", "docs/accuracy.md", "src/wav2txt/ui/help.html", ".env.example", ".claude/launch.json"])
+def test_files_the_repository_needs_are_not_ignored(path):
+    assert not _ignored(path), path

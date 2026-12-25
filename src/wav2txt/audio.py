@@ -61,6 +61,8 @@ class Converter:
 
     def command(self, src: Path, out: Path) -> list[str]:
         """src를 16kHz mono 16비트 WAV(out)로 바꾸는 명령."""
+        # 상대 경로면 ffmpeg가 'call-10:30.m4a'의 앞부분을 프로토콜로, 둘 다 '-call.m4a'를 옵션으로 읽는다
+        src = src.absolute()
         if self.name == "afconvert":
             return [self.path, "-f", "WAVE", "-d", f"LEI16@{SAMPLE_RATE}", "-c", "1", str(src), str(out)]
         return [
@@ -141,8 +143,59 @@ def _read_g711(source) -> tuple[int, np.ndarray] | None:
             f.close()
 
 
+def _finish_header(source):
+    """녹음 프로그램이 도중에 꺼져 헤더의 크기가 0으로 남은 WAV면 크기를 채운 사본을, 그 밖에는 source를 그대로 돌려준다.
+
+    그대로 읽으면 소리가 다 들어 있어도 빈 녹음이 되거나(data 크기 0) 깨진 파일이라는 오류가 난다(RIFF 크기 0).
+    """
+    f = open(source, "rb") if isinstance(source, (str, Path)) else source
+    try:
+        total = f.seek(0, io.SEEK_END)
+        f.seek(0)
+        if f.read(4) != b"RIFF":  # RF64는 크기를 다른 곳에 적는다
+            return source
+        riff = struct.unpack("<I", f.read(4))[0]
+        f.seek(12)
+        block = 1
+        while len(head := f.read(8)) == 8:
+            name, size = head[:4], struct.unpack("<I", head[4:])[0]
+            at = f.tell()
+            if name == b"data":
+                break
+            if name == b"fmt " and size >= 16:
+                block = struct.unpack("<H", f.read(16)[12:14])[0] or 1
+            f.seek(at + size + (size & 1))
+        else:
+            return source
+        if size == 0 and at < total and not _only_chunks(f, total):
+            size = min(total - at, 0xFFFFFFFF) // block * block
+        elif size == 0 or riff + 8 >= at:
+            return source
+        f.seek(0)
+        data = bytearray(f.read())
+        data[4:8] = struct.pack("<I", min(total - 8, 0xFFFFFFFF))
+        data[at - 4 : at] = struct.pack("<I", size)
+        return io.BytesIO(data)
+    finally:
+        if f is source:
+            f.seek(0)
+        else:
+            f.close()
+
+
+def _only_chunks(f: BinaryIO, total: int) -> bool:
+    """지금 위치부터 파일 끝까지가 부가 정보 청크(LIST 등)로만 되어 있는지."""
+    while len(head := f.read(8)) == 8 and head[:4].isascii() and head[:4].decode().isprintable():
+        size = struct.unpack("<I", head[4:])[0]
+        if f.seek(size + (size & 1), io.SEEK_CUR) >= total:
+            return f.tell() - total <= 1  # 마지막 청크의 채움 바이트는 없을 수 있다
+    return False
+
+
 def _read_wav(source) -> np.ndarray:
     from scipy.io import wavfile
+
+    source = _finish_header(source)
 
     def read(mmap: bool):
         with warnings.catch_warnings():
@@ -245,7 +298,8 @@ def _to_float32(data: np.ndarray) -> np.ndarray:
     if data.dtype == np.int32:
         return (data.astype(np.float64) / 2147483648.0).astype(np.float32)
     if np.issubdtype(data.dtype, np.floating):
-        return data.astype(np.float32)
+        # NaN이 하나라도 있으면 크기 맞추기(boost_quiet)와 모델이 녹음 전체를 NaN으로 만든다
+        return np.nan_to_num(data.astype(np.float32), copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
     raise UnsupportedAudioError(f"지원하지 않는 WAV 샘플 형식입니다: {data.dtype}")
 
 

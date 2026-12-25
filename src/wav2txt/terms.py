@@ -11,6 +11,8 @@
 - 틀린 표기 안의 띄어쓰기는 '있어도 없어도 된다'로 본다 ('일인 수위'는 '일인수위'도 고친다). 그 자리에 쉼표가 있어도 된다.
 - 틀린 표기는 단어 앞부분에서만 찾는다. 뒤에 붙은 조사는 그대로 둔다 ('에스투비에서는' → 'S2B에서는').
   단어 가운데에서 시작하는 것('하에스투비')은 고치지 않는다. 영문·숫자는 대소문자를 가리지 않는다.
+- 틀린 표기에 다른 줄의 바른 표기를 적어도 된다. 'S2B = 예스투비'가 있으면 'S2B 학교장터 = S2B 학교 장터'는
+  '예스투비 학교 장터'도 고친다 (화면에서 이미 고쳐진 말을 골라 사전에 넣은 경우).
 
 사전 파일은 --terms > $WAV2TXT_TERMS > 모델 폴더 옆의 terms.txt 순서로 정한다(resolve_terms).
 웹 화면의 사전 관리는 같은 파일을 읽고 쓴다(TermsStore).
@@ -23,7 +25,7 @@ import os
 import re
 import tempfile
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -61,6 +63,8 @@ class Terms:
         self.rules = dict(rules)  # 틀린 표기(띄어쓰기 없앤 소문자) → 바른 표기
         self.source = source
         self.entries: list[Entry] = []  # 파일에 적힌 순서대로. 같은 바른 표기가 여러 줄이면 하나로 모은다
+        self._right: dict[str, str] = {}  # 안에 틀린 표기가 들어 있는 바른 표기 (이미 바른 말은 또 고치지 않는다)
+        self._spoken: dict[str, str] = {}  # 틀린 표기 속의 다른 바른 표기를, 받아쓰기가 적는 틀린 표기로 풀어 쓴 것 (_spell_out)
         self._pattern: re.Pattern[str] | None = None
 
     @classmethod
@@ -80,22 +84,32 @@ class Terms:
             listed.extend(v for v in dict.fromkeys(wrong) if v not in listed)
             for variant in wrong:
                 key = _key(variant)
-                if re.sub(r"\s+", "", variant) == re.sub(r"\s+", "", canonical):
-                    continue  # 바른 표기 자체는 바꿀 필요가 없다 (대소문자만 다르면 고친다)
+                if variant.split() == canonical.split():
+                    continue  # 바른 표기 자체는 바꿀 필요가 없다 (대소문자나 띄어쓰기만 다르면 고친다)
                 if key in rules and rules[key] != canonical:
                     raise TermsError(
                         f"{where}{number}: '{variant}'가 '{rules[key]}'와 '{canonical}' 두 곳에 들어 있습니다"
                     )
-                if key not in rules:
-                    variants.append(variant)
+                variants.append(variant)  # 띄어쓰기만 다른 표기도 모두 찾는다 ('일인수위'는 '일인 수위'를 찾지 못한다)
                 rules[key] = canonical
-        terms = cls(rules, source)
+        terms = cls({key: _final(rules, key) for key in rules}, source)
         terms.entries = list(entries.items())
         if variants:
+            found = {v: _variant_pattern(v) + _RIGHT for v in variants}
+            for canonical, wrong in terms.entries:
+                # 'S2B 학교장터 = S2B': 바른 표기도 함께 찾아, 그 안의 'S2B'를 고쳐 '학교장터'가 겹치지 않게 한다
+                inside = any(re.search(f"{_LEFT}{found[v]}", canonical, re.IGNORECASE) for v in wrong if v in found)
+                if inside and rules.get(_key(canonical), canonical) == canonical:
+                    terms._right[_key(canonical)] = canonical
+                    found[canonical] = _variant_pattern(canonical)
+            for text, target in _spell_out(found, terms.entries).items():
+                if _key(text) not in terms.rules and _key(text) not in terms._right:
+                    terms._spoken.setdefault(_key(text), terms._replacement(_key(target)))
+                    found[text] = _variant_pattern(text) + (_RIGHT if _key(target) in terms.rules else "")
             # 긴 표기부터 찾는다 ('에스투비'가 '에스투'보다 먼저)
-            ordered = sorted(variants, key=lambda v: len(_key(v)), reverse=True)
-            body = "|".join(_variant_pattern(v) for v in ordered)
-            terms._pattern = re.compile(f"{_LEFT}(?:{body}){_RIGHT}", re.IGNORECASE)
+            ordered = sorted(found, key=lambda v: len(_key(v)), reverse=True)
+            body = "|".join(dict.fromkeys(found[v] for v in ordered))
+            terms._pattern = re.compile(f"{_LEFT}(?:{body})", re.IGNORECASE)
         return terms
 
     @classmethod
@@ -106,15 +120,23 @@ class Terms:
             raise TermsError(f"용어 사전 파일이 없습니다: {path}") from None
         except UnicodeDecodeError:
             raise TermsError(f"용어 사전 파일은 UTF-8이어야 합니다: {path}") from None
+        except OSError as err:  # 폴더를 지정했거나 읽을 권한이 없다
+            raise TermsError(f"용어 사전 파일을 읽을 수 없습니다: {path} ({err.strerror})") from None
         return cls.parse(text, source=str(path))
 
     def __len__(self) -> int:
         return len(self.rules)
 
+    def _replacement(self, key: str) -> str:
+        return self.rules.get(key) or self._right.get(key) or self._spoken[key]
+
+    def _fixed(self, match: re.Match[str]) -> str:
+        return self._replacement(_key(match.group(0)))
+
     def apply_text(self, text: str) -> str:
         if self._pattern is None:
             return text
-        return self._pattern.sub(lambda m: self.rules[_key(m.group(0))], text)
+        return self._pattern.sub(self._fixed, text)
 
     def apply_words(self, words: Sequence[Word]) -> list[Word]:
         """단어 목록을 고친다. 틀린 표기가 여러 단어에 걸치면 한 단어로 합친다(시간은 첫 단어 시작 ~ 끝 단어 끝)."""
@@ -142,6 +164,8 @@ class Terms:
         # 바른 표기 안에 틀린 표기가 들어 있을 때('S2B 학교장터 = S2B') 두 번 고치지 않는다
         groups: list[tuple[int, int, list[re.Match[str]]]] = []  # (첫 단어, 끝 단어, 고칠 곳들)
         for m in self._pattern.finditer(joined):
+            if self._fixed(m) == m.group(0):
+                continue  # 이미 바른 표기: 단어를 합치지 않고 그대로 둔다
             first, last = word_at(m.start()), word_at(m.end() - 1)
             if groups and first <= groups[-1][1]:
                 first, _, matches = groups.pop()
@@ -155,7 +179,7 @@ class Terms:
             out.extend(words[i:first])
             text, pos = "", starts[first]
             for m in matches:
-                text += joined[pos : m.start()] + self.rules[_key(m.group(0))]
+                text += joined[pos : m.start()] + self._fixed(m)
                 pos = m.end()
             text += joined[pos : starts[last] + len(texts[last])]
             out.append(Word(text, words[first].start, words[last].end))
@@ -176,6 +200,35 @@ class Terms:
             else:
                 fixed.append(replace(u, text=self.apply_text(u.text)))
         return fixed
+
+
+def _final(rules: dict[str, str], key: str) -> str:
+    """key를 고친 표기가 다른 줄의 틀린 표기이기도 하면 그 줄까지 따라간 표기. 돌고 도는 규칙이면 적힌 그대로."""
+    canonical, seen = rules[key], {key}
+    while rules.get(_key(canonical), canonical) != canonical:
+        if _key(canonical) in seen:
+            return rules[key]
+        seen.add(_key(canonical))
+        canonical = rules[_key(canonical)]
+    return canonical
+
+
+def _spell_out(texts: Iterable[str], entries: Sequence[Entry]) -> dict[str, str]:
+    """texts 속에 어떤 줄의 바른 표기가 들어 있으면, 그 자리를 그 줄의 틀린 표기로 바꾼 것 → 원래 text.
+
+    규칙은 받아쓴 글자에 한 번만 쓴다. 'S2B 학교 장터'가 틀린 표기여도 받아쓴 글자는 '예스투비 학교 장터'라서,
+    풀어 쓰지 않으면 찾지 못한다.
+    """
+    forms = {text: text for text in texts}
+    for canonical, wrong in entries:
+        shown = re.compile(f"{_LEFT}{_variant_pattern(canonical)}{_RIGHT}", re.IGNORECASE)
+        for text, origin in list(forms.items()):
+            m = shown.search(text)
+            if m and _key(text) != _key(canonical):
+                for variant in wrong:
+                    if variant != text:
+                        forms.setdefault(text[: m.start()] + variant + text[m.end() :], origin)
+    return {text: origin for text, origin in forms.items() if text != origin}
 
 
 def _parse_line(raw: str) -> Entry | None:
@@ -212,20 +265,41 @@ def check_entries(entries: Sequence[Entry]) -> list[Entry]:
 
 
 def rewrite(text: str, entries: Sequence[Entry]) -> str:
-    """사전 파일 내용(text)의 규칙을 entries로 바꾼다. 주석·빈 줄·줄 순서는 남기고, 새 항목은 끝에 붙인다."""
-    left = dict(entries)
-    lines: list[str] = []
+    """사전 파일 내용(text)의 규칙을 entries로 바꾼다. 고치지 않은 줄과 주석·빈 줄·줄 순서는 남기고, 새 항목은 끝에 붙인다."""
+    wanted = dict(entries)
+    rows: list[tuple[str, Entry | None]] = []
     for raw in text.splitlines():
         parsed = _parse_line(raw)
-        if parsed is None:
-            lines.append(raw)
+        rows.append((raw, parsed and (" ".join(parsed[0].split()), list(dict.fromkeys(" ".join(v.split()) for v in parsed[1])))))
+    # 바른 표기를 고친 항목은 새 이름이라 파일에 없다. 틀린 표기는 한 항목에만 있으므로, 그것이 적힌 줄을 그 자리에서 고친다
+    written = {parsed[0] for _, parsed in rows if parsed}
+    renamed = {_key(v): canonical for canonical, variants in entries if canonical not in written for v in variants}
+
+    plan: list[tuple[str, list[str]] | None] = []  # 줄마다 (바른 표기, 남길 틀린 표기들). 규칙이 아닌 줄과 지운 항목은 None
+    home: dict[str, int] = {}  # 바른 표기 → 새로 넣은 틀린 표기를 적을 줄 (남는 표기가 있는 마지막 줄, 없으면 첫 줄)
+    for i, (_, parsed) in enumerate(rows):
+        name = None
+        if parsed:
+            name = parsed[0] if parsed[0] in wanted else next((renamed[_key(v)] for v in parsed[1] if _key(v) in renamed), None)
+        if name is None:
+            plan.append(None)
             continue
-        variants = left.pop(parsed[0], None)
-        if variants is None:
-            continue  # 지운 항목, 또는 앞줄에 모아 적은 같은 바른 표기
-        note = raw.partition("#")[2].strip()
-        lines.append(f"{parsed[0]} = {', '.join(variants)}" + (f"  # {note}" if note else ""))
-    lines += [f"{canonical} = {', '.join(variants)}" for canonical, variants in left.items()]
+        kept = [v for v in wanted[name] if v in parsed[1]]
+        plan.append((name, kept))
+        if kept or name not in home:
+            home[name] = i
+    for name, i in home.items():
+        placed = {v for row in plan if row and row[0] == name for v in row[1]}
+        plan[i][1].extend(v for v in wanted[name] if v not in placed)
+
+    lines: list[str] = []
+    for (raw, parsed), row in zip(rows, plan):
+        if parsed is None or row == parsed:
+            lines.append(raw)
+        elif row and row[1]:
+            note = raw.partition("#")[2].strip()
+            lines.append(f"{row[0]} = {', '.join(row[1])}" + (f"  # {note}" if note else ""))
+    lines += [f"{canonical} = {', '.join(variants)}" for canonical, variants in entries if canonical not in home]
     return "\n".join(lines) + "\n" if lines else ""
 
 
@@ -246,6 +320,7 @@ class TermsStore:
         self.error: str | None = None  # 지금 파일을 읽지 못하는 까닭. 그동안은 마지막으로 읽은 사전을 쓴다
         self._terms: Terms | None = None
         self._version: str | None = None
+        self._unreadable = False
         self._lock = threading.Lock()
 
     def current(self) -> Terms | None:
@@ -283,15 +358,16 @@ class TermsStore:
         try:
             data = self.path.read_bytes()
         except FileNotFoundError:
-            self._terms, self._version, self.error = None, "", None
+            self._terms, self._version, self.error, self._unreadable = None, "", None, False
             return
         except OSError as err:
             self.error = f"사전 파일을 읽을 수 없습니다: {self.path} ({err.strerror})"
+            self._unreadable = True
             return
         version = hashlib.sha256(data).hexdigest()[:16]
-        if version == self._version:
+        if version == self._version and not self._unreadable:
             return
-        self._version = version
+        self._version, self._unreadable = version, False
         try:
             self._terms, self.error = Terms.load(self.path), None
         except TermsError as err:

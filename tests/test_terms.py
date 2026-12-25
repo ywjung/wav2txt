@@ -213,3 +213,104 @@ def test_save_keeps_links_and_reports_unwritable_folder(tmp_path):
             store.save([("S2B", ["예스투비"])], store.state()[1])
     finally:
         real.parent.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    "rule, text, fixed",
+    [
+        ("나라장터 = 나라 장터", "나라 장터에서", "나라장터에서"),  # 띄어쓰기만 다른 표기
+        ("나라 장터 = 나라장터", "나라장터에서", "나라 장터에서"),
+        ("나라 장터 = 나라장터", "나라 장터에서", "나라 장터에서"),
+        ("1인수의 = 일인수위, 일인 수위", "일인 수위로 일인수위로", "1인수의로 1인수의로"),  # 붙여 쓴 표기를 먼저 적어도
+    ],
+)
+def test_spacing_variants_are_all_corrected(rule, text, fixed):
+    terms = Terms.parse(rule)
+    assert terms.apply_text(text) == fixed
+    words = terms.apply_words([Word(t, i, i + 1) for i, t in enumerate(text.split())])
+    assert " ".join(w.text for w in words) == fixed
+
+
+def test_unreadable_terms_path_is_a_clear_error(tmp_path):
+    with pytest.raises(TermsError, match="읽을 수 없습니다"):
+        load_terms(str(tmp_path))  # 파일이 아니라 폴더
+
+
+def test_store_recovers_when_the_file_becomes_readable_again(tmp_path, monkeypatch):
+    path = tmp_path / "terms.txt"
+    path.write_text("S2B = 에스투비\n", encoding="utf-8")
+    store = TermsStore(path)
+    assert store.state()[2] is None
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+        assert "읽을 수 없습니다" in store.state()[2]
+        assert len(store.current()) == 1  # 그동안은 마지막으로 읽은 사전을 쓴다
+    assert store.state()[2] is None
+
+
+@pytest.mark.parametrize(
+    "rule, right",
+    [
+        ("S2B 학교장터 = S2B", "S2B 학교장터에서 샀어요"),
+        ("1인 수의계약 = 수의계약", "네, 1인 수의계약으로 해요"),
+        ("1인 수의계약 = 1인수의계약, 수의계약", "네, 1인 수의계약으로 해요"),
+        ("S2B(학교장터) = S2B", "S2B(학교장터) 화면"),
+        ("S2B mall = S2B", "두 S2B malls 화면"),
+    ],
+)
+def test_text_that_is_already_right_is_left_alone(rule, right):
+    # 바른 표기 안에 틀린 표기가 들어 있으면, 이미 바른 말을 또 고쳐 'S2B 학교장터 학교장터에서'가 됐다
+    terms = Terms.parse(rule)
+    assert terms.apply_text(right) == right
+    ws = words(*((t, float(i), i + 0.5) for i, t in enumerate(right.split())))
+    assert list(terms.apply_words(ws)) == list(ws)  # 고칠 것이 없으면 단어를 합치지도 않는다
+
+
+def test_right_form_protects_only_itself():
+    terms = Terms.parse("S2B 학교장터 = S2B, S2B 학교장터몰")
+    assert terms.apply_text("S2B 학교장터몰하고 S2B 그리고 s2b학교장터") == "S2B 학교장터하고 S2B 학교장터 그리고 S2B 학교장터"
+    chained = Terms.parse("나라장터 종합쇼핑몰 = 종합쇼핑몰\n조달청 쇼핑몰 = 나라장터 종합쇼핑몰")
+    assert chained.apply_text("나라장터 종합쇼핑몰") == "조달청 쇼핑몰"  # 다른 줄에 틀린 표기로 적었으면 그 줄을 따른다
+
+
+@pytest.mark.parametrize(
+    "rules, spoken, right",
+    [
+        # 사전에는 화면에서 본 말(이미 고친 표기)을 틀린 표기로 적는다. 받아쓴 글자에는 그 표기가 없어 규칙이 쓰이지 않았다
+        ("S2B = 예스투비, 에스투비\nS2B 학교장터 = S2B 학교 장터", "예스투비 학교 장터에서", "S2B 학교장터에서"),
+        ("S2B 학교장터 = S2B 학교 장터\nS2B = 예스투비", "우리 예스투비 학교장터", "우리 S2B 학교장터"),
+        ("S2B = 예스투비\n학교장터 = 학교 장타\n학교장터 S2B = S2B 학교장터", "예스투비 학교 장타", "학교장터 S2B"),
+        ("S2B = 예스투비\n학교장터 = S2B", "예스투비 그리고 S2B", "학교장터 그리고 학교장터"),
+        # 그래도 두 번 고치지는 않는다
+        ("S2B = 예스투비\nS2B 학교장터 = S2B", "예스투비 학교장터하고 예스투비", "S2B 학교장터하고 S2B 학교장터"),
+        ("가나 = 다라\n다라 = 가나", "가나 다라", "다라 가나"),  # 서로 맞바꾸는 규칙은 적힌 그대로
+    ],
+)
+def test_wrong_form_may_contain_another_right_form(rules, spoken, right):
+    terms = Terms.parse(rules)
+    assert terms.apply_text(spoken) == right
+    fixed = terms.apply_words(words(*((t, float(i), i + 0.5) for i, t in enumerate(spoken.split()))))
+    assert " ".join(w.text for w in fixed) == right
+
+
+@pytest.mark.parametrize(
+    "file, change, saved",
+    [
+        # 같은 바른 표기가 두 줄이면 두 줄과 주석을 그대로 둔다
+        ("S2B = 에스투비  # 회사\nS2B = 유스투비  # 통화에서 추가\n", {}, "S2B = 에스투비  # 회사\nS2B = 유스투비  # 통화에서 추가\n"),
+        ("S2B = 에스투비  # 회사\nS2B = 유스투비  # 통화\n", {"S2B": ("S2B", ["에스투비", "예스투비"])}, "S2B = 에스투비, 예스투비  # 회사\n"),
+        # 바른 표기를 고치면 그 자리에서 고친다
+        ("1인수의 = 일인 수위  # 계약\n나라 = 나리\n", {"1인수의": ("1인 수의", ["일인 수위", "일인수이"])}, "1인 수의 = 일인 수위, 일인수이  # 계약\n나라 = 나리\n"),
+        # 틀린 표기를 모두 새로 적어도 자리와 주석이 남는다
+        ("S2B = 에스투비  # 회사\n나라 = 나리\n", {"S2B": ("S2B", ["예스투비"])}, "S2B = 예스투비  # 회사\n나라 = 나리\n"),
+        # 고치지 않은 줄은 띄어쓰기까지 그대로 둔다
+        ("S2B  학교장터=학교장타 ,학교 장터   #메모\n나라 = 나리\n", {"나라": ("나라", ["나래"])}, "S2B  학교장터=학교장타 ,학교 장터   #메모\n나라 = 나래\n"),
+    ],
+)
+def test_saving_changes_only_the_edited_lines(file, change, saved, tmp_path):
+    path = tmp_path / "terms.txt"
+    path.write_text(file, encoding="utf-8")
+    store = TermsStore(path)
+    terms, version, _ = store.state()
+    store.save([*(change.get(c, (c, v)) for c, v in terms.entries), ("새말", ["세말"])], version)
+    assert path.read_text(encoding="utf-8") == saved + "새말 = 세말\n"

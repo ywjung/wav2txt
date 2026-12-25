@@ -7,7 +7,7 @@ from wav2txt.audio import SAMPLE_RATE
 from wav2txt.diarize import Diarization
 from wav2txt.models import Turn, Word
 from wav2txt.offline import ModelPaths
-from wav2txt.pipeline import Options, Wav2TxtPipeline
+from wav2txt.pipeline import JobCancelled, Options, Wav2TxtPipeline
 
 # A가 0~300초, 300~302초에 B로 잘못 묶인 짧은 조각, 다시 A
 TURNS = [Turn(0.0, 300.0, "A"), Turn(300.0, 302.0, "B"), Turn(302.0, 400.0, "A")]
@@ -104,3 +104,53 @@ def test_long_pause_by_one_speaker_starts_a_new_line():
     result = run(Options())  # 단어 사이가 200초·48초씩 떨어져 있다
     assert [u.text for u in result.utterances] == ["하나", "둘", "셋"]
     assert {u.speaker for u in result.utterances} == {"화자1"}
+
+
+# ---------------------------------------------------------------- 화자 분리가 실패해도 받아쓴 말은 남긴다
+
+
+def run_with(diarize, progress=lambda stage: None):
+    class Diarizer(FakeDiarizer):
+        def diarize(self, audio, progress=None, **kwargs):
+            return diarize(progress)
+
+    pipeline = Wav2TxtPipeline(ModelPaths.__new__(ModelPaths))
+    pipeline._transcriber, pipeline._diarizer = FakeTranscriber(), Diarizer()
+    return pipeline.run(np.zeros(400 * SAMPLE_RATE, dtype=np.float32), Options(), progress)
+
+
+def failing(error):
+    def diarize(_progress):
+        raise error
+
+    return diarize
+
+
+def test_transcript_survives_a_diarization_failure():
+    result = run_with(failing(RuntimeError("shape mismatch")))
+    assert result.txt.splitlines() == [
+        "[00:01:40 - 00:01:40] 화자 미확인: 하나",
+        "[00:05:00 - 00:05:01] 화자 미확인: 둘",
+        "[00:05:50 - 00:05:50] 화자 미확인: 셋",
+    ]
+    assert result.turns == []
+    (warning,) = result.warnings
+    assert "화자 구분 없이" in warning and "RuntimeError: shape mismatch" in warning
+
+
+def test_out_of_memory_warning_says_what_to_do():
+    (warning,) = run_with(failing(MemoryError("batch_size ( 1) is probably too large."))).warnings
+    assert "메모리가 모자라" in warning and "다른 프로그램" in warning and "batch_size" not in warning
+
+
+def test_successful_run_has_no_warnings():
+    assert run(Options()).warnings == []
+
+
+def test_cancelling_during_diarization_still_stops_the_job():
+    def progress(stage):
+        if "특징" in stage:
+            raise JobCancelled
+
+    with pytest.raises(JobCancelled):
+        run_with(lambda report: report("목소리 특징 추출 40%"), progress)

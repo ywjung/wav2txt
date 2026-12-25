@@ -3,7 +3,7 @@
     uv run pytest -m integration
 
 필요한 것: ./models (scripts/prepare_bundle.py --models-only --output .)
-           samples/ko_aba.wav (README의 '시험용 샘플 만들기' 참고)
+           samples/ko_aba.wav (claudedocs/implementation-plan.md의 '8. 테스트 계획' 참고)
 """
 
 import os

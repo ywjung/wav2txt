@@ -80,6 +80,13 @@ def test_resolve_model_dir_priority(monkeypatch, tmp_path):
     assert resolve_model_dir(None) == (tmp_path / "models").resolve()
 
 
+MODEL_FILES = [
+    *(f"{ASR_DIR_NAME}/{f}" for f in ("config.json", "model.safetensors", "tokenizer.json", "alignment_tokenizer/tokenizer.json")),
+    *(f"{DIARIZATION_DIR_NAME}/{f}" for f in ("config.yaml", "segmentation/pytorch_model.bin", "embedding/pytorch_model.bin",
+                                              "plda/plda.npz", "plda/xvec_transform.npz")),
+]
+
+
 def test_find_models_reports_missing(tmp_path):
     with pytest.raises(ModelsNotFoundError) as err:
         find_models(tmp_path)
@@ -87,9 +94,20 @@ def test_find_models_reports_missing(tmp_path):
 
 
 def test_find_models_ok(tmp_path):
-    (tmp_path / ASR_DIR_NAME).mkdir()
-    (tmp_path / ASR_DIR_NAME / "config.json").write_text("{}")
-    (tmp_path / DIARIZATION_DIR_NAME).mkdir()
-    (tmp_path / DIARIZATION_DIR_NAME / "config.yaml").write_text("")
+    for file in MODEL_FILES:
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).touch()
     paths = find_models(tmp_path)
     assert paths.asr == tmp_path / ASR_DIR_NAME
+
+
+def test_missing_weights_are_reported(tmp_path):
+    for file in MODEL_FILES:
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).touch()
+    find_models(tmp_path)
+    for file in MODEL_FILES:  # 복사하다 만 폴더: 설정 파일만 있고 가중치가 없으면 변환할 때에야 실패했다
+        (tmp_path / file).unlink()
+        with pytest.raises(ModelsNotFoundError, match=file.split("/")[-1]):
+            find_models(tmp_path)
+        (tmp_path / file).touch()

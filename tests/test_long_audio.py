@@ -132,3 +132,23 @@ def test_other_errors_are_not_retried():
     fake._transcribe_window = lambda *a: (_ for _ in ()).throw(ValueError("bad input"))
     with pytest.raises(ValueError):
         fake.transcribe(noise(60), window=600)
+
+
+def test_memory_held_by_the_failed_attempt_is_freed_before_retrying():
+    import weakref
+
+    class Tensor:  # GPU 텐서 흉내: 실패한 시도의 스택이 붙들고 있으면 살아 있다
+        pass
+
+    held = []
+
+    class Fake(OutOfMemoryFake):
+        def _transcribe_window(self, audio, language, transcript_mode):
+            alive.append(sum(ref() is not None for ref in held))
+            tensor = Tensor()
+            held.append(weakref.ref(tensor))
+            return super()._transcribe_window(audio, language, transcript_mode)
+
+    alive = []
+    Fake(limit=200).transcribe(noise(600), window=600)
+    assert max(alive) == 0  # 다시 받아쓸 때 앞 시도의 텐서가 하나도 남지 않는다

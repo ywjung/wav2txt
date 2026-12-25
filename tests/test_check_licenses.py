@@ -79,3 +79,44 @@ def test_read_requirements_skips_other_platforms(tmp_path):
         "    # via wav2txt\n"
     )
     assert cl.read_requirements(req) == ["numpy", "transformers"]
+
+
+@pytest.mark.parametrize(
+    "expression, category",
+    [
+        ("GPL-3.0-only AND (MIT OR Apache-2.0)", cl.DENIED),  # 괄호 안의 OR가 바깥의 GPL까지 고르는 것은 아니다
+        ("(MIT OR Apache-2.0) AND GPL-3.0-only", cl.DENIED),
+        ("MIT AND (Apache-2.0 OR GPL-2.0)", cl.ALLOWED),
+        ("(MIT AND GPL-3.0) OR Apache-2.0", cl.ALLOWED),
+        ("MIT OR BSD-3-Clause AND GPL-3.0", cl.ALLOWED),  # AND가 OR보다 먼저 묶인다
+        ("(MIT OR GPL-3.0)", cl.ALLOWED),
+        ("MIT AND LicenseRef-Vendor", cl.UNKNOWN),
+        ("Apache-2.0 AND BSL-1.0 AND CNRI-Python", cl.ALLOWED),
+        ("BUSL-1.1", cl.DENIED),
+    ],
+)
+def test_nested_spdx_expressions(expression, category):
+    assert cl.classify_text(expression)[0] == category
+
+
+@pytest.mark.parametrize(
+    "declared",
+    ["License-Expression: MIT AND LicenseRef-Vendor", "License: Vendor EULA", "Classifier: License :: Other/Proprietary License"],
+)
+def test_unrecognised_declared_license_is_not_hidden_by_a_bundled_file(declared, tmp_path, monkeypatch):
+    info = tmp_path / "vendorlib-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.4\nName: vendorlib\nVersion: 1.0\n{declared}\n")
+    (info / "LICENSE").write_text("Permission is hereby granted, free of charge, to any person")  # 안에 든 다른 라이브러리의 MIT
+    (info / "RECORD").write_text("vendorlib-1.0.dist-info/METADATA,,\nvendorlib-1.0.dist-info/LICENSE,,\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert cl.check_package("vendorlib", {}).category == cl.UNKNOWN
+    assert cl.check_package("vendorlib", {"vendorlib": {"reason": "검토함"}}).category == cl.REVIEWED
+
+
+def test_requirement_that_cannot_be_read_fails_the_check(tmp_path):
+    req = tmp_path / "r.txt"
+    req.write_text("numpy==2.0\n./vendor/some-lib\n")
+    names = cl.read_requirements(req)
+    assert names == ["numpy", "./vendor/some-lib"]
+    assert cl.check_package(names[1], {}).category == cl.UNKNOWN

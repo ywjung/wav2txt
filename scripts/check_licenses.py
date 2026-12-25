@@ -4,10 +4,10 @@
         --models models/REVISIONS.json --output THIRD_PARTY_NOTICES.md
 
 분류
-  허용    MIT, BSD, Apache-2.0, ISC, PSF, MPL-2.0, Unlicense, Zlib, CC0, HPND 등 허용형
+  허용    MIT, BSD, Apache-2.0, ISC, PSF, MPL-2.0, Unlicense, Zlib, CC0, HPND, BSL-1.0(Boost), CNRI-Python 등 허용형
   주의    LGPL: 사내 사용은 가능. 외부에 재배포하면 소스 제공·재링크 허용 등 의무가 생김
   금지    GPL, AGPL, SSPL, 비상업(NC), BUSL, Commons Clause
-  판단불가 라이선스 정보를 찾지 못함
+  판단불가 라이선스 정보를 찾지 못했거나, 패키지가 스스로 밝힌 라이선스를 알아보지 못함
 
 금지나 판단불가가 있으면 종료 코드 1로 실패한다. 사람이 검토한 예외는 licenses/allowlist.toml에 근거와 함께 적는다.
 외부 도구 없이 설치된 패키지 메타데이터(importlib.metadata)만 읽는다.
@@ -47,6 +47,8 @@ ALLOW_PATTERNS = {
     "Zlib": [r"\bZlib\b"],
     "CC0": [r"\bCC0\b"],
     "HPND": [r"\bHPND\b", r"Historical Permission"],
+    "BSL-1.0": [r"\bBSL-1\.0\b", r"Boost Software License"],  # Boost. 금지하는 BUSL(Business Source)과 다르다
+    "CNRI-Python": [r"\bCNRI-Python\b"],
 }
 
 MODEL_LICENSES = {
@@ -97,17 +99,47 @@ def strip_boilerplate(text: str) -> str:
     return text
 
 
+# 이름 여러 개를 AND·OR·WITH로 이은 SPDX 식 (길어도 라이선스 본문이 아니라 식으로 읽는다)
+SPDX_EXPRESSION = re.compile(r"\(*[\w.+-]+\)*(?:\s+(?:AND|OR|WITH)\s+\(*[\w.+-]+\)*)+")
+
+
+def _unwrap(text: str) -> str:
+    """식 전체를 감싼 괄호를 벗긴다. '(A) OR (B)'처럼 앞뒤 괄호가 짝이 아니면 그대로 둔다."""
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for i, ch in enumerate(text):
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0 and i < len(text) - 1:
+                return text
+        text = text[1:-1].strip()
+    return text
+
+
+def _split_top(text: str, operator: str) -> list[str]:
+    """괄호 밖에 있는 operator에서만 나눈다. 'GPL AND (MIT OR BSD)'를 OR에서 나누면 GPL이 선택 사항처럼 보인다."""
+    parts, depth, start = [], 0, 0
+    for m in re.finditer(rf"[()]|\s{operator}\s", text):
+        if m[0] == "(":
+            depth += 1
+        elif m[0] == ")":
+            depth -= 1
+        elif depth == 0:
+            parts.append(text[start : m.start()])
+            start = m.end()
+    return [*parts, text[start:]]
+
+
 def classify_text(text: str) -> tuple[str, str]:
-    """라이선스 문자열 하나를 (분류, 짧은 이름)으로. SPDX의 OR는 가장 좋은 쪽, AND는 가장 나쁜 쪽."""
+    """라이선스 문자열 하나를 (분류, 짧은 이름)으로. SPDX의 OR는 가장 좋은 쪽, AND는 가장 나쁜 쪽. AND가 OR보다 먼저 묶인다."""
     text = strip_boilerplate(text).strip()
     if not text:
         return UNKNOWN, ""
-    if re.search(r"\sOR\s", text) and len(text) < 200:
-        parts = [classify_text(p.strip("() ")) for p in re.split(r"\sOR\s", text)]
-        return min(parts, key=lambda p: RANK[p[0]])
-    if re.search(r"\sAND\s", text) and len(text) < 200:
-        parts = [classify_text(p.strip("() ")) for p in re.split(r"\sAND\s", text)]
-        return max(parts, key=lambda p: RANK[p[0]])
+    if len(text) < 200 or SPDX_EXPRESSION.fullmatch(text):
+        text = _unwrap(text)
+        for operator, pick in (("OR", min), ("AND", max)):
+            parts = _split_top(text, operator)
+            if len(parts) > 1:
+                return pick((classify_text(p) for p in parts), key=lambda p: RANK[p[0]])
     for pattern in CAUTION_PATTERNS:  # LGPL은 GPL 패턴보다 먼저 확인
         if re.search(pattern, text, re.I):
             return CAUTION, "LGPL"
@@ -120,19 +152,25 @@ def classify_text(text: str) -> tuple[str, str]:
     return UNKNOWN, text[:60]
 
 
-def license_sources(dist: metadata.Distribution) -> list[str]:
-    """메타데이터에서 라이선스 단서를 우선순위대로 모은다."""
+def declared_licenses(dist: metadata.Distribution) -> list[str]:
+    """패키지가 메타데이터에 스스로 밝힌 라이선스를 우선순위대로 모은다."""
     meta = dist.metadata
     sources = []
     if meta.get("License-Expression"):
         sources.append(meta["License-Expression"])
     classifiers = [c.split("::")[-1].strip() for c in meta.get_all("Classifier") or [] if c.startswith("License ::")]
-    classifiers = [c for c in classifiers if c not in ("OSI Approved", "Other/Proprietary License")]
+    classifiers = [c for c in classifiers if c != "OSI Approved"]
     if classifiers:
         sources.append(" AND ".join(classifiers) if len(classifiers) == 1 else " OR ".join(classifiers))
     if meta.get("License") and meta["License"].strip().upper() not in ("UNKNOWN", "NONE", ""):
         sources.append(meta["License"])
-    for file in dist.files or []:  # 동봉된 LICENSE/COPYING 파일 전체
+    return sources
+
+
+def bundled_licenses(dist: metadata.Distribution) -> list[str]:
+    """동봉된 LICENSE/COPYING 파일의 본문."""
+    sources = []
+    for file in dist.files or []:
         if re.search(r"(LICEN[CS]E|COPYING)", file.name, re.I):
             try:
                 sources.append(Path(dist.locate_file(file)).read_text(encoding="utf-8", errors="ignore"))
@@ -158,7 +196,11 @@ def check_package(name: str, allowlist: dict) -> Entry:
     if reviewed:
         return Entry(name, version, reviewed.get("license", ""), REVIEWED, " ".join(reviewed.get("reason", "").split()))
 
-    results = [classify_text(s) for s in license_sources(dist)]
+    declared = [classify_text(s) for s in declared_licenses(dist)]
+    if declared and declared[0][0] == UNKNOWN:
+        # 동봉 파일에 다른 라이브러리의 MIT 고지가 있어도 이 패키지의 라이선스는 아니다
+        return Entry(name, version, declared[0][1], UNKNOWN, "스스로 밝힌 라이선스를 알아보지 못함 — 사람이 확인 필요")
+    results = declared + [classify_text(s) for s in bundled_licenses(dist)]
     known = [r for r in results if r[0] != UNKNOWN]
     if not known:
         return Entry(name, version, "", UNKNOWN, "메타데이터와 LICENSE 파일에서 라이선스를 찾지 못함")
@@ -191,6 +233,7 @@ def read_requirements(path: Path) -> list[str]:
         try:
             req = Requirement(line)
         except InvalidRequirement:
+            names.append(line)  # 로컬 경로 등. 조용히 빼지 않고, 설치된 패키지로 찾지 못해 '판단불가'로 멈추게 한다
             continue
         if req.marker is None or req.marker.evaluate():
             names.append(req.name)

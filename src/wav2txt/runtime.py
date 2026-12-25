@@ -156,7 +156,7 @@ def release_cache(device: torch.device) -> None:
 
 
 def is_out_of_memory(err: BaseException) -> bool:
-    """CUDA는 torch.OutOfMemoryError, MPS는 'MPS backend out of memory' RuntimeError를 낸다."""
-    return isinstance(err, torch.OutOfMemoryError) or (
+    """CUDA는 torch.OutOfMemoryError, MPS는 'MPS backend out of memory' RuntimeError를 낸다. pyannote는 이를 MemoryError로 바꿔 올린다."""
+    return isinstance(err, (torch.OutOfMemoryError, MemoryError)) or (
         isinstance(err, RuntimeError) and "out of memory" in str(err).lower()
     )

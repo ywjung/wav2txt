@@ -10,8 +10,10 @@ from typing import Any
 import numpy as np
 import torch
 
+from wav2txt.assign import _cosine_distance
 from wav2txt.audio import SAMPLE_RATE
 from wav2txt.models import Turn
+from wav2txt.runtime import is_out_of_memory, release_cache
 
 # pyannote가 진행 상황을 알리는 단계 이름 → 화면에 보일 이름
 STEP_NAMES = {"segmentation": "말소리 구간 찾기", "embeddings": "목소리 특징 추출"}
@@ -39,6 +41,10 @@ LONG_AUDIO_SECONDS = 15 * 60
 SHORT_AUDIO_SECONDS = 120
 SHORT_AUDIO_FA = 0.1
 
+# GPU 메모리가 모자라면 한 번에 계산하는 묶음(모델 기본값 32)을 이 크기로 줄여 다시 한다.
+# 4분 녹음의 GPU 메모리 최대와 시간(M4 Max): 32 → 4.0GB 3.1초, 8 → 2.2GB 4.6초, 1 → 0.2GB 12.9초. 결과는 같다 (claudedocs 34절)
+RETRY_BATCH_SIZES = (8, 1)
+
 
 @dataclass
 class Diarization:
@@ -47,10 +53,6 @@ class Diarization:
     centroids: dict[str, np.ndarray] = field(default_factory=dict)
     # 겹침을 그대로 둔 구간 (여러 명이 함께 말한 시간을 찾을 때 쓴다). 없으면 빈 list
     speech: list[Turn] = field(default_factory=list)
-
-
-def _cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
-    return 1.0 - float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
 
 
 def merge_small_speakers(
@@ -168,6 +170,8 @@ class Diarizer:
         if self.pipeline is None:
             raise RuntimeError(f"화자 분리 모델을 불러오지 못했습니다: {pipeline_path}")
         self.pipeline.to(device)
+        self.device = device
+        self.default_batch = getattr(self.pipeline, "embedding_batch_size", None)  # 모델 설정값(32)
         self.default_step = getattr(self.pipeline, "segmentation_step", None)  # 모델 설정값(0.1)
         clustering = getattr(self.pipeline, "clustering", None)
         self.default_fa = getattr(clustering, "Fa", None)  # 모델 설정값(0.07). VBx가 아니면 None
@@ -206,8 +210,9 @@ class Diarizer:
         # 목소리가 가장 비슷한 화자에 합쳐 그 수로 맞춘다. 전화 녹음(1인수의 견적요청)에서 2명을 강제하자 VBx가
         # 상담원·고객을 한 명으로 묶고 6초 남짓한 배경 목소리를 둘째 화자로 남겼다(40줄 → 5줄). 시험 녹음 9세트의
         # 화자 수 지정 점수는 그대로였다(ES2004a 단어 화자 정확도만 99.4 → 99.3%, 자동과 같은 값).
-        output = self.pipeline(
+        output = self._apply(
             {"waveform": waveform, "sample_rate": SAMPLE_RATE},
+            progress,
             min_speakers=num_speakers or min_speakers,
             max_speakers=None if num_speakers else max_speakers,
             hook=hook,
@@ -232,13 +237,36 @@ class Diarizer:
             result = merge_small_speakers(result, min_speakers=num_speakers, max_seconds=float("inf"), max_share=float("inf"))
         return result
 
-    def embedder(self, audio: np.ndarray, batch_size: int = 32) -> Callable[[list[tuple[float, float]]], list[np.ndarray | None]]:
+    def _apply(self, file: dict[str, Any], progress: Callable[[str], None] | None, **kwargs: Any) -> Any:
+        """pyannote 파이프라인을 돌린다. 메모리가 모자라면 묶음을 줄여 처음부터 다시 하고, 가장 작은 묶음도 안 되면 오류를 올린다.
+
+        녹음마다 모델 기본 묶음부터 시작한다(그사이 다른 프로그램이 GPU를 놓아주었을 수 있다).
+        """
+        default = getattr(self, "default_batch", None)
+        if default is None:
+            return self.pipeline(file, **kwargs)
+        sizes = [default, *(size for size in RETRY_BATCH_SIZES if size < default)]
+        for size in sizes:
+            self.pipeline.segmentation_batch_size = self.pipeline.embedding_batch_size = size
+            try:
+                return self.pipeline(file, **kwargs)
+            except Exception as err:
+                if size == sizes[-1] or not is_out_of_memory(err):
+                    raise
+            # except를 벗어나 오류가 붙들던 텐서가 풀린 뒤에 돌려줘야 메모리가 실제로 빈다
+            release_cache(self.device)
+            if progress is not None:
+                progress("메모리가 모자라 조금씩 나눠 다시 하는 중")
+
+    def embedder(self, audio: np.ndarray, batch_size: int | None = None) -> Callable[[list[tuple[float, float]]], list[np.ndarray | None]]:
         """audio의 여러 (시작초, 끝초) 구간 목소리 특징을 구하는 함수. 화자 분리와 같은 임베딩 모델을 쓴다.
 
         구간 소리를 되풀이해 고정 길이 창(EMBED_WINDOW초)을 채운다.
         구간마다 길이가 다르면 MPS가 길이마다 새로 컴파일해 느려지므로, 길이를 고정하고 묶어서 계산한다.
         창보다 긴 구간은 가운데 EMBED_WINDOW초만 쓴다.
+        batch_size를 주지 않으면 방금 화자 분리에 쓴 묶음 크기를 따른다(메모리가 모자라 줄였으면 줄인 크기).
         """
+        batch_size = batch_size or getattr(self.pipeline, "embedding_batch_size", 32)
         model = getattr(self.pipeline, "_embedding", None)  # pyannote 내부 속성. 없으면 다시 확인을 건너뛴다
         window = int(EMBED_WINDOW * SAMPLE_RATE)
 

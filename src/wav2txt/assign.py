@@ -230,7 +230,7 @@ def fix_sentence_tails(
 
 
 def _cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
-    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))  # pyannote는 목소리를 구하지 못한 화자를 0으로 채운다
     return 1.0 - float(np.dot(a, b)) / denom if denom > 0 else 1.0
 
 

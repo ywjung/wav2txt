@@ -86,4 +86,5 @@ def test_nvidia_smi_output_is_parsed(monkeypatch):
 def test_out_of_memory_errors_are_recognised():
     assert runtime.is_out_of_memory(torch.OutOfMemoryError("CUDA out of memory"))
     assert runtime.is_out_of_memory(RuntimeError("MPS backend out of memory (MPS allocated: 1 GB)"))
+    assert runtime.is_out_of_memory(MemoryError("batch_size ( 32) is probably too large."))  # pyannote가 바꿔 올리는 오류
     assert not runtime.is_out_of_memory(ValueError("out of range"))

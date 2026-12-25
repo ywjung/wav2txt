@@ -121,6 +121,11 @@ def download(url: str, dest: Path) -> Path:
     req = urllib.request.Request(url, headers={"User-Agent": "wav2txt-testsets"})
     with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f, length=1 << 20)
+        expected = r.headers.get("Content-Length")
+    size = tmp.stat().st_size
+    if expected and size != int(expected):  # 도중에 끊겨도 urllib은 오류를 내지 않는다
+        tmp.unlink()
+        raise OSError(f"내려받기가 도중에 끊겼습니다 ({size:,}/{int(expected):,}바이트). 다시 실행하세요: {url}")
     tmp.rename(dest)
     return dest
 

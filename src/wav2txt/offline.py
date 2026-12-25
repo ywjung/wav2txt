@@ -25,6 +25,11 @@ OFFLINE_ENV: dict[str, str] = {
 ASR_DIR_NAME = "cohere-transcribe-2.0"
 DIARIZATION_DIR_NAME = "speaker-diarization-community-1"
 MODEL_DIR_ENV = "WAV2TXT_MODEL_DIR"
+# 실행에 꼭 필요한 파일
+ASR_FILES = ("config.json", "model.safetensors", "tokenizer.json", "alignment_tokenizer/tokenizer.json")
+DIARIZATION_FILES = (
+    "config.yaml", "segmentation/pytorch_model.bin", "embedding/pytorch_model.bin", "plda/plda.npz", "plda/xvec_transform.npz",
+)
 
 
 def enforce_offline_env() -> None:
@@ -95,13 +100,14 @@ def resolve_model_dir(cli_value: str | os.PathLike[str] | None = None) -> Path:
 
 
 def find_models(model_dir: Path) -> ModelPaths:
-    """두 모델 폴더가 모두 있는지 확인한다. 없으면 무엇을 해야 하는지 알려주는 오류를 낸다."""
+    """두 모델의 파일이 모두 있는지 확인한다. 없으면 무엇을 해야 하는지 알려주는 오류를 낸다.
+
+    설정 파일만 보면 가중치 없이 복사하다 만 폴더를 멀쩡하다고 하고, 변환을 시작한 뒤에야 실패한다.
+    """
     paths = ModelPaths(asr=model_dir / ASR_DIR_NAME, diarization=model_dir / DIARIZATION_DIR_NAME)
-    required = {
-        "받아쓰기 모델": paths.asr / "config.json",
-        "화자 분리 모델": paths.diarization / "config.yaml",
-    }
-    missing = [f"  - {name}: {path}" for name, path in required.items() if not path.is_file()]
+    required = [("받아쓰기 모델", paths.asr / f) for f in ASR_FILES]
+    required += [("화자 분리 모델", paths.diarization / f) for f in DIARIZATION_FILES]
+    missing = [f"  - {name}: {path}" for name, path in required if not path.is_file()]
     if missing:
         raise ModelsNotFoundError(
             "모델 파일을 찾을 수 없습니다.\n"

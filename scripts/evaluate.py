@@ -33,6 +33,7 @@ from wav2txt.pipeline import Options, Result, Wav2TxtPipeline
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SETS = ROOT / "samples" / "testsets"
+MODES = ["auto", "known"]
 
 
 # ---------------------------------------------------------------- 정답 읽기
@@ -160,6 +161,8 @@ def evaluate_set(pipeline: Wav2TxtPipeline, set_dir: Path, modes: list[str]) -> 
         t = time.perf_counter()
         result = pipeline.run(audio, options)
         wall = time.perf_counter() - t
+        if result.warnings:  # 화자 분리가 실패한 결과를 점수로 남기지 않는다
+            raise RuntimeError(f"{meta['name']} ({mode}): {' / '.join(result.warnings)}")
         hyp_turns = [(turn.speaker, turn.start, turn.end) for turn in result.turns]
         scores, mapping = diarization_scores(ref_turns, hyp_turns, result.duration)
         wacc, nwords = word_speaker_accuracy(result, ref_turns, mapping)
@@ -239,14 +242,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sets", type=Path, default=DEFAULT_SETS)
     ap.add_argument("--only", nargs="+", help="일부 세트만 평가")
-    ap.add_argument("--modes", nargs="+", choices=["auto", "known"], default=["auto", "known"])
+    ap.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     ap.add_argument("--model-dir", default=None)
     ap.add_argument("--device", default="auto")
     args = ap.parse_args(argv)
 
-    set_dirs = sorted(p.parent for p in args.sets.glob("*/meta.json"))
-    if args.only:
-        set_dirs = [d for d in set_dirs if d.name in args.only]
+    all_dirs = sorted(p.parent for p in args.sets.glob("*/meta.json"))
+    set_dirs = [d for d in all_dirs if not args.only or d.name in args.only]
     if not set_dirs:
         sys.exit(f"평가할 세트가 없습니다: {args.sets} (먼저 scripts/fetch_test_audio.py 실행)")
 
@@ -260,10 +262,11 @@ def main(argv: list[str] | None = None) -> int:
         rows.extend(evaluate_set(pipeline, d, args.modes))
 
     results = args.sets / "results.json"
-    if args.only and results.is_file():  # 일부만 평가했으면 다른 세트의 지난 결과는 남긴다
-        done = {d.name for d in set_dirs}
-        kept = [r for r in json.loads(results.read_text(encoding="utf-8")) if r["set"] not in done]
-        rows = sorted(kept + rows, key=lambda r: r["set"])
+    if results.is_file():  # 일부 세트나 모드만 평가했으면 나머지의 지난 결과는 남긴다
+        done = {(d.name, mode) for d in set_dirs for mode in args.modes}
+        left = {(d.name, mode) for d in all_dirs for mode in MODES} - done
+        kept = [r for r in json.loads(results.read_text(encoding="utf-8")) if (r["set"], r["mode"]) in left]
+        rows = sorted(kept + rows, key=lambda r: (r["set"], r["mode"]))
     results.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     report = render_report(rows, load_timings, str(pipeline.device))
     (args.sets / "REPORT.md").write_text(report, encoding="utf-8")

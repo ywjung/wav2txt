@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import numpy as np
@@ -181,3 +183,83 @@ def test_voxconverse_sets_are_built_from_the_bundle(tmp_path, monkeypatch):
     assert meta["num_speakers"] == 2 and meta["language"] == "en" and "내부 시험용" in meta["attribution"]
     with pytest.raises(SystemExit):
         fetch.build_voxconverse(tmp_path, ["vox-nfqjx"])  # 묶음에 없는 녹음은 알린다
+
+
+def test_evaluation_stops_instead_of_scoring_a_failed_diarization(tmp_path):
+    from scipy.io import wavfile
+
+    wavfile.write(tmp_path / "audio.wav", 16000, np.zeros(16000, dtype=np.int16))
+    (tmp_path / "meta.json").write_text(json.dumps({"name": "s", "description": "", "kind": "", "language": "ko", "num_speakers": 1}))
+    (tmp_path / "reference.rttm").write_text("SPEAKER s 1 0.000 1.000 <NA> <NA> A <NA> <NA>\n")
+
+    class Pipeline:
+        def run(self, audio, options):
+            return Result([], [], [], 1.0, warnings=["화자 분리에 실패"])
+
+    with pytest.raises(RuntimeError, match="화자 분리에 실패"):
+        ev.evaluate_set(Pipeline(), tmp_path, ["auto"])
+    assert not (tmp_path / "hyp-auto.txt").exists()
+
+
+def test_partial_evaluation_keeps_the_other_results(tmp_path, monkeypatch):
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "meta.json").write_text("{}")
+
+    class Pipeline:
+        device = "cpu"
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def load(self, progress):
+            return {}
+
+    def evaluate_set(pipeline, set_dir, modes):
+        return [{"set": set_dir.name, "mode": m, "run": run} for m in modes]
+
+    monkeypatch.setattr(ev, "block_network", lambda: None)
+    monkeypatch.setattr(ev, "find_models", lambda *a: None)
+    monkeypatch.setattr(ev, "Wav2TxtPipeline", Pipeline)
+    monkeypatch.setattr(ev, "evaluate_set", evaluate_set)
+    monkeypatch.setattr(ev, "render_report", lambda *a: "")
+
+    def results():
+        rows = json.loads((tmp_path / "results.json").read_text())
+        return {(r["set"], r["mode"]): r["run"] for r in rows}
+
+    run = 1
+    ev.main(["--sets", str(tmp_path)])
+    run = 2
+    ev.main(["--sets", str(tmp_path), "--only", "b", "--modes", "auto"])
+    assert results() == {("a", "auto"): 1, ("a", "known"): 1, ("b", "auto"): 2, ("b", "known"): 1}
+    run = 3
+    ev.main(["--sets", str(tmp_path), "--modes", "known"])
+    assert results() == {("a", "auto"): 1, ("a", "known"): 3, ("b", "auto"): 2, ("b", "known"): 3}
+
+
+def test_download_cut_short_is_not_kept(tmp_path):
+    class Handler(BaseHTTPRequestHandler):
+        sent = 300
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b"x" * self.sent)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url, dest = f"http://127.0.0.1:{server.server_port}/a.wav", tmp_path / "a.wav"
+    try:
+        with pytest.raises(OSError, match="끊"):
+            fetch.download(url, dest)
+        assert list(tmp_path.iterdir()) == []  # 전에는 잘린 파일이 남아, 다시 실행해도 받지 않았다
+        Handler.sent = 1000
+        assert fetch.download(url, dest).stat().st_size == 1000
+    finally:
+        server.shutdown()
+        server.server_close()

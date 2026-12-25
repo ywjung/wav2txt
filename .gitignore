@@ -10,12 +10,32 @@ build/
 # 오프라인 번들 산출물 (용량이 크고 준비 단계에서 다시 만들 수 있음)
 models/
 wheels/
-wav2txt-bundle/
+wav2txt-bundle*/
 
-# 입력·출력물
-*.wav
+# 입력·출력물: 녹음과 대본에는 개인정보가 들어 있을 수 있어 저장소에 넣지 않는다
+*.[wW][aA][vV]
+*.[mM][pP]3
+*.[mM]4[aA]
+*.[mM][pP]4
+*.[aA][aA][cC]
+*.[fF][lL][aA][cC]
+*.[aA][iI][fF]
+*.[aA][iI][fF][fF]
+*.[cC][aA][fF]
+*.[oO][gG][gG]
+*.[oO][pP][uU][sS]
+*.[wW][mM][aA]
+*.[aA][mM][rR]
+*.3[gG][pP]
 *.txt
 samples/
+
+# 업무 용어 교정 사전: 사람 이름 같은 내부 표기가 들어갈 수 있다 (예시는 examples/ 에 있음)
+/terms.txt
+
+# 이 컴퓨터에서만 쓰는 설정
+.claude/settings.local.json
+.claude/*.lock
 
 # macOS
 .DS_Store

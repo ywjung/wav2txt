@@ -10,6 +10,7 @@ import os
 import platform
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
@@ -30,8 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--doctor", action="store_true", help="이 컴퓨터의 실행 환경(장치·변환 도구·모델·오프라인 설정)을 점검하고 끝낸다")
     p.add_argument(
-        "-o", "--output", type=Path,
-        help="출력 경로. 파일 하나면 TXT 경로, 여러 개면 TXT를 모을 폴더 (기본: 입력 파일 옆에 파일명.txt)",
+        "-o", "--output",
+        help="출력 경로. 파일 하나면 TXT 경로, 여러 개이거나 '/'로 끝나면 TXT를 모을 폴더 (기본: 입력 파일 옆에 파일명.txt)",
     )
     p.add_argument("--model-dir", help="오프라인 번들의 models 폴더 (기본: $WAV2TXT_MODEL_DIR 또는 ./models)")
     p.add_argument("--language", default="ko", help="받아쓰기 언어 코드 (기본: ko, 자동 감지: auto)")
@@ -66,13 +67,34 @@ class InputError(ValueError):
     pass
 
 
-def plan_jobs(inputs: list[Path], output: Path | None, can_convert: bool) -> list[tuple[Path, Path]]:
-    """(입력 파일, 출력 TXT) 목록. 폴더는 바로 안의 오디오 파일로 펼친다. 문제가 있으면 변환을 시작하기 전에 InputError."""
+def _disk_name(path: Path) -> str:
+    """디스크에서 한 파일이 되는 경로끼리 같은 값. 맥과 윈도우 디스크는 대소문자를, 맥은 한글을 풀어 쓴 이름(NFD)도 구분하지 않는다."""
+    name = str(path.resolve())
+    return unicodedata.normalize("NFC", name).lower() if sys.platform in ("darwin", "win32") else name
+
+
+def _file_key(path: Path) -> tuple[str, int, int]:
+    """같은 파일이면 같은 값. 이름만 보면 대소문자를 구분하는 디스크에서 다른 파일을 하나로 본다."""
+    info = path.stat()
+    return _disk_name(path), info.st_dev, info.st_ino
+
+
+def plan_jobs(
+    inputs: list[Path], output: Path | None, can_convert: bool, into_folder: bool = False
+) -> list[tuple[Path, Path]]:
+    """(입력 파일, 출력 TXT) 목록. 폴더는 바로 안의 오디오 파일로 펼친다. 문제가 있으면 변환을 시작하기 전에 InputError.
+
+    into_folder면 파일이 하나여도 output을 (아직 없는) 폴더로 본다.
+    """
     suffixes = WAV_SUFFIXES | (OTHER_AUDIO_SUFFIXES if can_convert else set())
     files: list[Path] = []
     for item in inputs:
         if item.is_dir():
-            found = sorted(f for f in item.iterdir() if f.is_file() and f.suffix.lower() in suffixes and not f.name.startswith("."))
+            try:
+                inside = list(item.iterdir())
+            except OSError as err:
+                raise InputError(f"폴더를 읽을 수 없습니다: {item} ({err.strerror})") from None
+            found = sorted(f for f in inside if f.is_file() and f.suffix.lower() in suffixes and not f.name.startswith("."))
             if not found:
                 raise InputError(f"폴더에 변환할 오디오 파일이 없습니다: {item}")
             files.extend(found)
@@ -80,22 +102,22 @@ def plan_jobs(inputs: list[Path], output: Path | None, can_convert: bool) -> lis
             files.append(item)
         else:
             raise InputError(f"입력 파일이 없습니다: {item}")
-    files = list({f.resolve(): f for f in files}.values())  # 같은 파일을 두 번 넣었으면 한 번만
+    files = list({_file_key(f): f for f in files}.values())  # 같은 파일을 두 번 넣었으면 한 번만
 
     single_file = len(inputs) == 1 and len(files) == 1 and not inputs[0].is_dir()
-    if output is not None and single_file and not output.is_dir():
+    if output is not None and single_file and not into_folder and not output.is_dir():
         jobs = [(files[0], output)]
     elif output is not None:
         if output.exists() and not output.is_dir():
-            raise InputError(f"여러 파일을 변환할 때 -o는 폴더여야 합니다: {output}")
+            raise InputError(f"-o로 지정한 폴더가 이미 파일로 있습니다: {output}" if single_file else f"여러 파일을 변환할 때 -o는 폴더여야 합니다: {output}")
         jobs = [(f, output / f"{f.stem}.txt") for f in files]
     else:
         jobs = [(f, f.with_suffix(".txt")) for f in files]
 
-    seen: dict[Path, Path] = {}
+    seen: dict[str, Path] = {}
     for src, dst in jobs:
-        key = dst.resolve()
-        if key == src.resolve():
+        key = _disk_name(dst)
+        if key == _disk_name(src):
             raise InputError(f"출력이 입력 파일을 덮어씁니다: {src}")
         if key in seen:
             raise InputError(f"출력 파일 이름이 겹칩니다: {seen[key]}, {src} → {dst}")
@@ -225,7 +247,9 @@ def main(argv: list[str] | None = None) -> int:
     from wav2txt.audio import find_converter  # 표준 라이브러리만 쓴다
 
     try:
-        jobs = plan_jobs(args.inputs, args.output, find_converter() is not None)
+        # Path로 바꾸면 끝의 '/'가 사라져 'out/'이 파일 이름이 된다
+        into_folder = bool(args.output) and args.output.endswith(("/", os.sep))
+        jobs = plan_jobs(args.inputs, Path(args.output) if args.output else None, find_converter() is not None, into_folder)
         check_writable(jobs)
     except InputError as err:
         log(str(err))
@@ -286,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     failed: list[tuple[Path, str]] = []
+    partial: list[Path] = []  # 화자 분리만 실패해 화자 구분 없이 저장한 파일
     for i, (src, dst) in enumerate(jobs, 1):
         prefix = f"[{i}/{total}] " if total > 1 else ""
         file_started = time.perf_counter()
@@ -293,22 +318,35 @@ def main(argv: list[str] | None = None) -> int:
             audio = load_audio(src)
             log(f"{prefix}{src.name} · 오디오 {len(audio) / 16000:.1f}초")
             result = pipeline.run(audio, options, progress=ProgressLog(write=lambda m, p=prefix: log(p + m)))
+            if result.warnings and dst.exists():  # 전에 화자까지 붙여 둔 대본을 온전하지 않은 대본으로 덮어쓰지 않는다
+                dst = dst.with_name(f"{dst.stem} (화자 구분 없음){dst.suffix}")
             dst.write_text(render_txt(name_speakers(result.utterances, names)) if names else result.txt, encoding="utf-8")
         except Exception as err:  # 한 파일이 실패해도 나머지는 계속 변환한다
             failed.append((src, str(err) or type(err).__name__))
             log(f"{prefix}실패: {src} - {failed[-1][1]}")
             continue
-        log(f"{prefix}단어 {len(result.words)}개 · 화자 {len(result.speakers)}명 · 발화 {len(result.utterances)}줄")
+        speakers = "화자 구분 없음" if result.warnings else f"화자 {len(result.speakers)}명"
+        log(f"{prefix}단어 {len(result.words)}개 · {speakers} · 발화 {len(result.utterances)}줄")
+        if result.warnings:
+            partial.append(src)
+        for warning in result.warnings:
+            log(f"{prefix}주의: {warning}")
         if not result.words:
             log(f"{prefix}주의: 말소리를 찾지 못해 빈 TXT를 저장합니다 (녹음이 비었거나 잘못된 파일인지 확인하세요)")
         log(f"{prefix}시간: " + timing_summary(result.timings, time.perf_counter() - file_started))
         log(f"{prefix}저장: {dst}")
 
     if total > 1:
-        log(f"완료: 성공 {total - len(failed)}개 · 실패 {len(failed)}개 · 합계 {time.perf_counter() - started:.1f}초")
+        log(
+            f"완료: 성공 {total - len(failed) - len(partial)}개"
+            + (f" · 화자 구분 없이 저장 {len(partial)}개" if partial else "")
+            + f" · 실패 {len(failed)}개 · 합계 {time.perf_counter() - started:.1f}초"
+        )
+        for src in partial:
+            log(f"  화자 구분 없음: {src}")
         for src, message in failed:
             log(f"  실패: {src} - {message}")
-    return 1 if failed else 0
+    return 1 if failed or partial else 0
 
 
 if __name__ == "__main__":

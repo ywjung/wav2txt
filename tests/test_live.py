@@ -122,3 +122,27 @@ def test_failed_chunk_keeps_audio_once_and_recording_goes_on():
     lines = session.feed(chunk)
     assert [line["text"] for line in lines] == ["네."]
     assert session.duration == 5.0 and lines[0]["start"] > 2.5  # 뒤 조각 시간이 밀리지 않는다
+
+
+def test_digital_silence_does_not_hide_pauses():
+    # 마이크를 켠 직후나 음소거한 동안에는 값이 정확히 0인 소리가 온다. 이것을 배경 소음 크기로 삼으면
+    # 그 뒤의 보통 소음(-50dBFS)이 모두 말소리로 보여, 몇 분 동안 쉼을 못 찾고 15초마다 말 중간을 잘랐다
+    rng = np.random.default_rng(1)
+
+    def room(seconds):
+        return (0.003 * rng.standard_normal(int(seconds * SAMPLE_RATE))).astype(np.float32)
+
+    def zeros(seconds):
+        return np.zeros(int(seconds * SAMPLE_RATE), dtype=np.float32)
+
+    def talk():
+        return [part for _ in range(4) for part in (tone(3) + room(3), room(1))]
+
+    audio = np.concatenate([zeros(0.313), room(0.5), *talk(), zeros(2.007), room(0.5), *talk()])
+    lengths = [end - start for start, end in segments_of(audio)]
+    assert len(lengths) == 8 and max(lengths) < 4.5  # 말 3초 + 앞뒤 여유
+
+
+def test_speech_right_after_digital_silence_is_not_missed():
+    silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
+    assert len(segments_of(np.concatenate([silence, tone(2), silence, tone(2), silence]))) == 2

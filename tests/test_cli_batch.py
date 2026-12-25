@@ -1,5 +1,6 @@
 """wav2txt 명령으로 여러 파일·폴더를 한 번에 변환한다 (모델 없이 가짜 파이프라인으로)."""
 
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -62,7 +63,7 @@ class FakePipeline:
         self.runtime = SimpleNamespace(summary=lambda: "CPU (fp32)")
 
     def run(self, audio, options, progress=None):
-        return SimpleNamespace(txt=f"[00:00:00 - 00:00:01] 화자1: {len(audio)}\n", words=[1], speakers=["화자1"], utterances=[1], timings={})
+        return SimpleNamespace(txt=f"[00:00:00 - 00:00:01] 화자1: {len(audio)}\n", words=[1], speakers=["화자1"], utterances=[1], timings={}, turns=[1], warnings=[])
 
 
 def fake_load_audio(path):
@@ -123,7 +124,7 @@ def test_speaker_names_and_terms(tmp_path, fake_models, monkeypatch):
     monkeypatch.setattr(
         FakePipeline, "run",
         lambda self, audio, options, progress=None: SimpleNamespace(
-            txt="원래\n", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}
+            txt="원래\n", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}, turns=[1], warnings=[]
         ),
     )
     terms = tmp_path / "terms.txt"
@@ -169,7 +170,7 @@ def test_blank_name_keeps_its_place(tmp_path, fake_models, monkeypatch):
     monkeypatch.setattr(
         FakePipeline, "run",
         lambda self, audio, options, progress=None: SimpleNamespace(
-            txt="", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}
+            txt="", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}, turns=[1], warnings=[]
         ),
     )
     src = touch(tmp_path / "call.wav")
@@ -182,8 +183,84 @@ def test_blank_name_keeps_its_place(tmp_path, fake_models, monkeypatch):
 def test_no_speech_is_warned(tmp_path, fake_models, monkeypatch, capsys):
     monkeypatch.setattr(
         FakePipeline, "run",
-        lambda self, audio, options, progress=None: SimpleNamespace(txt="", words=[], speakers=[], utterances=[], timings={}),
+        lambda self, audio, options, progress=None: SimpleNamespace(txt="", words=[], speakers=[], utterances=[], timings={}, turns=[], warnings=[]),
     )
     assert cli.main([str(touch(tmp_path / "silent.wav"))]) == 0
     err = capsys.readouterr().err
     assert "말소리를 찾지 못해" in err and "시간: 합계 0.0초" in err
+
+
+def test_missing_speakers_are_saved_but_reported(tmp_path, fake_models, monkeypatch, capsys):
+    def run(self, audio, options, progress=None):
+        return SimpleNamespace(
+            txt="[00:00:00 - 00:00:01] 화자 미확인: 네\n", words=[1], speakers=["화자 미확인"], utterances=[1],
+            timings={}, turns=[], warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"],
+        )
+
+    a, b = touch(tmp_path / "a.wav"), touch(tmp_path / "b.wav")
+    monkeypatch.setattr(FakePipeline, "run", run)
+    assert cli.main([str(a), str(b)]) == 1  # 스크립트에서 부른 쪽이 온전한 대본이 아님을 알 수 있게
+    assert "화자 미확인: 네" in a.with_suffix(".txt").read_text(encoding="utf-8")
+    err = capsys.readouterr().err
+    assert "[1/2] 주의: 화자 분리에 실패해" in err and "화자 1명" not in err
+    assert "성공 0개 · 화자 구분 없이 저장 2개 · 실패 0개" in err and "화자 구분 없음: " + str(a) in err
+
+
+def test_missing_speakers_do_not_overwrite_an_earlier_transcript(tmp_path, fake_models, monkeypatch, capsys):
+    def run(self, audio, options, progress=None):
+        return SimpleNamespace(
+            txt="[00:00:00 - 00:00:01] 화자 미확인: 네\n", words=[1], speakers=["화자 미확인"], utterances=[1],
+            timings={}, turns=[], warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"],
+        )
+
+    wav, earlier = touch(tmp_path / "a.wav"), tmp_path / "a.txt"
+    earlier.write_text("[00:00:00 - 00:00:01] 상담원: 네\n", encoding="utf-8")
+    monkeypatch.setattr(FakePipeline, "run", run)
+    assert cli.main([str(wav)]) == 1
+    assert "상담원" in earlier.read_text(encoding="utf-8")
+    saved = tmp_path / "a (화자 구분 없음).txt"
+    assert "화자 미확인" in saved.read_text(encoding="utf-8")
+    assert f"저장: {saved}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("a, b", [("A.wav", "a.wav"), ("가나.wav", unicodedata.normalize("NFD", "가나.wav"))])
+def test_outputs_that_are_one_file_on_a_mac_disk_are_refused(a, b, tmp_path, monkeypatch):
+    # 맥 디스크는 대소문자도, 한글을 풀어 쓴 이름(NFD)도 구분하지 않아 뒤의 대본이 앞의 대본을 말없이 덮어썼다
+    first, second = touch(tmp_path / "x" / a), touch(tmp_path / "y" / b)
+    monkeypatch.setattr("sys.platform", "darwin")
+    with pytest.raises(InputError, match="겹칩니다"):
+        plan_jobs([first, second], tmp_path / "out", True)
+    monkeypatch.setattr("sys.platform", "linux")  # 리눅스에서는 서로 다른 파일이다
+    assert len(plan_jobs([first, second], tmp_path / "out", True)) == 2
+
+
+def test_one_file_under_two_spellings_is_converted_once(tmp_path):
+    # 맥에서는 폴더에서 찾은 이름(NFD)과 입력한 이름(NFC)이 달라도 한 파일이다. 전체를 거절하지 않고 한 번만 변환한다
+    song = touch(tmp_path / "Call.wav")
+    other = tmp_path / "call.wav"
+    if not other.exists():
+        pytest.skip("대소문자를 구분하는 디스크")
+    nfd = touch(tmp_path / unicodedata.normalize("NFD", "통화.wav"))
+    jobs = plan_jobs([song, other, nfd, tmp_path / "통화.wav"], None, True)
+    assert len(jobs) == 2
+
+
+def test_output_ending_with_a_slash_is_a_folder(tmp_path, monkeypatch):
+    # 'out/'을 파일로 보아 out이라는 이름의 TXT가 생기고, 다음에 여러 파일을 변환할 때 그 때문에 거절됐다
+    src, out = touch(tmp_path / "a.wav"), tmp_path / "out"
+    seen = []
+    monkeypatch.setattr(cli, "block_network", lambda: None)
+    monkeypatch.setattr(cli, "check_writable", lambda jobs: seen.append(jobs) or (_ for _ in ()).throw(InputError("여기까지")))
+    assert cli.main([str(src), "-o", f"{out}/"]) == 2
+    assert seen == [[(src, out / "a.txt")]]
+    cli.main([str(src), "-o", str(out)])
+    assert seen[1] == [(src, out)]
+
+
+def test_unreadable_input_folder_is_a_clear_error(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "녹음"
+    folder.mkdir()
+    monkeypatch.setattr(cli, "block_network", lambda: None)
+    monkeypatch.setattr(Path, "iterdir", lambda self: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+    assert cli.main([str(folder)]) == 2
+    assert "폴더를 읽을 수 없습니다" in capsys.readouterr().err

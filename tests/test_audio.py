@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 
-from wav2txt.audio import SAMPLE_RATE, UnsupportedAudioError, load_audio
+from wav2txt.audio import SAMPLE_RATE, Converter, UnsupportedAudioError, boost_quiet, load_audio
 
 
 def wav(data: np.ndarray, sr: int) -> io.BytesIO:
@@ -208,6 +208,44 @@ def test_broken_and_empty_files_report_clear_errors(tmp_path):
         load_audio(broken)
 
 
+def unfinished_wav(payload: bytes, data_size: int, riff_size: int | None, tag: int = 1, bits: int = 16, channels: int = 1) -> bytes:
+    """녹음 프로그램이 도중에 꺼져 헤더의 크기를 채우지 못한 8kHz WAV. riff_size가 None이면 맞는 값."""
+    import struct
+
+    block = channels * bits // 8
+    fmt = struct.pack("<HHIIHH", tag, channels, 8000, 8000 * block, block, bits)
+    body = b"WAVEfmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", data_size) + payload
+    return b"RIFF" + struct.pack("<I", len(body) if riff_size is None else riff_size) + body
+
+
+@pytest.mark.parametrize("data_size, riff_size", [(0, 0), (0, 36), (0, None), (48000, 0)])
+def test_recording_with_unfinished_header_is_read(data_size, riff_size, tmp_path, monkeypatch):
+    from wav2txt import audio
+
+    monkeypatch.setattr(audio, "find_converter", lambda: None)
+    payload = (0.3 * 32767 * np.sin(np.arange(24000) / 5)).astype("<i2").tobytes()
+    path = tmp_path / "a.wav"
+    path.write_bytes(unfinished_wav(payload, data_size, riff_size))
+    for source in (path, io.BytesIO(path.read_bytes())):
+        x = load_audio(source)
+        assert len(x) == 3 * SAMPLE_RATE and 0.25 < np.abs(x[100:-100]).max() < 0.35
+
+
+def test_unfinished_header_is_read_in_other_formats(tmp_path):
+    path = tmp_path / "a.wav"
+    path.write_bytes(unfinished_wav(bytes([0x80]) * 8000, 0, 0, tag=7, bits=8))  # μ-law
+    assert len(load_audio(path)) == SAMPLE_RATE
+    path.write_bytes(unfinished_wav(b"\x00\x10" * 16001, 0, 0, channels=2))  # 마지막 샘플이 한 채널만 적힌 채 꺼졌다
+    assert len(load_audio(path)) == SAMPLE_RATE
+
+
+def test_wav_without_sound_stays_empty(tmp_path):
+    path = tmp_path / "a.wav"
+    for extra in (b"", b"LIST\x04\x00\x00\x00INFO"):  # 소리 뒤에 붙는 부가 정보를 소리로 읽지 않는다
+        path.write_bytes(unfinished_wav(extra, 0, None))
+        assert len(load_audio(path)) == 0
+
+
 def test_opposite_phase_stereo_keeps_the_sound():
     t = np.arange(SAMPLE_RATE) / SAMPLE_RATE
     left = (0.5 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
@@ -229,3 +267,19 @@ def test_only_very_quiet_audio_is_boosted():
     click = 0.01 * wave
     click[500] = 1.0  # 딱 소리 하나 때문에 큰 녹음으로 보지 않는다
     assert np.median(np.abs(boost_quiet(click))) > 0.1 and np.abs(boost_quiet(click)).max() <= 1.0
+
+
+def test_broken_float_samples_do_not_erase_the_recording(tmp_path):
+    samples = (0.02 * np.sin(np.arange(16000) / 10)).astype(np.float32)  # 작은 소리라 boost_quiet도 거친다
+    samples[[5, 6, 7]] = np.nan, np.inf, -np.inf
+    wavfile.write(tmp_path / "a.wav", 16000, samples)
+    audio = boost_quiet(load_audio(tmp_path / "a.wav"))
+    assert np.all(np.isfinite(audio)) and np.abs(audio[8:]).max() > 0.2
+
+
+@pytest.mark.parametrize("name", ["call-10:30.m4a", "-call.m4a"])
+def test_converters_get_a_path_they_cannot_misread(name, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for tool in ("ffmpeg", "afconvert"):  # ffmpeg는 'call-10:'을 프로토콜로, 둘 다 '-call'을 옵션으로 읽는다
+        command = Converter(tool, tool).command(Path(name), tmp_path / "out.wav")
+        assert str(tmp_path / name) in command and name not in command

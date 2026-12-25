@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 from wav2txt.audio import SAMPLE_RATE
@@ -241,3 +242,80 @@ def test_known_count_merges_smallest_speakers_down_to_the_count():
     assert out.turns == [Turn(0.0, 60.0, "A"), Turn(60.0, 120.0, "B"), Turn(120.0, 126.0, "A")]  # C(6초) → 가장 비슷한 A
     diarizer.diarize(np.zeros(16000, dtype=np.float32), min_speakers=2, max_speakers=4)
     assert calls[-1]["min_speakers"] == 2 and calls[-1]["max_speakers"] == 4
+
+
+# ---------------------------------------------------------------- 메모리가 모자랄 때
+
+
+class LimitedPipeline:
+    """묶음이 limit보다 크면 메모리 부족 오류를 내는 가짜 pyannote 파이프라인."""
+
+    embedding_batch_size = segmentation_batch_size = 32
+
+    def __init__(self, limit, error=torch.OutOfMemoryError("CUDA out of memory")):
+        self.limit, self.error, self.tried = limit, error, []
+
+    def __call__(self, *_args, **_kwargs):
+        self.tried.append((self.segmentation_batch_size, self.embedding_batch_size))
+        if self.embedding_batch_size > self.limit:
+            raise self.error
+        segments = [(SimpleNamespace(start=0.0, end=1.0), "A")]
+        annotation = type("Annotation", (list,), {"labels": lambda self: ["A"]})(segments)
+        return SimpleNamespace(
+            exclusive_speaker_diarization=segments, speaker_diarization=annotation, speaker_embeddings=None
+        )
+
+
+def limited(pipeline):
+    diarizer = Diarizer.__new__(Diarizer)
+    diarizer.pipeline, diarizer.default_step = pipeline, None
+    diarizer.default_batch, diarizer.device = 32, torch.device("cpu")
+    return diarizer
+
+
+SECOND = np.zeros(SAMPLE_RATE, dtype=np.float32)
+
+
+@pytest.mark.parametrize("error", [torch.OutOfMemoryError("CUDA out of memory"), MemoryError("batch_size ( 32) is probably too large.")])
+def test_out_of_memory_retries_with_smaller_batches(error):
+    pipeline = LimitedPipeline(limit=1, error=error)
+    diarizer, stages = limited(pipeline), []
+    assert diarizer.diarize(SECOND, progress=stages.append).turns == [Turn(0.0, 1.0, "A")]
+    assert pipeline.tried == [(32, 32), (8, 8), (1, 1)]
+    assert [s for s in stages if "메모리" in s] == ["메모리가 모자라 조금씩 나눠 다시 하는 중"] * 2
+
+    pipeline.limit = 32  # 다른 프로그램이 GPU를 놓아주었으면 다음 녹음은 원래 묶음으로 돌아간다
+    diarizer.diarize(SECOND)
+    assert pipeline.tried[-1] == (32, 32)
+
+
+def test_out_of_memory_at_the_smallest_batch_is_raised():
+    pipeline = LimitedPipeline(limit=0)
+    with pytest.raises(torch.OutOfMemoryError):
+        limited(pipeline).diarize(SECOND)
+    assert [b for _, b in pipeline.tried] == [32, 8, 1]
+
+
+def test_other_errors_are_not_retried():
+    pipeline = LimitedPipeline(limit=0, error=RuntimeError("shape mismatch"))
+    with pytest.raises(RuntimeError, match="shape mismatch"):
+        limited(pipeline).diarize(SECOND)
+    assert len(pipeline.tried) == 1
+
+
+def test_sentence_check_uses_the_batch_that_fitted():
+    model = FakeEmbedding()
+    pipeline = SimpleNamespace(_embedding=model, embedding_batch_size=1)  # 화자 분리가 1로 줄여 성공한 뒤
+    diarizer = Diarizer.__new__(Diarizer)
+    diarizer.pipeline = pipeline
+    diarizer.embedder(np.ones(4 * SAMPLE_RATE, dtype=np.float32))([(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)])
+    assert [shape[0] for shape in model.shapes] == [1, 1, 1]
+
+
+def test_speaker_without_a_voice_is_not_the_closest_one():
+    # pyannote는 소리만 겹치고 목소리를 구하지 못한 화자의 평균 목소리를 0으로 채운다. 0과의 거리가 NaN이 되어,
+    # 순서가 앞이면 비슷한 화자를 두고 그 화자에 합쳐졌다
+    voices = {"A": np.zeros(2), "B": np.array([1.0, 0.0]), "C": np.array([0.9, 0.1]), "D": np.array([0.0, 1.0])}
+    turns = [Turn(0, 100, "A"), Turn(100, 200, "B"), Turn(200, 201, "C"), Turn(201, 300, "D")]
+    merged = merge_small_speakers(Diarization(turns, voices, turns))
+    assert [t.speaker for t in merged.turns] == ["A", "B", "D"]

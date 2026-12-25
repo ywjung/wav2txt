@@ -148,13 +148,12 @@ class Transcriber:
         try:
             return self._transcribe_window(audio, language, transcript_mode)
         except Exception as err:
-            if not is_out_of_memory(err):
-                raise
-            release_cache(self.model.device)
             smaller = min(window or float("inf"), len(audio) / SAMPLE_RATE) / 2
-            if smaller < MIN_WINDOW_SECONDS:
+            if not is_out_of_memory(err) or smaller < MIN_WINDOW_SECONDS:
                 raise
-            return self.transcribe(audio, language, transcript_mode, window=smaller)
+        # except를 벗어나 오류가 붙들던 텐서가 풀린 뒤에 돌려줘야 메모리가 실제로 빈다 (안에서 다시 하면 1GB 넘게 잡힌 채였다)
+        release_cache(self.model.device)
+        return self.transcribe(audio, language, transcript_mode, window=smaller)
 
     def _transcribe_window(
         self, audio: np.ndarray, language: str | None, transcript_mode: str

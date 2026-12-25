@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from wav2txt.assign import (
+    DEFAULT_SPEAKER,
     drop_trailing_commas,
     mark_overlaps,
     merge,
@@ -28,6 +29,13 @@ Progress = Callable[[str], None]
 
 # 받아쓰기 모델(Cohere Transcribe 2.0)이 받는 언어. 다른 값이면 모델을 불러오기 전에 알린다
 LANGUAGES = ("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")
+
+# 화자 분리가 실패해 화자를 모를 때의 이름. '화자1'이면 한 사람이 다 말한 것으로 읽히고, --speaker-names의 첫 이름이 모든 줄에 붙는다
+UNKNOWN_SPEAKER = "화자 미확인"
+
+
+class JobCancelled(Exception):
+    """취소한 작업. 진행 알림(progress)에서 올리면 파이프라인이 멈춘다 (실패로 보고 대신할 결과를 만들지 않는다)."""
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,7 @@ class Result:
     turns: list[Turn]
     duration: float
     timings: dict[str, float] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)  # 결과가 온전하지 않은 까닭 (예: 화자 분리 실패)
 
     @property
     def txt(self) -> str:
@@ -69,6 +78,17 @@ class Result:
 
 def _noop(_: str) -> None:
     pass
+
+
+def _diarization_warning(err: Exception) -> str:
+    from wav2txt.runtime import is_out_of_memory
+
+    if is_out_of_memory(err):
+        return (
+            "메모리가 모자라 화자 분리를 하지 못해, 화자 구분 없이 받아쓴 내용만 남깁니다. "
+            "다른 프로그램이 GPU를 쓰고 있는지 확인하고 다시 변환해 보세요"
+        )
+    return f"화자 분리에 실패해, 화자 구분 없이 받아쓴 내용만 남깁니다 ({type(err).__name__}: {err})"
 
 
 class Wav2TxtPipeline:
@@ -170,10 +190,37 @@ class Wav2TxtPipeline:
     def _attribute(
         self, audio: np.ndarray, words: list[Word], options: Options, progress: Progress, timings: dict[str, float]
     ) -> Result:
+        """단어에 화자를 붙인다. 화자 분리가 실패하면 이미 받아쓴 말을 버리지 않고 화자 구분 없이 돌려준다(warnings에 까닭)."""
         duration = duration_seconds(audio)
+        warnings: list[str] = []
 
         progress("화자 분리 중")
         t = time.perf_counter()
+        try:
+            raw, turns, speech = self._assign_speakers(audio, words, options, progress)
+            names = speaker_name_map(raw, [*turns, *speech])
+        except JobCancelled:
+            raise
+        except Exception as err:  # noqa: BLE001  어떤 까닭이든 끝난 받아쓰기는 남긴다
+            warnings.append(_diarization_warning(err))
+            raw, turns, speech = merge(words, []), [], []
+            names = {DEFAULT_SPEAKER: UNKNOWN_SPEAKER}
+        timings["diarize"] = time.perf_counter() - t
+
+        utterances = split_long_utterances([replace(u, speaker=names[u.speaker]) for u in raw])
+        turns = [replace(t, speaker=names[t.speaker]) for t in turns]
+        # 다른 사람이 함께 말한 발화에 표시한다 (그 사람 말은 받아쓰기에서 빠졌을 수 있다)
+        regions = [replace(t, speaker=names[t.speaker]) for t in overlap_regions(speech)]
+        utterances = mark_overlaps(utterances, regions)
+        utterances = drop_trailing_commas(utterances)
+        if self.terms is not None:
+            utterances = self.terms.apply(utterances)
+        return Result(utterances, words, turns, duration, timings, warnings)
+
+    def _assign_speakers(
+        self, audio: np.ndarray, words: list[Word], options: Options, progress: Progress
+    ) -> tuple[list[Utterance], list[Turn], list[Turn]]:
+        """(화자를 붙인 발화, 화자 구간, 겹침을 그대로 둔 화자 구간). 화자 이름은 모델의 라벨 그대로다."""
         diarization = self._diarizer.diarize(
             audio,
             num_speakers=options.num_speakers,
@@ -186,7 +233,6 @@ class Wav2TxtPipeline:
 
             # 자동으로 정한 화자 수에서, 말이 아주 적은 가짜 화자를 가장 비슷한 화자에 합친다
             diarization = merge_small_speakers(diarization, min_speakers=options.min_speakers or 1)
-        turns = diarization.turns
 
         # 문장마다 목소리 특징으로 화자를 다시 확인한다 (화자 분리 시간에 포함)
         refine = None
@@ -194,15 +240,4 @@ class Wav2TxtPipeline:
             progress("화자 분리 중 · 문장별 화자 확인")
             embed = self._diarizer.embedder(audio)
             refine = lambda ws, sp: reassign_sentences(ws, sp, embed, diarization.centroids)  # noqa: E731
-        raw = merge(words, turns, refine=refine)
-        timings["diarize"] = time.perf_counter() - t
-        names = speaker_name_map(raw, [*turns, *diarization.speech])
-        utterances = split_long_utterances([replace(u, speaker=names[u.speaker]) for u in raw])
-        turns = [replace(t, speaker=names[t.speaker]) for t in turns]
-        # 다른 사람이 함께 말한 발화에 표시한다 (그 사람 말은 받아쓰기에서 빠졌을 수 있다)
-        regions = [replace(t, speaker=names[t.speaker]) for t in overlap_regions(diarization.speech)]
-        utterances = mark_overlaps(utterances, regions)
-        utterances = drop_trailing_commas(utterances)
-        if self.terms is not None:
-            utterances = self.terms.apply(utterances)
-        return Result(utterances, words, turns, duration, timings)
+        return merge(words, diarization.turns, refine=refine), diarization.turns, diarization.speech

@@ -145,9 +145,12 @@ def copy_models(source: Path, models_dir: Path) -> dict:
     if missing:
         sys.exit(f"{source}/REVISIONS.json에 {sorted(missing)} 정보가 없습니다. --models-from 없이 다시 받으세요.")
     if models_dir.exists():
+        if models_dir.samefile(source):  # 이 번들에 이미 있는 모델을 가리켰다. 지우고 복사하면 원본이 사라진다
+            log(f"이 번들의 모델을 그대로 씁니다: {models_dir}")
+            return revisions
         shutil.rmtree(models_dir)
     log(f"모델 복사: {source} → {models_dir}")
-    shutil.copytree(source, models_dir, ignore=shutil.ignore_patterns(".cache"))
+    shutil.copytree(source, models_dir, ignore=shutil.ignore_patterns(".cache", ".DS_Store"))
     return revisions
 
 
@@ -163,14 +166,21 @@ def export_requirements(path: Path) -> None:
 
 
 def source_commit(root: Path = ROOT) -> str | None:
-    """지금 소스의 git 커밋. 커밋하지 않은 수정이 있으면 끝에 '-dirty'가 붙는다. git 저장소가 아니면 None."""
+    """지금 소스의 git 커밋. 커밋하지 않은 수정이나 새 소스 파일이 있으면 끝에 '-dirty'가 붙는다. git 저장소가 아니면 None."""
     try:
         proc = subprocess.run(
             ["git", "describe", "--always", "--dirty", "--exclude=*"], cwd=root, capture_output=True, text=True
         )
     except OSError:
         return None
-    return proc.stdout.strip() or None if proc.returncode == 0 else None
+    commit = proc.stdout.strip()
+    if proc.returncode != 0 or not commit:
+        return None
+    # git describe는 git에 넣지 않은 새 파일을 모르지만, 번들에는 그 파일도 들어간다
+    new = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", "src"], cwd=root, capture_output=True, text=True
+    )
+    return f"{commit}-dirty" if new.stdout.strip() and not commit.endswith("-dirty") else commit
 
 
 def stage_source(dest: Path, commit: str | None) -> None:
@@ -185,7 +195,9 @@ def stage_source(dest: Path, commit: str | None) -> None:
 
 def collect_wheels(wheels_dir: Path, requirements: Path, commit: str | None) -> None:
     """uv.lock 그대로의 버전으로 wheel을 모은다. 소스만 있는 패키지(transformers git 등)는 직접 빌드한다."""
-    wheels_dir.mkdir(parents=True, exist_ok=True)
+    if wheels_dir.exists():  # 같은 폴더에 다시 만들 때 옛 wheel이 남으면 설치가 실패하거나, 라이선스를 점검하지 않은 패키지가 섞인다
+        shutil.rmtree(wheels_dir)
+    wheels_dir.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="wav2txt-build-") as tmp:
         stage_source(Path(tmp), commit)
         run(["uv", "build", "--wheel", "--out-dir", str(wheels_dir)], cwd=tmp)
@@ -220,7 +232,9 @@ def pin_git_requirements(requirements: Path, wheels_dir: Path) -> None:
 # ---------------------------------------------------------------- 4. 마무리
 def write_manifest(bundle: Path) -> None:
     lines = []
-    for path in sorted(p for p in bundle.rglob("*") if p.is_file() and p.name != "MANIFEST.sha256"):
+    # .DS_Store는 Finder가 폴더를 열기만 해도 고쳐서, 넣으면 멀쩡한 번들이 손상된 것으로 나온다
+    skip = {"MANIFEST.sha256", ".DS_Store"}
+    for path in sorted(p for p in bundle.rglob("*") if p.is_file() and p.name not in skip):
         digest = hashlib.sha256()
         with path.open("rb") as f:
             for block in iter(lambda: f.read(1 << 20), b""):
