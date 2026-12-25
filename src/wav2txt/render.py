@@ -1,11 +1,16 @@
-"""발화 목록을 TXT 대본 문자열로 만든다."""
+"""발화 목록을 TXT 대본 문자열로 만들고, 그렇게 만든 대본에서 화자 이름과 한 말을 가려낸다."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 
 from wav2txt.models import Utterance
+
+_LINE_TIME = re.compile(r"^\[\d+:\d\d:\d\d - \d+:\d\d:\d\d\] ", re.M)
+_SPEAKER = re.compile(_LINE_TIME.pattern + r"([^:\n]+): ", re.M)
+_OVERLAP = re.compile(r" \(동시 발화: ([^)\n]+)\)$", re.M)
 
 
 def format_time(seconds: float) -> str:
@@ -31,6 +36,23 @@ def render_txt(utterances: Sequence[Utterance]) -> str:
         for u in utterances
     ]
     return "\n".join(lines) + "\n" if lines else ""
+
+
+def strip_times(transcript: str) -> str:
+    """줄 앞의 시각을 뺀다."""
+    return _LINE_TIME.sub("", transcript)
+
+
+def strip_labels(transcript: str) -> str:
+    """시각, 화자 이름, 동시 발화 표시를 빼고 한 말만 남긴다."""
+    return _OVERLAP.sub("", strip_times(_SPEAKER.sub("", transcript)))
+
+
+def speaker_names(transcript: str) -> list[str]:
+    """대본에 나오는 화자 이름들(겹쳐서만 말한 사람 포함). render_txt()의 형식이 아니면 빈 목록."""
+    names = _SPEAKER.findall(transcript)
+    overlapping = [name for note in _OVERLAP.findall(transcript) for name in note.split(", ")] if names else []
+    return list(dict.fromkeys(names + overlapping))
 
 
 def name_speakers(utterances: Sequence[Utterance], names: Sequence[str]) -> list[Utterance]:

@@ -980,6 +980,19 @@ def test_summary_roundtrip(summary_server):
     assert ollama.chats[0]["model"] == "small:latest" and "고객: 금요일에 받을게요" in ollama.chats[0]["messages"][-1]["content"]
 
 
+def test_summary_numbers_missing_from_the_transcript_are_reported(summary_server):
+    base, ollama = summary_server
+    ollama.gate = threading.Event()
+    ollama.parts = ["[주요 내용]\n- 😀 의자 20개를", " 3시에 받고 45,000원을 내기로 함\n"]
+    started = start_summary(base, text="[00:00:00 - 00:00:45] 고객: 의자 스무 개 세 시에 받을게요\n")[1]
+    assert wait_summary(base, started["id"], until=lambda s: s["text"])["unheard"] == []  # 다 쓴 뒤에 맞춰 본다
+    ollama.gate.set()
+    done = wait_summary(base, started["id"])
+    # 자리는 자바스크립트가 세는 방식(UTF-16)이다. 그림 문자는 두 자리를 차지한다
+    units = done["text"].encode("utf-16-le")
+    assert [units[start * 2:end * 2].decode("utf-16-le") for start, end in done["unheard"]] == ["45,000"]
+
+
 def test_summary_text_is_shown_while_it_is_written_and_can_be_stopped(summary_server):
     base, ollama = summary_server
     ollama.gate = threading.Event()

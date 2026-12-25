@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 import numpy as np
 
 from wav2txt.audio import SAMPLE_RATE
+from wav2txt.number_check import unheard_numbers
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 from wav2txt.pipeline import JobCancelled
 from wav2txt.summary import Summarizer, SummaryCancelled, SummaryError, add_summary_options
@@ -109,6 +110,7 @@ class SummaryJob:
     model: str
     status: str = "running"  # running → done | error | cancelled
     text: str = ""  # 지금까지 쓴 글
+    unheard: list[tuple[int, int]] = field(default_factory=list)  # 다 쓴 글에서 대본에 없는 숫자의 자리 (자바스크립트가 세는 UTF-16)
     error: str | None = None
     created: float = field(default_factory=time.time)
     finished: float | None = None
@@ -116,7 +118,14 @@ class SummaryJob:
 
     def to_json(self) -> dict[str, Any]:
         elapsed = round((self.finished or time.time()) - self.created, 1)
-        return {"id": self.id, "model": self.model, "status": self.status, "text": self.text, "error": self.error, "elapsed": elapsed}
+        return {
+            "id": self.id, "model": self.model, "status": self.status, "text": self.text, "unheard": self.unheard,
+            "error": self.error, "elapsed": elapsed,
+        }
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
 
 
 class TooBusy(ValueError):
@@ -373,7 +382,8 @@ class App:
 
         status = "error"
         try:
-            job.text = self.summarizer.summarize(transcript, job.model, on_text=show, cancel=job.cancel)
+            job.text = text = self.summarizer.summarize(transcript, job.model, on_text=show, cancel=job.cancel)
+            job.unheard = [(_utf16_len(text[:start]), _utf16_len(text[:end])) for start, end in unheard_numbers(text, transcript)]
             status = "done"
         except SummaryCancelled:
             status = "cancelled"

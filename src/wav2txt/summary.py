@@ -11,7 +11,6 @@ import argparse
 import http.client
 import json
 import os
-import re
 import socket
 import threading
 from collections.abc import Callable, Iterator
@@ -20,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from wav2txt.offline import allow_local
+from wav2txt.render import speaker_names, strip_times
 
 DEFAULT_MODEL = "qwen3.8:27b-mlx"
 DEFAULT_URL = "http://127.0.0.1:11434"
@@ -53,9 +53,6 @@ PROMPT = """당신은 받아쓴 통화·회의 대본을 요약하는 사람입�
 
 SUMMARY_SUFFIX = ".요약.txt"
 CUT_NOTE = "(요약이 너무 길어 여기서 멈췄습니다)"
-_LINE_TIME = re.compile(r"^\[\d+:\d\d:\d\d - \d+:\d\d:\d\d\] ", re.M)
-_SPEAKER = re.compile(_LINE_TIME.pattern + r"([^:\n]+): ", re.M)
-_OVERLAP = re.compile(r" \(동시 발화: ([^)\n]+)\)$", re.M)
 
 
 class SummaryError(RuntimeError):
@@ -81,10 +78,9 @@ def summary_path(txt: Path) -> Path:
 
 def _who_speaks(transcript: str) -> str:
     """대본의 화자를 모델에게 알려 주는 말. 알려 주지 않으면 화자 분리가 한 사람으로 묶은 대화에서 '화자2'를 지어낸다."""
-    names = _SPEAKER.findall(transcript)
+    names = speaker_names(transcript)
     if not names:
         return ""
-    names = list(dict.fromkeys(names + [name for note in _OVERLAP.findall(transcript) for name in note.split(", ")]))
     if len(names) == 1:
         return (
             f"이 대본은 모든 줄이 '{names[0]}'로 적혀 있지만 여러 사람의 말이 섞였을 수 있습니다. "
@@ -144,7 +140,7 @@ class Summarizer:
         cancel: threading.Event | None = None,
     ) -> str:
         """대본을 요약한다. on_text에는 지금까지 쓴 글 전체를 넘긴다. cancel을 켜면 Ollama의 계산까지 멈추고 SummaryCancelled."""
-        lines = _LINE_TIME.sub("", transcript).strip()
+        lines = strip_times(transcript).strip()
         if not lines:
             raise SummaryError("요약할 말이 없습니다")
         name = self.check(model)
