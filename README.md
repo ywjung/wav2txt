@@ -69,12 +69,34 @@ Linux CUDA는 코드와 설치 점검까지 준비되어 있고, **실제 NVIDIA
 준비물: [uv](https://docs.astral.sh/uv/), git, 모델을 둘 디스크 약 5GB,
 [pyannote 모델](https://huggingface.co/pyannote/speaker-diarization-community-1) 접근 조건에 동의한 Hugging Face 계정.
 
+1. 소스를 받습니다.
+
+   ```bash
+   git clone https://github.com/ywjung/wav2txt.git && cd wav2txt
+   ```
+
+2. 모델을 받을 Hugging Face 계정으로 로그인합니다. 토큰은 터미널에서만 입력합니다.
+
+   ```bash
+   uv run hf auth login
+   ```
+
+3. 패키지 설치, 모델 받기(약 4.3GB), 환경 점검, 단위 테스트를 차례로 합니다.
+
+   ```bash
+   ./scripts/setup_dev.sh
+   ```
+
+4. 웹 화면을 켜고 http://127.0.0.1:7860 을 엽니다.
+
+   ```bash
+   uv run wav2txt-ui
+   ```
+
+웹 화면 없이 변환할 수도 있습니다. 아래 명령은 `회의.txt`를 만듭니다.
+
 ```bash
-git clone https://github.com/ywjung/wav2txt.git && cd wav2txt
-uv run hf auth login              # 모델을 받을 Hugging Face 계정으로 로그인 (토큰은 터미널에서만 입력)
-./scripts/setup_dev.sh            # 패키지 설치 → 모델 받기(약 4.3GB) → 환경 점검 → 단위 테스트
-uv run wav2txt-ui                 # 웹 화면: http://127.0.0.1:7860
-uv run wav2txt 회의.wav            # 명령줄: 회의.txt 를 만듭니다
+uv run wav2txt 회의.wav
 ```
 
 ### 오프라인 컴퓨터에 설치하기
@@ -141,13 +163,13 @@ uv run wav2txt 회의.wav            # 명령줄: 회의.txt 를 만듭니다
 
 설치본에서는 `~/wav2txt/bin/wav2txt`, 소스 폴더에서는 `uv run wav2txt`로 실행합니다.
 
-```bash
-~/wav2txt/bin/wav2txt 회의.wav --num-speakers 2      # → 회의.txt
-~/wav2txt/bin/wav2txt 회의1.m4a 회의2.wav            # 여러 파일 → 각 파일 옆에 .txt
-~/wav2txt/bin/wav2txt 녹음폴더/ -o 대본폴더/          # 폴더 안 오디오 파일 전부 → 대본폴더/파일명.txt
-~/wav2txt/bin/wav2txt-ui                              # 브라우저 테스트 UI (http://127.0.0.1:7860)
-~/wav2txt/bin/wav2txt --doctor                        # 실행 환경 점검 (장치·변환 도구·모델·오프라인 설정)
-```
+| 할 일 | 명령 |
+|-------|------|
+| 녹음 하나를 변환해 `회의.txt` 만들기 (말한 사람 2명) | `~/wav2txt/bin/wav2txt 회의.wav --num-speakers 2` |
+| 여러 파일을 변환해 각 파일 옆에 TXT 만들기 | `~/wav2txt/bin/wav2txt 회의1.m4a 회의2.wav` |
+| 폴더 안의 녹음을 모두 변환해 `대본폴더/`에 모으기 | `~/wav2txt/bin/wav2txt 녹음폴더/ -o 대본폴더/` |
+| 웹 화면 켜기 (http://127.0.0.1:7860) | `~/wav2txt/bin/wav2txt-ui` |
+| 장치, 변환 도구, 모델, 오프라인 설정 점검하기 | `~/wav2txt/bin/wav2txt --doctor` |
 
 `--doctor` 출력 예 (M4 Max):
 
@@ -165,8 +187,16 @@ uv run wav2txt 회의.wav            # 명령줄: 회의.txt 를 만듭니다
 Linux 서버에서는 웹 UI가 기본으로 서버 자신(127.0.0.1)에서만 열립니다. 자기 PC 브라우저로 보려면 SSH 터널을 씁니다.
 웹 UI에는 로그인 기능이 없으니 `--host 0.0.0.0`으로 열지 않는 것을 권장합니다.
 
+서버에서 웹 화면을 켭니다.
+
 ```bash
-ssh -L 7860:127.0.0.1:7860 사용자@서버    # 서버에서 wav2txt-ui --no-browser 실행 후, PC 브라우저로 http://127.0.0.1:7860
+~/wav2txt/bin/wav2txt-ui --no-browser
+```
+
+자기 PC에서 터널을 연 뒤, PC 브라우저로 http://127.0.0.1:7860 을 엽니다. `사용자@서버`는 실제 접속 정보로 바꿉니다.
+
+```bash
+ssh -L 7860:127.0.0.1:7860 사용자@서버
 ```
 
 | 옵션 | 기본값 | 설명 |
@@ -302,11 +332,16 @@ ssh -L 7860:127.0.0.1:7860 사용자@서버    # 서버에서 wav2txt-ui --no-br
 
 *파일로 관리*: 텍스트 편집기로 고쳐도 됩니다. 켜 둔 웹 서버도 다음 변환부터 바뀐 내용을 씁니다.
 
-```bash
-cp examples/terms-s2b.txt terms.txt                 # S2B 상담용 예시(용어 96개)로 시작 (설치본: cp <번들>/examples/terms-s2b.txt ~/wav2txt/terms.txt)
-wav2txt 통화.mp3 --terms 다른사전.txt                # 이번만 다른 사전 (늘 다른 파일을 쓰려면 WAV2TXT_TERMS=파일)
-wav2txt 통화.mp3 --terms none                       # 이번만 사전 없이
-```
+| 할 일 | 명령 |
+|-------|------|
+| S2B 상담용 예시(용어 96개)로 시작하기: 설치본 (번들을 둔 폴더에서) | `cp -n wav2txt-bundle-macos-arm64-py3.12/examples/terms-s2b.txt ~/wav2txt/terms.txt` |
+| S2B 상담용 예시로 시작하기: 소스 폴더 | `cp -n examples/terms-s2b.txt terms.txt` |
+| 이번만 다른 사전 쓰기 | `~/wav2txt/bin/wav2txt 통화.mp3 --terms 다른사전.txt` |
+| 이번만 사전 없이 변환하기 | `~/wav2txt/bin/wav2txt 통화.mp3 --terms none` |
+
+`cp -n`은 이미 쓰던 `terms.txt`가 있으면 덮어쓰지 않습니다. 늘 다른 파일을 쓰려면 환경변수 `WAV2TXT_TERMS`에 그 파일 경로를 넣습니다.
+
+사전 파일은 이렇게 적습니다.
 
 ```
 # 바른 표기 = 틀린 표기1, 틀린 표기2, ...
@@ -392,13 +427,13 @@ S2B = 에스투비, 예스투비, 유스투비
 
 ## 개발
 
-```bash
-uv sync --all-groups                            # 개발(pytest)·번들(pip)·평가(pyarrow) 도구 포함
-uv run pytest                                   # 단위 테스트 (모델 불필요)
-uv run python scripts/prepare_bundle.py --models-only --output .   # ./models 에 모델 받기 (models.lock.json의 버전)
-uv run wav2txt-ui                               # 테스트 UI
-uv run pytest -m integration -o addopts=""      # 실제 모델로 오프라인 통합 테스트
-```
+| 할 일 | 명령 |
+|-------|------|
+| 개발(pytest), 번들(pip), 평가(pyarrow) 도구까지 설치하기 | `uv sync --all-groups` |
+| 단위 테스트 (모델 불필요) | `uv run pytest` |
+| `./models`에 모델 받기 (`models.lock.json`의 버전) | `uv run python scripts/prepare_bundle.py --models-only --output .` |
+| 웹 화면 켜기 | `uv run wav2txt-ui` |
+| 실제 모델로 오프라인 통합 테스트 | `uv run pytest -m integration -o addopts=""` |
 
 ### 문서
 
@@ -413,13 +448,22 @@ uv run pytest -m integration -o addopts=""      # 실제 모델로 오프라인 
 
 모델(약 4GB)은 빼고 소스만 옮긴 뒤, 그 컴퓨터에서 모델을 받습니다.
 
-```bash
-# 지금 컴퓨터: 커밋 기록을 포함한 소스 압축 (models/, samples/, .venv 등 git에 없는 파일은 빠짐)
-git clone -q --no-hardlinks . /tmp/wav2txt && tar -czf wav2txt-src.tar.gz -C /tmp wav2txt && rm -rf /tmp/wav2txt
+지금 컴퓨터에서 커밋 기록을 포함한 소스를 압축합니다. `models/`, `samples/`, `.venv`처럼 git에 없는 파일은 빠집니다.
 
-# 다른 컴퓨터 (인터넷 필요)
+```bash
+git clone -q --no-hardlinks . /tmp/wav2txt && tar -czf wav2txt-src.tar.gz -C /tmp wav2txt && rm -rf /tmp/wav2txt
+```
+
+다른 컴퓨터(인터넷 필요)에 압축 파일을 옮겨 풉니다.
+
+```bash
 tar -xzf wav2txt-src.tar.gz && cd wav2txt
-./scripts/setup_dev.sh      # 패키지 설치 → 모델 받기 → --doctor → 단위 테스트
+```
+
+패키지 설치, 모델 받기, 환경 점검, 단위 테스트를 차례로 합니다.
+
+```bash
+./scripts/setup_dev.sh
 ```
 
 - 모델 버전은 `models.lock.json`에 고정되어 있어 어느 컴퓨터에서 받아도 같은 모델이 됩니다. 새 버전으로 올릴 때만
