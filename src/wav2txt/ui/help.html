@@ -303,19 +303,20 @@
             <rect class="inp" x="766" y="26" width="82" height="20" rx="5"/><text class="s mid" x="807" y="40">테마: 시스템</text>
 
             <rect class="pan" x="32" y="72" width="230" height="170" rx="8"/>
-            <text class="m" x="46" y="94">1. 오디오 파일</text>
+            <text class="m" x="60" y="94">1. 오디오 파일</text>
             <rect class="dash" x="46" y="104" width="202" height="46" rx="8"/>
             <text class="s mid" x="147" y="131">파일을 끌어다 놓거나 눌러서 선택</text>
             <rect class="inp" x="46" y="160" width="202" height="24" rx="5"/><text class="m s" x="56" y="176">시험 녹음에서 고르기</text>
             <rect class="inp" x="46" y="194" width="202" height="30" rx="5"/><circle class="rec-dot" cx="118" cy="209" r="4"/><text class="s" x="128" y="213">녹음 시작</text>
 
             <rect class="pan" x="32" y="254" width="230" height="184" rx="8"/>
-            <text class="m" x="46" y="276">2. 옵션</text>
-            <rect class="inp" x="46" y="286" width="202" height="22" rx="5"/><text class="s" x="56" y="301">언어: 한국어</text>
-            <rect class="inp" x="46" y="314" width="202" height="22" rx="5"/><text class="s" x="56" y="329">화자 수: 자동으로 추정</text>
-            <rect class="inp" x="46" y="342" width="202" height="22" rx="5"/><text class="s" x="56" y="357">받아쓰기 방식: 말한 그대로</text>
-            <rect class="pri" x="46" y="374" width="202" height="30" rx="5"/><text class="s mid on-pri" x="147" y="393">변환 시작</text>
-            <rect class="inp" x="46" y="410" width="202" height="20" rx="5"/><text class="s mid" x="147" y="424">초기화</text>
+            <text class="m" x="60" y="274">2. 옵션</text>
+            <rect class="inp" x="46" y="282" width="202" height="20" rx="5"/><text class="s" x="56" y="296">언어: 한국어</text>
+            <rect class="inp" x="46" y="306" width="202" height="20" rx="5"/><text class="s" x="56" y="320">화자 수: 자동으로 추정</text>
+            <rect class="inp" x="46" y="330" width="202" height="20" rx="5"/><text class="s" x="56" y="344">받아쓰기 방식: 말한 그대로</text>
+            <rect class="pri" x="46" y="356" width="24" height="14" rx="7"/><circle cx="63" cy="363" r="5" fill="var(--panel)"/><text class="s" x="78" y="367">용어 사전 적용</text>
+            <rect class="pri" x="46" y="378" width="202" height="28" rx="5"/><text class="s mid on-pri" x="147" y="396">변환 시작</text>
+            <rect class="inp" x="46" y="411" width="202" height="20" rx="5"/><text class="s mid" x="147" y="425">초기화</text>
 
             <rect class="pan" x="278" y="72" width="570" height="366" rx="8"/>
             <g class="num-t">
@@ -352,8 +353,8 @@
 
             <g class="num"><circle cx="46" cy="104" r="10"/><text x="46" y="108">1</text></g>
             <g class="num"><circle cx="46" cy="194" r="10"/><text x="46" y="198">2</text></g>
-            <g class="num"><circle cx="46" cy="286" r="10"/><text x="46" y="290">3</text></g>
-            <g class="num"><circle cx="46" cy="374" r="10"/><text x="46" y="378">4</text></g>
+            <g class="num"><circle cx="46" cy="282" r="10"/><text x="46" y="286">3</text></g>
+            <g class="num"><circle cx="46" cy="382" r="10"/><text x="46" y="386">4</text></g>
             <g class="num"><circle cx="286" cy="82" r="10"/><text x="286" y="86">5</text></g>
             <g class="num"><circle cx="292" cy="138" r="10"/><text x="292" y="142">6</text></g>
             <g class="num"><circle cx="286" cy="229" r="10"/><text x="286" y="233">7</text></g>
@@ -366,7 +367,7 @@
       <ol class="keys">
         <li>파일 칸. 끌어다 놓거나 눌러서 고릅니다. 키보드로는 <kbd>Tab</kbd>으로 가서 <kbd>Enter</kbd>를 누릅니다.</li>
         <li>녹음 시작. 마이크로 말하면서 바로 받아씁니다.</li>
-        <li>옵션. 언어, 화자 수, 받아쓰기 방식("음", "어" 같은 군말을 둘지 뺄지)을 정합니다.</li>
+        <li>옵션. 언어, 화자 수, 받아쓰기 방식("음", "어" 같은 군말을 둘지 뺄지)을 정하고, 용어 사전을 쓸지 고릅니다.</li>
         <li>변환 시작과 초기화.</li>
         <li>걸린 시간, 찾은 화자 수, 발화와 단어 수. 바로 위 알림 줄에 '완료'와 주의, 오류가 나옵니다.</li>
         <li>재생 막대와 화자별 타임라인. 타임라인을 누르면 그 시각으로 갑니다.</li>
@@ -508,13 +509,16 @@
         </div>
       </figure>
       <ul>
-        <li>오른쪽 위 "용어 사전"을 누르면 목록을 보고 고칠 수 있습니다. 틀린 표기는 쉼표로 나눠 여러 개 적습니다.
-          용어가 200개를 넘으면 200개씩 보이고, "찾기"는 사전 전체에서 찾습니다.</li>
+        <li>오른쪽 위 "용어 사전"을 누르면 용어를 찾고, 묶음별로 골라 보고, 고칠 수 있습니다. 줄마다 "고치기"와 "삭제"가 있고, 지운 줄은 저장하기 전까지 "되돌리기"로 살립니다.</li>
+        <li>틀린 표기는 쉼표로 나눠 여러 개 적습니다. 잘못 적은 줄은 저장하기 전에 그 줄 아래에 까닭이 나옵니다.</li>
         <li>대본에서 틀린 말을 드래그하면 "용어 사전에 추가" 단추가 나옵니다. 바른 표기만 적고 저장하면 됩니다.</li>
         <li>저장하면 지금 보고 있는 대본에도 다시 변환하지 않고 바로 적용됩니다.</li>
         <li>일반 단어는 앞말과 함께 적으세요. "유튜브"만 넣으면 모든 "유튜브"가 바뀌므로 "안녕하십니까 유튜브"처럼 적습니다.</li>
         <li>사람 이름 같은 개인정보는 이 컴퓨터의 <code>terms.txt</code>에만 두세요. 이 파일은 다시 설치해도 남습니다.</li>
       </ul>
+      <h3>사전을 쓸지 고르기</h3>
+      <p>옵션의 "용어 사전 적용"을 끄면 모델이 받아쓴 그대로 나옵니다. 결과가 나온 뒤에 켜고 꺼도 다시 변환하지 않고 대본과 TXT가 바로 바뀌므로, 사전이 무엇을 고쳤는지 견주어 볼 수 있습니다.
+        고른 값은 이 브라우저에 남고, 끄면 오른쪽 위 단추가 "용어 사전 꺼짐"으로 바뀝니다. 변환하거나 녹음하는 동안에는 바꿀 수 없습니다.</p>
     </section>
 
     <section id="long">
