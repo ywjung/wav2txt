@@ -24,17 +24,20 @@ import time
 import uuid
 import webbrowser
 from collections import OrderedDict
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Protocol
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 import numpy as np
 
 from wav2txt.audio import SAMPLE_RATE
+from wav2txt.edits import Part, edit_line, read_parts
 from wav2txt.number_check import unheard_numbers
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 from wav2txt.pipeline import JobCancelled
@@ -56,8 +59,9 @@ MAX_LIVE_AUDIO_KEPT = MAX_LIVE_SESSIONS
 # 변환한 파일의 소리도 들고 있는다(16kHz 16비트, 1시간에 약 115MB). 새로 고친 화면은 고른 파일을 잃으므로 이것으로 다시 듣는다.
 # 합이 이보다 커지면 오래된 것부터 버린다. 마지막 것은 혼자서 넘어도 둔다
 MAX_FILE_AUDIO_BYTES = 512 * 1024**2
-MAX_NAMES_BYTES = 64 * 1024  # 화자 이름 저장 요청의 최대 크기
+MAX_CHANGE_BYTES = 64 * 1024  # 화자 이름이나 고친 줄 저장 요청의 최대 크기
 MAX_NAME_CHARS = 30  # 화면의 이름 칸과 같다
+NO_EDITS: Mapping[int, Sequence[Part]] = MappingProxyType({})
 TESTSETS_ENV = "WAV2TXT_TESTSETS_DIR"
 # 이 컴퓨터에서만 열었을 때 받아들일 Host 이름. 다른 이름이면 DNS 리바인딩(외부 웹페이지가 이 서버를 자기 주소처럼 부름)으로 본다
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -87,6 +91,7 @@ class Job:
     error: str | None = None
     use_terms: bool = True  # 용어 사전을 적용했는가 (변환할 때 고르고, 끝난 뒤에도 바꿀 수 있다)
     names: dict[str, str] = field(default_factory=dict)  # 사용자가 정한 화자 이름 (화면을 새로 고쳐도 남게)
+    edits: dict[int, tuple[Part, ...]] = field(default_factory=dict)  # 사용자가 고친 줄 (raw의 줄 번호 → 조각들)
     raw: Any = field(default=None, repr=False)  # 용어 교정 전 결과. 사전을 고치면 다시 변환하지 않고 이것으로 새로 적용한다
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -211,17 +216,29 @@ def speech_spans(utterances: Any, max_gap: float = SPAN_GAP) -> list[dict[str, A
     return [{**x, "start": round(float(x["start"]), 3), "end": round(float(x["end"]), 3)} for x in spans]
 
 
-def result_to_json(result: Any) -> dict[str, Any]:
+def result_to_json(result: Any, edits: Mapping[int, Sequence[Part]] = NO_EDITS) -> dict[str, Any]:
+    """화면이 그릴 결과. edits는 사용자가 고친 줄이다. 지운 줄은 되돌릴 수 있게 빈 줄로 남기고 TXT에서만 뺀다."""
     def r(x: float) -> float:
         return round(float(x), 3)
 
+    rows = [
+        (line, part, u)
+        for line, original in enumerate(result.utterances)
+        for part, u in enumerate(edit_line(original, edits[line]) if line in edits else [original])
+    ]
+    shown = replace(result, utterances=[u for line, _, u in rows if u.text or line not in edits]) if edits else result
+    # 화자의 순서(화면의 색)는 줄을 고쳐도 바뀌지 않는다. 줄을 모두 다른 사람에게 준 화자는 뺀다
+    speakers = [s for s in result.speakers if s in shown.speakers] + [s for s in shown.speakers if s not in result.speakers]
+    silent = {t.speaker for t in result.turns} - set(result.speakers) - set(speakers)
     processing = sum(v for k, v in result.timings.items() if not k.startswith("load"))
     return {
         "duration": r(result.duration),
-        "speakers": result.speakers + sorted({t.speaker for t in result.turns} - set(result.speakers)),
-        "roles": result.roles,
+        "speakers": speakers + sorted(silent),
+        "roles": result.roles,  # 고치기 전 대본으로 가린다: 줄을 고치는 동안 상담원·고객 이름이 사라지지 않게
         "utterances": [
             {
+                "line": line,
+                "part": part,
                 "speaker": u.speaker,
                 "start": r(u.start),
                 "end": r(u.end),
@@ -229,14 +246,15 @@ def result_to_json(result: Any) -> dict[str, Any]:
                 "words": [{"text": w.text, "start": r(w.start), "end": r(w.end)} for w in u.words],
                 "overlap": list(u.overlap),
             }
-            for u in result.utterances
+            for line, part, u in rows
         ],
+        "edits": {str(line): [asdict(p) for p in parts] for line, parts in sorted(edits.items())},
         "turns": [{"speaker": t.speaker, "start": r(t.start), "end": r(t.end)} for t in result.turns],
-        "spans": speech_spans(result.utterances),
+        "spans": speech_spans(shown.utterances),
         "word_count": len(result.words),
         "timings": {k: round(v, 2) for k, v in result.timings.items()},
         "rtf": round(processing / result.duration, 3) if result.duration else None,
-        "txt": result.txt,
+        "txt": shown.txt,
         "warnings": list(result.warnings),
     }
 
@@ -284,6 +302,7 @@ class App:
         self.jobs: OrderedDict[str, Job] = OrderedDict()
         self._jobs_lock = threading.RLock()
         self.live: OrderedDict[str, tuple[Any, Any, bool]] = OrderedDict()  # id → (LiveSession, Options, 용어 사전 적용)
+        self._result_lock = threading.Lock()  # 용어를 다시 적용하는 동안 고친 줄이 옛 결과로 덮이지 않게
         self.live_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 녹음 소리(int16)
         self.file_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 변환한 파일의 소리(int16)
         self.uploads: set[Path] = set()  # 올린 파일을 담은 임시 폴더들 (읽고 나면 바로 지운다)
@@ -347,10 +366,10 @@ class App:
         self.terms.save(entries, version)
         return self.terms_state(editable=True)
 
-    def _corrected(self, result: Any, use_terms: bool) -> dict[str, Any]:
-        """용어를 고친 결과 JSON. use_terms가 False면 받아쓴 그대로."""
+    def _corrected(self, result: Any, use_terms: bool, edits: Mapping[int, Sequence[Part]] = NO_EDITS) -> dict[str, Any]:
+        """용어를 고치고 사용자가 고친 줄을 입힌 결과 JSON. use_terms가 False면 용어는 받아쓴 그대로."""
         terms = self.terms.current() if self.terms is not None and use_terms else None
-        return result_to_json(replace(result, utterances=terms.apply(result.utterances)) if terms else result)
+        return result_to_json(replace(result, utterances=terms.apply(result.utterances)) if terms else result, edits)
 
     def _corrected_lines(self, lines: list[dict[str, Any]], use_terms: bool) -> list[dict[str, Any]]:
         """용어를 고친 실시간 받아쓰기 줄. use_terms가 False면 받아쓴 그대로."""
@@ -361,8 +380,34 @@ class App:
         """끝난 작업의 대본에 지금 사전을 다시 적용하거나(terms=on) 받아쓴 그대로 되돌린다(off). 없는 작업이면 None."""
         job = self.jobs.get(job_id)
         if job is not None and job.raw is not None and job.result is not None:
-            job.use_terms = wants_terms(query, default=job.use_terms)
-            job.result = self._corrected(job.raw, job.use_terms)
+            with self._result_lock:
+                job.use_terms = wants_terms(query, default=job.use_terms)
+                job.result = self._corrected(job.raw, job.use_terms, job.edits)
+        return job
+
+    # ---------- 줄 고치기 ----------
+    def edit_line(self, job_id: str, body: bytes) -> Job | None:
+        """끝난 작업의 한 줄을 고치거나(parts) 원래대로 되돌린다(parts가 null). 없는 작업이면 None."""
+        try:
+            asked = json.loads(body)
+        except ValueError:
+            asked = None
+        if not isinstance(asked, dict):
+            raise ValueError("고친 줄의 형식이 틀렸습니다")
+        job = self.jobs.get(job_id)
+        if job is None:
+            return None
+        if job.raw is None or job.result is None:
+            raise ValueError("변환이 끝난 대본만 고칠 수 있습니다")
+        line, original = asked.get("line"), job.raw.utterances
+        if type(line) is not int or not 0 <= line < len(original):
+            raise ValueError("없는 줄입니다")
+        with self._result_lock:
+            parts = read_parts(asked.get("parts"), {*job.raw.speakers, *(p.speaker for ps in job.edits.values() for p in ps)})
+            edits = {k: v for k, v in job.edits.items() if k != line}
+            if parts is not None and parts != (Part(original[line].speaker),):  # 받아쓴 것과 같아졌으면 고친 줄이 아니다
+                edits[line] = parts
+            job.result, job.edits = self._corrected(job.raw, job.use_terms, edits), edits
         return job
 
     # ---------- 화자 이름 ----------
@@ -755,7 +800,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             if url.path == "/api/summary":
                 self._start_summary(parse_qs(url.query))
                 return
-            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names"]
+            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names" | "lines"]
             if len(parts) == 5 and parts[2] == "summary" and parts[4] == "cancel":
                 self._summary_json(HTTPStatus.ACCEPTED, app.cancel_summary(parts[3]))
                 return
@@ -766,7 +811,10 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                     self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "names":
-                self._change_job(parts[3], app.set_names, MAX_NAMES_BYTES)
+                self._change_job(parts[3], app.set_names, MAX_CHANGE_BYTES)
+                return
+            if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "lines":
+                self._change_job(parts[3], app.edit_line, MAX_CHANGE_BYTES)
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "cancel":
                 self._job_json(HTTPStatus.ACCEPTED, app.cancel_job(parts[3]))

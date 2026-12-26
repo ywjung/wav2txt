@@ -577,6 +577,48 @@ def test_typed_names_are_kept_with_the_job(server):
     assert request(url, data=b"{}", headers={"Origin": "http://evil.example"})[0] == 403
 
 
+def fix(base, job_id, line, parts, **kwargs):
+    status, body = request(f"{base}/api/jobs/{job_id}/lines", data=json.dumps({"line": line, "parts": parts}).encode(), **kwargs)
+    return status, json.loads(body)
+
+
+def test_a_fixed_line_changes_the_transcript_the_txt_and_the_timeline(server):
+    base, _ = server
+    job = convert(base)
+    assert job["result"]["edits"] == {} and [u["line"] for u in job["result"]["utterances"]] == [0, 1]
+    status, job = fix(base, job["id"], 1, [{"speaker": "화자1", "text": "네, 맞아요."}])
+    result = job["result"]
+    assert status == 200 and result["edits"] == {"1": [{"speaker": "화자1", "text": "네, 맞아요."}]}
+    assert result["txt"].splitlines()[1].endswith("화자1: 네, 맞아요.")
+    assert result["speakers"] == ["화자1"] and {s["speaker"] for s in result["spans"]} == {"화자1"}
+    assert json.loads(request(f"{base}/api/jobs/{job['id']}")[1])["result"] == result
+    # 나누고, 지우고, 되돌린다
+    result = fix(base, job["id"], 0, [{"speaker": "화자1", "text": "안녕"}, {"speaker": "화자3", "text": "하세요"}])[1]["result"]
+    assert [(u["line"], u["part"], u["speaker"]) for u in result["utterances"]] == [(0, 0, "화자1"), (0, 1, "화자3"), (1, 0, "화자1")]
+    assert result["speakers"] == ["화자1", "화자3"]
+    result = fix(base, job["id"], 0, [{"speaker": "화자1", "text": ""}])[1]["result"]
+    assert len(result["txt"].splitlines()) == 1 and result["utterances"][0]["text"] == ""
+    fix(base, job["id"], 0, None)
+    # 받아쓴 것과 같아지면 고친 줄이 아니다
+    assert fix(base, job["id"], 1, [{"speaker": "화자2", "text": None}])[1]["result"] == convert(base)["result"]
+
+
+def test_a_bad_fix_is_refused(server):
+    base, pipeline = server
+    job = convert(base)
+    for line, parts in ((2, None), (-1, None), ("0", None), (True, None), (0, []), (0, [{"speaker": "아무개", "text": "네"}])):
+        assert fix(base, job["id"], line, parts)[0] == 400
+    assert request(f"{base}/api/jobs/{job['id']}/lines", data=b"[]")[0] == 400
+    assert fix(base, "nope", 0, None)[0] == 404
+    assert fix(base, job["id"], 0, None, headers={"Origin": "http://evil.example"})[0] == 403
+    pipeline.gate = threading.Event()
+    try:
+        waiting = json.loads(request(base + "/api/jobs", data=wav_bytes(1.0))[1])
+        assert fix(base, waiting["id"], 0, None)[0] == 400  # 아직 대본이 없다
+    finally:
+        pipeline.gate.set()
+
+
 # ---------- 다른 사이트에서 온 요청 막기 ----------
 def test_rejects_foreign_host(server):
     base, _ = server
@@ -860,6 +902,22 @@ def test_a_job_can_be_converted_without_the_dictionary_and_switched_later(terms_
     assert switch("") == (False, "안녕하세요", False)  # 고르지 않으면 그 작업에서 고른 대로 둔다
     assert request(f"{base}/api/jobs/{job['id']}/terms?terms=maybe", data=b"")[0] == 400
     assert request(base + "/api/jobs?terms=maybe", data=wav_bytes(), headers={"X-Filename": "a.wav"})[0] == 400
+
+
+def test_fixed_lines_outlive_the_dictionary_switch(terms_server):
+    base, path = terms_server()
+    path.write_text("반갑습니다 = 안녕하세요\n예 = 네\n", encoding="utf-8")
+    job = convert(base)
+
+    def lines(job):
+        return [(u["speaker"], u["text"]) for u in job["result"]["utterances"]]
+
+    fix(base, job["id"], 0, [{"speaker": "화자1", "text": "안녕하세요!"}])  # 직접 적은 글자는 사전이 고치지 않는다
+    job = fix(base, job["id"], 1, [{"speaker": "화자1", "text": None}])[1]  # 화자만 바꾼 줄은 사전을 따른다
+    assert lines(job) == [("화자1", "안녕하세요!"), ("화자1", "예")]
+    for switch, text in (("off", "네"), ("on", "예")):
+        job = json.loads(request(f"{base}/api/jobs/{job['id']}/terms?terms={switch}", data=b"")[1])
+        assert lines(job) == [("화자1", "안녕하세요!"), ("화자1", text)]
 
 
 def test_live_can_run_without_the_dictionary(terms_server):

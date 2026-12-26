@@ -182,11 +182,24 @@
   .lane .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 4px; }
 
   .transcript { max-height: calc(100vh - 380px); min-height: 240px; overflow-y: auto; border-top: 1px solid var(--line); }
-  .utt { display: grid; grid-template-columns: 76px 64px minmax(0, 1fr); gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
+  .utt { display: grid; grid-template-columns: 76px 64px minmax(0, 1fr) auto; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
   .utt.current { background: var(--current-bg); border-left-color: var(--accent); }
   .utt .time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; padding-top: 2px; }
   .utt .time:hover { color: var(--accent); text-decoration: underline; }
-  .utt .who { font-size: 13px; font-weight: 700; padding-top: 1px; overflow-wrap: anywhere; }
+  .utt:focus { outline: none; }
+  .utt .who { font-size: 13px; font-weight: 700; padding: 1px 4px; margin: 0 -5px; border: 1px dashed transparent; background: none; text-align: left; align-self: start; overflow-wrap: anywhere; }
+  .utt .who:hover { border-color: var(--line-strong); }
+  .utt .who-pick { font-size: 13px; align-self: start; min-width: 0; padding: 2px; }
+  .utt .fix { font-size: 12px; font-weight: 400; color: var(--muted); padding: 2px 6px; border-color: transparent; background: none; align-self: start; white-space: nowrap; }
+  .utt .fix:hover { color: var(--accent); border-color: var(--line-strong); }
+  .utt.fixed .fix { color: var(--accent); }
+  .utt .gone { color: var(--muted); font-size: 13px; }
+  .fixer { grid-column: 3 / -1; }
+  .fixer textarea { width: 100%; font: inherit; font-size: 15px; line-height: 1.7; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 6px; background: var(--input-bg); color: var(--text); resize: vertical; field-sizing: content; }
+  .fixer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+  .fixer-foot button { font-size: 12px; padding: 4px 10px; }
+  .fixer-foot .hint { flex: 1 1 220px; margin: 0; }
+  .fixer-foot [role="alert"] { color: var(--danger); font-size: 12px; flex-basis: 100%; }
   .utt .text { font-size: 15px; line-height: 1.7; }
   .utt .overlap { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; cursor: help; display: inline-block; max-width: 100%; overflow-wrap: anywhere; line-height: 1.5; }
   .w { cursor: pointer; border-radius: 3px; padding: 0 1px; }
@@ -282,8 +295,11 @@
   }
   /* 휴대폰 너비: 시각과 화자 이름을 한 줄에 두고, 말한 내용은 그 아래 전체 너비로 */
   @media (max-width: 600px) {
-    .utt { grid-template-columns: auto minmax(0, 1fr); row-gap: 2px; }
-    .utt .text { grid-column: 1 / -1; }
+    .utt { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
+    .utt .text, .utt .fixer { grid-column: 1 / -1; }
+    .utt .time, .utt .who, .utt .who-pick, .utt .fix { align-self: center; padding-top: 0; }
+    .utt .who, .utt .who-pick { justify-self: start; }
+    .utt .fix { grid-column: 3; grid-row: 1; }
     dialog.terms { width: 100vw; max-width: none; height: 100dvh; border: 0; border-radius: 0; }
     .terms-tools { flex-wrap: wrap; }
     .terms-tools input { flex-basis: 100%; }
@@ -300,6 +316,7 @@
   @media (pointer: coarse) {
     header button, header a.hbtn, header .theme select { min-height: 36px; padding-top: 6px; padding-bottom: 6px; }
     .legend button.spk { min-height: 36px; padding: 6px 8px; }
+    .utt .who, .utt .who-pick, .utt .fix, .fixer-foot button { min-height: 36px; }
     .toolbar label, .switch, .summary button, .summary select { min-height: 36px; }
     .term-row .acts button { min-height: 36px; padding: 6px 10px; }
     .toolbar input[type="checkbox"] { width: 20px; height: 20px; }
@@ -448,6 +465,7 @@
       <p class="meta" style="color:var(--muted);font-size:12px;margin:10px 0 0">
         <span class="kbd">Space</span> 재생/일시정지 · 단어를 누르면 그 단어부터 재생 · 노란 강조는 모델이 계산한 단어 시간입니다<br>
         <span id="termsTip" class="hidden">틀린 말을 드래그하면 용어 사전에 바로 추가할 수 있습니다<br></span>
+        대본 줄의 화자 이름을 누르면 그 줄만 다른 화자로 옮기고, "고치기"를 누르면 글자를 고칩니다<br>
         범례의 화자 이름을 누르면 바꿀 수 있습니다(TXT에도 반영). 두 화자에 같은 이름을 주면 TXT에서 이어지는 줄이 한 사람으로 합쳐집니다
       </p>
     </div>
@@ -679,7 +697,7 @@
     if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
     state.resultFile = state.resultUrl = null;
     remember(null);
-    state.result = null; state.jobId = null; $("addTerm").classList.add("hidden"); state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
+    state.result = null; state.jobId = null; draft = null; $("addTerm").classList.add("hidden"); state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
     ["stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
     $("result").classList.add("hidden");
     $("live").classList.add("hidden");
@@ -694,7 +712,7 @@
   ["dragover", "drop"].forEach((t) => window.addEventListener(t, (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); }));
   // 녹음은 마칠 때까지 이 페이지에서만 끝낼 수 있으므로, 녹음·변환 중에 새로 고치거나 닫으면 브라우저가 먼저 묻는다
   // (변환은 새로 고쳐도 이어지지만 탭을 닫으면 결과를 볼 수 없다. 브라우저는 둘을 구별해 알려 주지 않는다)
-  window.addEventListener("beforeunload", (e) => { if (state.busy) e.preventDefault(); });
+  window.addEventListener("beforeunload", (e) => { if (state.busy || (draft && draft.text !== draft.before)) e.preventDefault(); });
 
   $("speakerMode").addEventListener("change", (e) => {
     $("exactRow").classList.toggle("hidden", e.target.value !== "exact");
@@ -1120,7 +1138,7 @@
     // 결과의 녹음을 따로 들고 있는다. 결과를 보면서 다음 파일을 골라도 재생과 TXT 이름은 이 녹음 그대로다
     state.resultFile = file;
     state.resultUrl = file?.size ? URL.createObjectURL(file) : null;
-    state.names = { ...names };
+    state.names = { ...names }; draft = null;
     $("empty").classList.add("hidden");
     $("result").classList.remove("hidden");
 
@@ -1136,7 +1154,7 @@
       ["화자 분리", sec(t.diarize), share(t.diarize), "누가 언제 말했는지 구한 시간"],
       ["처리 합계", sec(total), pace, "모델 불러오기 시간은 제외"],
       ["화자", r.speakers.includes(UNKNOWN_SPEAKER) ? "구분 없음" : `${r.speakers.length}명`],
-      ["발화 / 단어", `${r.utterances.length} / ${r.word_count}`],
+      ["발화 / 단어", `${r.utterances.filter((u) => u.text).length} / ${r.word_count}`],
     ];
     const box = $("stats"); box.replaceChildren();
     stats.forEach(([k, v, sub, title]) => {
@@ -1247,6 +1265,7 @@
     // (한 화자의 긴 말을 서버가 나눠 둔 줄은 그대로 둔다)
     const lines = [];
     for (const u of r.utterances) {
+      if (!u.text) continue;  // 지운 줄
       const name = nameOf(u.speaker), last = lines[lines.length - 1];
       const others = (u.overlap || []).map(nameOf);
       if (last && last.name === name && last.speaker !== u.speaker) { last.speaker = u.speaker; last.end = u.end; last.text += " " + u.text; last.others.push(...others); }
@@ -1296,13 +1315,18 @@
     state.painted = { done: 0, upto: 0 }; state.markedUtt = null;  // 새로 그린 줄에는 재생 위치 표시가 없다
     if (!r.utterances.length) { box.append(el("div", "empty", "받아쓴 내용이 없습니다")); return; }
     r.utterances.forEach((u) => {
-      const row = el("div", "utt");
+      const fixed = String(u.line) in r.edits;
+      const row = el("div", fixed ? "utt fixed" : "utt");
+      row.tabIndex = -1;
       const time = el("div", "time", `${fmt(u.start)} – ${fmt(u.end)}`);
       time.title = "이 발화부터 재생";
       time.addEventListener("click", () => seek(u.start, true));
-      const who = el("div", "who", nameOf(u.speaker)); who.style.color = state.colors[u.speaker];
+      const who = el("button", "who", nameOf(u.speaker)); who.style.color = state.colors[u.speaker];
+      who.title = "눌러서 이 줄의 화자 바꾸기";
+      who.addEventListener("click", () => pickSpeaker(u, who));
       const text = el("div", "text");
-      const words = u.words.length ? u.words : [{ text: u.text, start: u.start, end: u.end }];
+      if (!u.text) text.append(el("span", "gone", "지운 줄 · TXT에 넣지 않습니다"));
+      const words = u.words.length || !u.text ? u.words : [{ text: u.text, start: u.start, end: u.end }];
       words.forEach((w, i) => {
         const span = el("span", "w", w.text);
         span.title = `${w.start.toFixed(2)}s – ${w.end.toFixed(2)}s`;
@@ -1317,11 +1341,119 @@
         tag.title = "이 발화 도중 다른 사람도 함께 말했습니다. 그 사람의 말은 대본에서 빠졌을 수 있습니다.";
         text.append(document.createTextNode(" "), tag);
       }
-      row.append(time, who, text);
+      const fix = el("button", "fix", fixed ? "고침" : "고치기");
+      fix.title = fixed ? "고친 줄입니다. 눌러서 다시 고치거나 되돌리기" : "이 줄의 글자 고치기";
+      fix.setAttribute("aria-label", fixed ? "고침 · 다시 고치기" : "고치기");
+      fix.addEventListener("click", () => openFixer(u.line, u.part));
+      row.append(time, who, text, fix);
       box.append(row);
-      state.uttEls.push({ el: row, start: u.start, end: u.end });
+      if (draft && draft.line === u.line && draft.part === u.part) showFixer(row);  // 고치는 중에 화면을 다시 그렸으면 적던 글을 되살린다
+      if (u.text) state.uttEls.push({ el: row, start: u.start, end: u.end });
     });
     state.wordsInOrder = state.wordEls.every((w, i, all) => i === 0 || (w.start >= all[i - 1].start && w.end >= all[i - 1].end));
+  }
+
+  // ---------- 줄 고치기 ----------
+  // 고친 줄은 서버의 작업에 줄 번호로 적는다. 그래서 용어 사전을 켜고 끄거나 화면을 새로 고쳐도 남는다
+  let draft = null;  // 글자를 고치는 중인 줄 { line, part, text: 지금 칸의 글, before: 고치기 전 글 }
+  // 결과를 통째로 바꾸는 요청(용어 적용, 줄 고치기)은 하나씩 보낸다. 겹치면 늦게 온 옛 결과가 새 결과를 덮는다
+  let resultTurn = Promise.resolve();
+  const inTurn = (change) => { const turn = resultTurn.then(change); resultTurn = turn.catch(() => {}); return turn; };
+  const rowAt = (line, part) => $("transcript").children[state.result.utterances.findIndex((u) => u.line === line && u.part === part)];
+
+  // change: 그 줄의 지금 조각들을 받아 새 조각들을 돌려준다(null이면 원래대로). 화면을 바꿨으면 true
+  const saveLine = (line, change) => inTurn(async () => {
+    const id = state.jobId, u = state.result?.utterances.find((x) => x.line === line);
+    if (!u) return false;
+    const parts = change(state.result.edits[line] || [{ speaker: u.speaker, text: null }]);
+    const res = await fetch(`/api/jobs/${id}/lines`, { method: "POST", body: JSON.stringify({ line, parts }) })
+      .catch(() => { throw new Error("서버에 연결하지 못해 고친 줄을 저장하지 못했습니다"); });
+    const job = await res.json();
+    if (res.status === 404) throw new Error("이 대본은 서버에 남아 있지 않아 고칠 수 없습니다. 다시 변환해 주세요");
+    if (!res.ok) throw new Error(job.error || res.statusText);
+    if (state.jobId !== id) return false;  // 그사이 결과가 지워졌거나 바뀌었다
+    if (draft && draft.saving) draft = null;
+    state.result = job.result;
+    renderSpeakers();
+    return true;
+  });
+
+  function pickSpeaker(u, button) {
+    const r = state.result, list = el("select", "who-pick");
+    list.setAttribute("aria-label", "이 줄의 화자");
+    const same = (s) => r.speakers.some((x) => x !== s && nameOf(x) === nameOf(s));  // 이름이 같은 화자가 둘이면 원래 이름도 보여 준다
+    const add = (s, label) => { const o = el("option", null, label); o.value = s; o.selected = s === u.speaker; list.append(o); };
+    r.speakers.forEach((s) => add(s, same(s) ? `${nameOf(s)} (${s})` : nameOf(s)));
+    let n = 1; while (r.speakers.includes(`화자${n}`)) n++;
+    add(`화자${n}`, `새 화자 (${nameOf(`화자${n}`)})`);
+    button.replaceWith(list); list.focus();
+    try { list.showPicker(); } catch (_) { /* 한 번 더 눌러 연다 */ }
+    let done = false;
+    const close = () => { if (!done) { done = true; if (list.isConnected) list.replaceWith(button); } };
+    list.addEventListener("change", async () => {
+      if (done) return;
+      const speaker = list.value; close();
+      try {
+        if (await saveLine(u.line, (parts) => parts.map((p, i) => (i === u.part ? { ...p, speaker } : p)))) rowAt(u.line, u.part)?.focus({ preventScroll: true });
+      } catch (e) { setStatus(escapeHtml(e.message), true); }
+    });
+    list.addEventListener("keydown", (e) => { if (e.key === "Escape") { close(); button.focus(); } });
+    list.addEventListener("blur", close);
+  }
+
+  async function openFixer(line, part) {
+    if (draft) {  // 다른 줄을 고치러 왔다: 적던 줄부터 저장한다
+      const { line: was, part: at } = draft, pieces = draft.text.split("\n").filter((t) => t.trim()).length || 1;
+      if (!(await closeFixer(true))) return;
+      if (line === was && part > at) part += pieces - 1;  // 같은 줄의 앞 조각을 나눴으면 자리가 밀린다
+    }
+    const u = state.result?.utterances.find((x) => x.line === line && x.part === part);
+    if (!u) return;
+    draft = { line, part, text: u.text, before: u.text };
+    showFixer(rowAt(line, part));
+    const box = $("transcript").querySelector("textarea");
+    box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+  }
+  function showFixer(row) {
+    const box = el("div", "fixer"), input = el("textarea"), foot = el("div", "fixer-foot");
+    input.value = draft.text; input.rows = 2; input.setAttribute("aria-label", "이 줄의 글자");
+    input.addEventListener("input", () => { draft.text = input.value; });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); closeFixer(false); }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!e.isComposing) closeFixer(true); }  // 한글을 조합하는 중의 Enter는 글자를 맺는 것이다
+    });
+    const button = (label, act) => { const b = el("button", null, label); b.addEventListener("click", act); foot.append(b); };
+    button("저장", () => closeFixer(true));
+    button("취소", () => closeFixer(false));
+    if (String(draft.line) in state.result.edits) button("원래대로", () => closeFixer(true, () => null));
+    foot.append(el("span", "hint", "Enter 저장 · Shift+Enter로 나누면 나뉜 줄마다 화자를 고를 수 있습니다 · 비우면 줄을 지웁니다 · 줄의 시각을 누르면 다시 들립니다"));
+    box.append(input, foot);
+    row.querySelector(".text").replaceWith(box);
+    row.querySelector(".fix").remove();
+  }
+  // 고치는 칸을 닫는다. 저장하지 못했으면 적던 글과 까닭을 남겨 두고 false
+  async function closeFixer(save, change) {
+    if (!draft || draft.saving) return false;
+    const { line, part, text, before } = draft, typed = text.split("\n").map((t) => t.trim());
+    const pieces = typed.some(Boolean) ? typed.filter(Boolean) : [""];
+    const replaced = (parts) => parts.flatMap((p, i) => (i === part ? pieces.map((t) => ({ speaker: p.speaker, text: t })) : [p]));
+    if (save && (change || pieces.join("\n") !== before)) {
+      draft.saving = true;
+      try {
+        await saveLine(line, change || replaced);
+      } catch (e) {
+        if (!draft) return false;
+        draft.saving = false;
+        const foot = $("transcript").querySelector(".fixer-foot");
+        foot.querySelector("[role=alert]")?.remove();
+        const why = el("span", null, e.message); why.setAttribute("role", "alert"); foot.prepend(why);
+        return false;
+      }
+    } else {
+      draft = null; renderSpeakers();
+    }
+    if (state.result) (rowAt(line, part) || rowAt(line, 0))?.focus({ preventScroll: true });  // 이어서 Space로 들을 수 있게 단추가 아니라 줄에 둔다
+    return true;
   }
 
   // ---------- 재생 위치 동기화 ----------
@@ -1375,7 +1507,7 @@
       if (cur) cur.el.classList.add("current");
       state.markedUtt = cur;
     }
-    if (cur && cur !== lastUtt && $("follow").checked) cur.el.scrollIntoView({ block: "nearest", behavior: calm.matches ? "auto" : "smooth" });
+    if (cur && cur !== lastUtt && $("follow").checked && !draft) cur.el.scrollIntoView({ block: "nearest", behavior: calm.matches ? "auto" : "smooth" });
     lastUtt = cur;
   }
   const audio = $("audio");
@@ -1438,8 +1570,7 @@
   window.addEventListener("pageshow", () => setUseTerms(rememberedUseTerms()));
 
   // 지금 보는 대본에 스위치대로 사전을 적용하거나 뺀다. 빠르게 켜고 꺼도 순서가 바뀌지 않게 하나씩 보낸다
-  let termsTurn = Promise.resolve();
-  const applyTerms = (saved = false) => (termsTurn = termsTurn.then(() => applyTermsNow(saved)));
+  const applyTerms = (saved = false) => inTurn(() => applyTermsNow(saved));
   async function applyTermsNow(saved) {
     const on = termsOn(), id = state.jobId;
     if (!id || !state.result) {

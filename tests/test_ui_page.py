@@ -299,3 +299,121 @@ def test_lines_of_a_recording_without_speakers_come_back(ui):
     expect(ui.page.locator("#liveLines")).to_be_visible()
     expect(ui.page.locator("#liveLines")).to_contain_text("회의를 시작하겠습니다.")
     expect(ui.page.locator("#liveTitle")).to_contain_text("화자 구분 없음")
+
+
+# ---------------------------------------------------------------- 줄 고치기
+
+
+def row(page, i):
+    return page.locator("#transcript .utt").nth(i)
+
+
+def shows_line(page, i, who, text):
+    expect(row(page, i).locator(".who")).to_have_text(who)
+    expect(row(page, i).locator(".text")).to_have_text(text)
+
+
+def set_speaker(page, i, label):
+    row(page, i).locator(".who").click()
+    row(page, i).locator("select").select_option(label=label)
+
+
+def retype(page, i, text, key="Enter"):
+    row(page, i).get_by_role("button", name="고치기").click()
+    page.locator("#transcript textarea").fill(text)
+    if key:
+        page.locator("#transcript textarea").press(key)
+
+
+def test_a_line_can_be_given_to_the_other_speaker(ui):
+    convert(ui.page)
+    set_speaker(ui.page, 5, "상담원")
+    shows_line(ui.page, 5, "상담원", "잠시만 기다려 주세요.")
+    shows_names(ui.page, "상담원", "고객")
+    assert txt(ui.page)[4:] == ["상담원: 네,", "상담원: 잠시만 기다려 주세요."]
+    set_speaker(ui.page, 5, "새 화자 (화자3)")
+    shows_line(ui.page, 5, "화자3", "잠시만 기다려 주세요.")
+    shows_names(ui.page, "상담원", "고객", "화자3")
+
+
+def test_wrong_words_can_be_retyped_and_put_back(ui):
+    convert(ui.page)
+    retype(ui.page, 3, "박하늘입니다.")
+    shows_line(ui.page, 3, "고객", "박하늘입니다.")
+    assert txt(ui.page)[3] == "고객: 박하늘입니다."
+    expect(row(ui.page, 3)).to_contain_text("고침")
+    retype(ui.page, 3, "잘못 적은 말", key="Escape")
+    shows_line(ui.page, 3, "고객", "박하늘입니다.")
+    row(ui.page, 3).get_by_role("button", name="고치기").click()
+    ui.page.get_by_role("button", name="원래대로").click()
+    shows_line(ui.page, 3, "고객", "박하늘이요.")
+    expect(row(ui.page, 3)).not_to_contain_text("고침")
+
+
+def test_a_line_can_be_split_and_each_half_given_a_speaker(ui):
+    convert(ui.page)
+    retype(ui.page, 2, "확인해 드리겠습니다.", key="Shift+Enter")
+    ui.page.keyboard.type("성함이 어떻게 되세요?")
+    ui.page.keyboard.press("Enter")
+    expect(ui.page.locator("#transcript .utt")).to_have_count(len(CALL) + 1)
+    set_speaker(ui.page, 3, "고객")
+    shows_line(ui.page, 2, "상담원", "확인해 드리겠습니다.")
+    shows_line(ui.page, 3, "고객", "성함이 어떻게 되세요?")
+    # 나뉜 줄도 자기 소리에서 재생된다: 다섯 단어짜리 줄(4~5.8초)의 셋째 단어
+    row(ui.page, 3).locator(".time").click()
+    ui.page.wait_for_function("document.getElementById('audio').currentTime >= 4.7")
+
+
+def test_an_emptied_line_leaves_the_txt_but_can_come_back(ui):
+    convert(ui.page)
+    retype(ui.page, 4, "")
+    expect(row(ui.page, 4)).to_contain_text("지운 줄")
+    assert len(txt(ui.page)) == len(CALL) - 1
+    rename(ui.page, "고객", "박 선생님")
+    shows_names(ui.page, "상담원", "박 선생님")
+    assert len(txt(ui.page)) == len(CALL) - 1  # 이름을 바꾼 TXT에도 나오지 않는다
+    row(ui.page, 4).get_by_role("button", name="고치기").click()
+    ui.page.get_by_role("button", name="원래대로").click()
+    shows_line(ui.page, 4, "상담원", "네,")
+
+
+def test_fixed_lines_survive_the_dictionary_switch_and_a_reload(ui):
+    convert(ui.page)
+    retype(ui.page, 3, "박하늘입니다.")
+    shows_line(ui.page, 3, "고객", "박하늘입니다.")
+    ui.page.uncheck("#useTerms")
+    shows_line(ui.page, 1, "고객", "의자 색이 다르게 왔어요.")
+    shows_line(ui.page, 3, "고객", "박하늘입니다.")
+    ui.page.reload()
+    shows_line(ui.page, 3, "고객", "박하늘입니다.")
+
+
+def test_listening_and_renaming_do_not_lose_what_is_being_typed(ui):
+    convert(ui.page)
+    retype(ui.page, 3, "박하늘 고객입", key=None)
+    row(ui.page, 3).locator(".time").click()  # 다시 들으면서 고친다
+    ui.page.wait_for_function("document.getElementById('audio').currentTime >= 6")
+    rename(ui.page, "고객", "박 선생님")
+    shows_names(ui.page, "상담원", "박 선생님")
+    box = ui.page.locator("#transcript textarea")
+    expect(box).to_have_value("박하늘 고객입")
+    # 다른 줄을 고치러 가면 적던 줄을 저장한다
+    row(ui.page, 1).get_by_role("button", name="고치기").click()
+    expect(box).to_have_value("의자색이 다르게 왔어요.")
+    shows_line(ui.page, 3, "박 선생님", "박하늘 고객입")
+
+
+def test_a_fix_that_cannot_be_saved_keeps_the_typed_text(ui):
+    convert(ui.page)
+    ui.app.jobs.clear()
+    retype(ui.page, 3, "박하늘입니다.")
+    expect(ui.page.locator("#transcript [role=alert]")).to_contain_text("서버에 남아 있지 않아")
+    expect(ui.page.locator("#transcript textarea")).to_have_value("박하늘입니다.")
+
+
+def test_a_summary_says_when_a_line_was_fixed_after_it(ui):
+    convert(ui.page)
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryFoot")).to_be_visible()
+    retype(ui.page, 3, "박하늘입니다.")
+    expect(ui.page.locator("#summaryNote")).to_contain_text("대본이 바뀌었습니다")
