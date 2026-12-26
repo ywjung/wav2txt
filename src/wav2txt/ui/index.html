@@ -430,8 +430,9 @@
     #backToNow { position: fixed; }
     .utt { scroll-margin: calc(var(--player, 150px) + 8px) 0 12px; }
   }
-  @media (max-width: 900px) {
+  @media (max-width: 1000px) {
     header { flex-wrap: wrap; padding: 8px 16px; row-gap: 6px; position: relative; }
+    header .offline { display: none; }  /* 단추가 한 줄에 들어가게 */
     .recent { position: static; }  /* 단추가 화면 가운데에 있으면 목록이 왼쪽으로 넘친다. 머리줄 너비에 맞춘다 */
     .recent-card { right: 12px; }
   }
@@ -444,9 +445,13 @@
   /* 휴대폰 너비: 시각과 화자 이름을 한 줄에 두고, 말한 내용은 그 아래 전체 너비로 */
   @media (max-width: 600px) {
     main { padding: 12px 12px 20px; }
-    header { padding: 8px 12px; }
-    header .offline, #recentCount { display: none; }
-    header .theme { gap: 0; font-size: 0; }  /* 단추가 두 줄에 들어가게 '테마' 글자를 뺀다. 고르기 칸에 이름이 따로 있다 */
+    /* 너비 360px부터 단추가 두 줄에 들어가게 개수와 '테마' 글자를 빼고 사이를 좁힌다. 고르기 칸에 이름이 따로 있다 */
+    header { padding: 8px 12px; gap: 6px; }
+    header > button, header a.hbtn, .recent summary { padding-inline: 8px; }
+    header .spacer, #recentCount, #termsCount { display: none; }
+    header h1, #setupToggle { margin-right: 0; }
+    header .pill.ok { padding-inline: 0; }
+    header .theme { gap: 0; font-size: 0; }
     .player { padding: 10px 12px 8px; }
     .controls { gap: 6px; flex-wrap: wrap; }
     .volume input { display: none; }
@@ -489,6 +494,7 @@
 <body>
 <header>
   <h1>wav2txt 테스트</h1>
+  <a class="hbtn hidden" id="home" href="/">변환 화면</a>
   <span class="pill" id="modelPill" role="status" tabindex="0">모델 확인 중</span>
   <span class="pill offline" tabindex="0" data-tip="외부로 나가는 네트워크 연결을 막고 실행합니다. 녹음과 대본은 이 컴퓨터를 벗어나지 않습니다"><i class="i lock"></i>오프라인 모드</span>
   <span class="spacer"></span>
@@ -500,7 +506,7 @@
       <p class="hint">최근 20개까지이고, 서버를 끄면 사라집니다. 필요한 대본은 TXT로 받아 두세요</p>
     </div>
   </details>
-  <button id="termsOpen" class="hidden" data-tip="받아쓰기가 자주 틀리는 회사명·업무 용어를 정해진 표기로 고칩니다">용어 사전</button>
+  <button id="termsOpen" class="hidden" data-tip="받아쓰기가 자주 틀리는 회사명·업무 용어를 정해진 표기로 고칩니다">용어 사전<span id="termsCount"></span></button>
   <a class="hbtn" id="helpOpen" href="/help" target="_blank" rel="noopener" data-tip="사용 순서와 화면 설명을 새 탭에서 엽니다">도움말</a>
   <label class="theme">테마
     <select id="theme" aria-label="화면 테마">
@@ -757,7 +763,7 @@
   };
   const escapeHtml = (t) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   // ---------- 화면: 시작(start) · 녹음 중(live) · 결과(result) ----------
-  // 결과를 보는 동안 설정은 접어 두고 '새 변환'으로 연다
+  // 결과를 보는 동안 설정은 접어 두고 '새 변환'으로 연다. '변환 화면'은 결과를 닫고 시작 화면으로 간다
   const page = document.querySelector("main");
   function setView(view) {
     page.dataset.view = view;
@@ -766,7 +772,7 @@
   }
   function openSetup(open) {
     page.classList.toggle("with-setup", open);
-    $("setupToggle").classList.toggle("hidden", page.dataset.view === "start" || live.recording);
+    ["setupToggle", "home"].forEach((id) => $(id).classList.toggle("hidden", page.dataset.view === "start" || live.recording));
     $("setupToggle").setAttribute("aria-expanded", open);
     $("setupLabel").textContent = open ? "설정 접기" : "새 변환";
     if (open && $("setup").getBoundingClientRect().top < 0) scrollTo({ top: 0 });  // 좁은 화면에서는 결과 위에 펼쳐진다
@@ -939,6 +945,14 @@
     ["resultTitle", "stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
   }
   $("reset").addEventListener("click", async () => { if (await keepDraft()) resetAll(); });
+  // 그냥 링크로 두면 새로 열린 화면이 보던 결과를 되살린다. 보던 것을 잊고 간다 (새 탭으로 여는 것은 브라우저에 맡긴다)
+  $("home").addEventListener("click", async (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (state.busy || !(await keepDraft())) return;
+    clearResult();
+    scrollTo({ top: 0 }); $("file").focus({ preventScroll: true });
+  });
   const drop = $("drop");
   ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
@@ -1987,7 +2001,8 @@
   function rememberedUseTerms() { try { return localStorage.getItem("wav2txt-terms") !== "off"; } catch (_) { return true; } }
   function showTermsState() {
     const on = termsOn(), n = dict.count;
-    $("termsOpen").textContent = !on ? "용어 사전 꺼짐" : n ? `용어 사전 ${n}개` : "용어 사전";
+    $("termsOpen").firstChild.data = on ? "용어 사전" : "용어 사전 꺼짐";
+    $("termsCount").textContent = on && n ? ` ${n}개` : "";
     $("useTermsHint").textContent = !on ? "받아쓴 그대로" : n ? `용어 ${n}개` : "등록한 용어 없음";
     $("termsLead").textContent = on ? "받아쓰기가 틀리게 적은 말을 바른 표기로 바꿉니다"
       : "지금은 적용하지 않습니다. 여기서 저장한 용어는 적용을 켜면 쓰입니다";

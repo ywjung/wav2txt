@@ -429,6 +429,22 @@ def test_the_page_never_needs_sideways_scrolling(ui, width):
     assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
 
 
+def test_the_header_fits_whatever_it_says(ui):
+    """용어와 결과가 많고 상태 문구가 길어도 넘치지 않고, 단추 하나만 다음 줄로 밀리지 않는다."""
+    convert(ui.page)
+    ui.page.evaluate("document.querySelector('#termsCount').textContent = ' 1234개'; document.querySelector('#recentCount').textContent = '20개'")
+    rows = "new Set([...document.querySelectorAll('header > *')].filter(e => e.offsetWidth && e.className !== 'spacer').map(e => Math.round((e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 24))).size"
+    seen = {}
+    for width in [*range(320, 1121, 20), 901, 931, 1001]:
+        ui.page.set_viewport_size({"width": width, "height": 800})
+        for pill in (["pill warn", '<span class="spinner"></span>모델 불러오는 중'], ["pill ok", "모델 준비됨"]):
+            ui.page.evaluate("([c, t]) => { const p = document.querySelector('#modelPill'); p.className = c; p.innerHTML = t; }", pill)
+            assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0, (width, pill)
+        seen[width] = ui.page.evaluate(rows)
+    assert [w for w, n in seen.items() if w >= 360 and n > 2] == []
+    assert [w for w, n in seen.items() if w >= 860 and n > 1] == []
+
+
 # ---------------------------------------------------------------- 최근 결과와 여러 파일
 
 
@@ -518,6 +534,41 @@ def test_a_recording_without_speakers_can_be_opened_again(ui):
     expect(ui.page.locator("#result")).to_be_hidden()
     recent(ui.page).first.click()
     expect(ui.page.locator("#resultTitle")).to_have_text("둘째.wav")
+
+
+def test_the_first_screen_is_one_click_from_a_result(ui):
+    home = ui.page.get_by_role("link", name="변환 화면")
+    expect(home).to_be_hidden()  # 이미 첫 화면이다
+    convert(ui.page, "첫째.wav")
+    rename(ui.page, "고객", "박 선생님")
+    retype(ui.page, 3, "박하늘입니다.", key=None)  # 적다가 만 줄도 저장하고 간다
+    expect(home).to_have_attribute("href", "/")  # 새 탭으로 열어도 첫 화면이다
+    home.click()
+    expect(ui.page.locator("#empty")).to_be_visible()
+    expect(ui.page.locator("#run")).to_be_visible()
+    expect(ui.page.locator("#result")).to_be_hidden()
+    expect(home).to_be_hidden()
+    ui.page.reload()  # 새로 고쳐도 떠나온 결과로 끌려가지 않는다
+    expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
+    expect(ui.page.locator("#empty")).to_be_visible()
+    recent(ui.page).first.click()
+    shows_names(ui.page, "상담원", "박 선생님")
+    shows_line(ui.page, 3, "박 선생님", "박하늘입니다.")
+
+
+def test_the_way_to_the_first_screen_waits_for_the_recording_to_end(ui):
+    home = ui.page.get_by_role("link", name="변환 화면")
+    record(ui.page)
+    expect(home).to_be_hidden()  # 녹음은 이 화면에서만 끝낼 수 있다
+    ui.pipeline.gate = threading.Event()
+    ui.page.get_by_role("button", name="녹음 끝내기").click()
+    expect(ui.page.locator("#progStage")).to_contain_text("화자 분리 중")
+    ui.page.click("#progStop")
+    expect(ui.page.locator("#liveTitle")).to_contain_text("화자 구분 없음")
+    home.click()
+    expect(ui.page.locator("#empty")).to_be_visible()
+    expect(ui.page.locator("#live")).to_be_hidden()
+    expect(recent(ui.page)).to_have_count(1)
 
 
 def test_half_typed_words_are_saved_before_the_next_conversion(ui):
