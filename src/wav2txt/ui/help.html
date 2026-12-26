@@ -17,18 +17,17 @@
   :root[data-theme="light"] { color-scheme: light; }
   :root[data-theme="dark"] { color-scheme: dark; }
   :root {
-    --bg: light-dark(#f6f7f9, #0f1216); --panel: light-dark(#ffffff, #171b21);
-    --line: light-dark(#e3e6eb, #2a313a); --line-strong: light-dark(#c3c9d2, #3d4652);
-    --text: light-dark(#1b1f24, #e6e9ee); --muted: light-dark(#66707c, #9aa4b1);
-    --input-bg: light-dark(#ffffff, #11151a); --hover-bg: light-dark(#eef1f5, #242b35);
-    --accent: light-dark(#2453d6, #7f9cff); --accent-weak: light-dark(#e8eefc, #1b2440);
-    --btn: light-dark(#2453d6, #3a5bd6); --btn-hover: light-dark(#1d44b3, #4a6ae6); --on-btn: #ffffff;
-    --now-bg: light-dark(#ffe58a, #6a5300); --now-text: light-dark(#1b1f24, #fff4c4);
+    --bg: light-dark(#f7f7f5, #0b0b0d); --panel: light-dark(#ffffff, #141417);
+    --line: light-dark(rgb(0 0 0 / .085), rgb(255 255 255 / .09)); --line-strong: light-dark(rgb(0 0 0 / .17), rgb(255 255 255 / .2));
+    --text: light-dark(#17171a, #f3f3f5); --muted: light-dark(#66666d, #94949d);
+    --input-bg: light-dark(#ffffff, #1b1b1f); --hover-bg: light-dark(#f1f1ef, #1f1f24);
+    --accent: light-dark(#3e63dd, #7b96ff); --accent-weak: light-dark(#eef2fd, #1a2036);
+    --btn: light-dark(#1f1f23, #f0f0f3); --btn-hover: light-dark(#3a3a41, #ffffff); --on-btn: light-dark(#ffffff, #17171a);
+    --now-bg: light-dark(#ffe58a, #6a5300); --now-text: light-dark(#17171a, #fff4c4);
     --danger: light-dark(#c62828, #ff7b7b); --ok: light-dark(#1b7f4b, #52c993);
-    --ok-bg: light-dark(#eef8f2, #11271c); --ok-line: light-dark(#b7e0c8, #245a3e);
-    --spk0: light-dark(#2453d6, #7f9cff); --spk1: light-dark(#d02a7c, #f272b0);
-    --spk2: light-dark(#118158, #45c890); --spk3: light-dark(#ad5c00, #f0a245);
-    --radius: 10px;
+    --spk0: light-dark(#2453d6, #7f9cff); --spk1: light-dark(#c92577, #f272b0);
+    --spk2: light-dark(#0f7d54, #45c890); --spk3: light-dark(#a65700, #f0a245);
+    --radius: 14px;
     font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
   }
   * { box-sizing: border-box; }
@@ -112,8 +111,8 @@
   .fig .inp { fill: var(--input-bg); stroke: var(--line-strong); }
   .fig .cell { fill: var(--bg); }
   .fig .rule { stroke: var(--line); }
-  .fig .ok-pill { fill: var(--ok-bg); stroke: var(--ok-line); }
-  .fig .ok-text { fill: var(--ok); }
+  .fig .ok-dot { fill: var(--ok); }
+  .fig .todo { fill: var(--accent-weak); }
   .fig .rec-dot { fill: var(--danger); }
 
   /* 순서: 진행 창의 단계 표시처럼 위쪽 선으로 잇는다 */
@@ -283,105 +282,172 @@
     <section id="start">
       <h2>처음 쓰는 순서</h2>
       <ol class="steps">
-        <li><strong>녹음 파일 넣기</strong><span>왼쪽 위 칸에 파일을 끌어다 놓거나 칸을 눌러 고릅니다. WAV는 항상 받고, 이 컴퓨터에 변환 도구가 있으면 m4a(음성 메모), mp3, flac도 받습니다. 받는 형식은 파일 칸에 적혀 있습니다.</span></li>
+        <li><strong>녹음 파일 넣기</strong><span>점선 칸에 파일을 끌어다 놓거나 칸을 눌러 고릅니다. WAV는 항상 받고, 이 컴퓨터에 변환 도구가 있으면 m4a(음성 메모), mp3, flac도 받습니다. 받는 형식은 파일 칸에 적혀 있습니다.</span></li>
         <li><strong>옵션 확인하기</strong><span>언어는 한국어가 기본입니다. 말한 사람이 몇 명인지 알면 화자 수를 정해 주세요. 결과가 더 정확해집니다.</span></li>
-        <li><strong>변환 시작 누르기</strong><span>진행 창에 지금 단계와 걸린 시간이 나옵니다. 도중에 멈출 수 있고, 끝나면 오른쪽에 대본이 나옵니다. 변환하지 못했으면 그 자리 맨 위에 까닭이 나옵니다.</span></li>
+        <li><strong>변환 시작 누르기</strong><span>진행 창에 지금 단계와 걸린 시간이 나옵니다. 도중에 멈출 수 있고, 끝나면 파일 칸과 옵션이 접히고 대본이 나옵니다. 변환하지 못했으면 화면 맨 위에 까닭이 나옵니다.</span></li>
       </ol>
 
       <h3>화면 구성</h3>
       <figure>
         <div class="fig">
-          <svg viewBox="0 0 880 470" role="img" aria-labelledby="f2t f2d">
-            <title id="f2t">변환 화면 구성</title>
-            <desc id="f2d">왼쪽에 파일 칸, 녹음 단추, 옵션, 변환 시작 단추가 있고 오른쪽에 통계, 요약, 재생 막대, 타임라인, 화자 이름, 대본, TXT 단추가 있다. 번호는 아래 설명과 짝을 이룬다.</desc>
-            <rect class="scr" x="16" y="16" width="848" height="438" rx="12"/>
-            <path class="pan" d="M16,56 V28 a12,12 0 0 1 12,-12 H852 a12,12 0 0 1 12,12 V56 Z"/>
-            <text class="t" x="34" y="41">wav2txt</text>
-            <rect class="ok-pill" x="100" y="27" width="78" height="18" rx="9"/><text class="s mid ok-text" x="139" y="40">모델 준비됨</text>
-            <rect class="ok-pill" x="186" y="27" width="84" height="18" rx="9"/><text class="s mid ok-text" x="228" y="40">오프라인 모드</text>
-            <rect class="inp" x="628" y="26" width="66" height="20" rx="5"/><text class="s mid" x="661" y="40">용어 사전</text>
-            <rect class="inp" x="702" y="26" width="56" height="20" rx="5"/><text class="s mid" x="730" y="40">도움말</text>
-            <rect class="inp" x="766" y="26" width="82" height="20" rx="5"/><text class="s mid" x="807" y="40">테마: 시스템</text>
-
-            <rect class="pan" x="32" y="72" width="230" height="170" rx="8"/>
-            <text class="m" x="60" y="94">1. 오디오 파일</text>
-            <rect class="dash" x="46" y="104" width="202" height="46" rx="8"/>
-            <text class="s mid" x="147" y="131">파일을 끌어다 놓거나 눌러서 선택</text>
-            <rect class="inp" x="46" y="160" width="202" height="24" rx="5"/><text class="m s" x="56" y="176">시험 녹음에서 고르기</text>
-            <rect class="inp" x="46" y="194" width="202" height="30" rx="5"/><circle class="rec-dot" cx="118" cy="209" r="4"/><text class="s" x="128" y="213">녹음 시작</text>
-
-            <rect class="pan" x="32" y="254" width="230" height="184" rx="8"/>
-            <text class="m" x="60" y="274">2. 옵션</text>
-            <rect class="inp" x="46" y="282" width="202" height="20" rx="5"/><text class="s" x="56" y="296">언어: 한국어</text>
-            <rect class="inp" x="46" y="306" width="202" height="20" rx="5"/><text class="s" x="56" y="320">화자 수: 자동으로 추정</text>
-            <rect class="inp" x="46" y="330" width="202" height="20" rx="5"/><text class="s" x="56" y="344">받아쓰기 방식: 말한 그대로</text>
-            <rect class="pri" x="46" y="356" width="24" height="14" rx="7"/><circle cx="63" cy="363" r="5" fill="var(--panel)"/><text class="s" x="78" y="367">용어 사전 적용</text>
-            <rect class="pri" x="46" y="378" width="202" height="28" rx="5"/><text class="s mid on-pri" x="147" y="396">변환 시작</text>
-            <rect class="inp" x="46" y="411" width="202" height="20" rx="5"/><text class="s mid" x="147" y="425">초기화</text>
-
-            <rect class="pan" x="278" y="72" width="570" height="366" rx="8"/>
-            <g class="num-t">
-              <rect class="cell" x="292" y="86" width="83" height="40" rx="6"/><text class="m s" x="300" y="102">오디오 길이</text><text class="s" x="300" y="118" font-weight="700">02:00</text>
-              <rect class="cell" x="383" y="86" width="83" height="40" rx="6"/><text class="m s" x="391" y="102">받아쓰기</text><text class="s" x="391" y="118" font-weight="700">7.1초</text>
-              <rect class="cell" x="474" y="86" width="83" height="40" rx="6"/><text class="m s" x="482" y="102">화자 분리</text><text class="s" x="482" y="118" font-weight="700">3.4초</text>
-              <rect class="cell" x="565" y="86" width="83" height="40" rx="6"/><text class="m s" x="573" y="102">처리 합계</text><text class="s" x="573" y="118" font-weight="700">10.5초</text>
-              <rect class="cell" x="656" y="86" width="83" height="40" rx="6"/><text class="m s" x="664" y="102">화자</text><text class="s" x="664" y="118" font-weight="700">2명</text>
-              <rect class="cell" x="747" y="86" width="83" height="40" rx="6"/><text class="m s" x="755" y="102">발화 / 단어</text><text class="s" x="755" y="118" font-weight="700">17 / 268</text>
-            </g>
-            <rect class="cell" x="292" y="136" width="540" height="32" rx="6"/>
-            <text class="s" x="306" y="156" font-weight="700">요약</text><text class="m s" x="338" y="156">대본을 요약합니다</text>
-            <rect class="inp" x="616" y="142" width="132" height="20" rx="5"/><text class="s" x="624" y="156">qwen3.8:27b-mlx</text>
-            <rect class="pri" x="756" y="142" width="68" height="20" rx="5"/><text class="s mid on-pri" x="790" y="156">요약하기</text>
-            <g transform="translate(0 40)">
-            <rect class="inp" x="292" y="138" width="540" height="26" rx="13"/>
-            <path d="M306,145 L316,151 L306,157 Z" fill="var(--text)"/>
-            <line x1="328" y1="151" x2="816" y2="151" stroke="var(--line-strong)" stroke-width="3" stroke-linecap="round"/>
-            <line x1="328" y1="151" x2="438" y2="151" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/>
-            <text class="m s" x="292" y="187">화자1</text><rect class="cell" x="336" y="178" width="496" height="10" rx="3"/>
-            <text class="m s" x="292" y="205">화자2</text><rect class="cell" x="336" y="196" width="496" height="10" rx="3"/>
-            <rect class="a0" x="336" y="178" width="96" height="10" rx="3"/><rect class="a0" x="520" y="178" width="130" height="10" rx="3"/><rect class="a0" x="742" y="178" width="60" height="10" rx="3"/>
-            <rect class="a1" x="438" y="196" width="76" height="10" rx="3"/><rect class="a1" x="656" y="196" width="80" height="10" rx="3"/>
-            <line x1="438" y1="174" x2="438" y2="210" stroke="var(--text)" stroke-width="2"/>
-            <circle class="a0" cx="306" cy="229" r="5"/><text class="s" x="316" y="233">화자1</text>
-            <circle class="a1" cx="360" cy="229" r="5"/><text class="s" x="370" y="233">화자2</text>
-            <rect class="inp" x="676" y="218" width="66" height="22" rx="5"/><text class="s mid" x="709" y="233">TXT 복사</text>
-            <rect class="inp" x="750" y="218" width="82" height="22" rx="5"/><text class="s mid" x="791" y="233">TXT 다운로드</text>
-
-            <line class="rule" x1="292" y1="250" x2="832" y2="250"/><line class="rule" x1="292" y1="296" x2="832" y2="296"/>
-            <line class="rule" x1="292" y1="342" x2="832" y2="342"/>
-            <g class="num-t">
-              <text class="m s" x="292" y="277">00:00 – 00:04</text><text class="s n1" x="376" y="277">화자2</text>
-              <text x="428" y="278">안녕하세요,</text><rect class="hl" x="500" y="263" width="34" height="21" rx="4"/><text class="on-hl" x="504" y="278">견적</text><text x="540" y="278">요청 방법을 여쭤보려고요</text>
-              <text class="m s" x="292" y="323">00:04 – 00:07</text><text class="s n0" x="376" y="323">화자1</text><text x="428" y="324">네, 어떤 물품을 찾으시나요?</text>
-              <text class="m s" x="292" y="369">00:07 – 00:10</text><text class="s n1" x="376" y="369">화자2</text><text x="428" y="370">사무용 의자 스무 개입니다</text>
-            </g>
-            </g>
-
-            <g class="num"><circle cx="46" cy="104" r="10"/><text x="46" y="108">1</text></g>
-            <g class="num"><circle cx="46" cy="194" r="10"/><text x="46" y="198">2</text></g>
-            <g class="num"><circle cx="46" cy="282" r="10"/><text x="46" y="286">3</text></g>
-            <g class="num"><circle cx="46" cy="382" r="10"/><text x="46" y="386">4</text></g>
-            <g class="num"><circle cx="286" cy="82" r="10"/><text x="286" y="86">5</text></g>
-            <g class="num"><circle cx="286" cy="152" r="10"/><text x="286" y="156">6</text></g>
-            <g class="num"><circle cx="292" cy="178" r="10"/><text x="292" y="182">7</text></g>
-            <g class="num"><circle cx="286" cy="269" r="10"/><text x="286" y="273">8</text></g>
-            <g class="num"><circle cx="414" cy="304" r="10"/><text x="414" y="308">9</text></g>
-            <g class="num"><circle cx="676" cy="258" r="10"/><text x="676" y="262">10</text></g>
-            <g class="num"><circle cx="628" cy="26" r="10"/><text x="628" y="30">11</text></g>
+          <svg viewBox="0 0 880 742" role="img" aria-labelledby="f2t f2d">
+            <title id="f2t">처음 화면과 결과 화면의 구성</title>
+            <desc id="f2d">위는 처음 화면이다. 파일 칸, 녹음 시작 단추, 옵션, 변환 시작 단추가 있다. 아래는 결과 화면이다. 파일 이름과 통계, 재생 단추와 화자별 타임라인, 대본, TXT 단추가 왼쪽에 있고 요약이 오른쪽에 있다. 번호는 아래 설명과 짝을 이룬다.</desc>
+            <rect class="scr" x="16" y="16" width="848" height="268" rx="12"/>
+            <path class="pan" d="M16,52 V28 a12,12 0 0 1 12,-12 H852 a12,12 0 0 1 12,12 V52 Z"/>
+            <text class="t" x="32" y="39">wav2txt</text>
+            <circle class="ok-dot" cx="104" cy="35" r="3.5"/>
+            <text class="m s" x="112" y="39">모델 준비됨</text>
+            <text class="m s" x="182" y="39">오프라인 모드</text>
+            <rect class="inp" x="628" y="24" width="66" height="21" rx="6"/>
+            <text class="s mid" x="661" y="38">용어 사전</text>
+            <rect class="inp" x="702" y="24" width="56" height="21" rx="6"/>
+            <text class="s mid" x="730" y="38">도움말</text>
+            <rect class="inp" x="766" y="24" width="82" height="21" rx="6"/>
+            <text class="s mid" x="807" y="38">테마: 시스템</text>
+            <rect class="pan" x="136" y="66" width="608" height="104" rx="10"/>
+            <text class="s" x="154" y="86" font-weight="700">녹음</text>
+            <rect class="dash" x="154" y="94" width="350" height="62" rx="8"/>
+            <text class="s mid" x="329" y="122" font-weight="700">파일을 끌어다 놓거나 클릭해서 선택</text>
+            <text class="m s mid" x="329" y="139">WAV · m4a(음성 메모) · mp3 · flac 등</text>
+            <text class="m s" x="520" y="86">마이크로 바로 받아쓰기</text>
+            <rect class="inp" x="520" y="94" width="206" height="24" rx="6"/>
+            <circle class="rec-dot" cx="596" cy="106" r="3.5"/>
+            <text class="s" x="605" y="110">녹음 시작</text>
+            <rect class="inp" x="520" y="132" width="206" height="24" rx="6"/>
+            <text class="m s" x="530" y="148">시험 녹음에서 고르기</text>
+            <rect class="pan" x="136" y="180" width="608" height="90" rx="10"/>
+            <text class="s" x="154" y="200" font-weight="700">옵션</text>
+            <rect class="inp" x="154" y="208" width="182" height="22" rx="6"/>
+            <text class="s" x="164" y="223">언어: 한국어</text>
+            <rect class="inp" x="349" y="208" width="182" height="22" rx="6"/>
+            <text class="s" x="359" y="223">화자 수: 자동으로 추정</text>
+            <rect class="inp" x="544" y="208" width="182" height="22" rx="6"/>
+            <text class="s" x="554" y="223">말한 그대로 (군말 포함)</text>
+            <rect x="154" y="242" width="24" height="14" rx="7" fill="var(--accent)"/><circle cx="171" cy="249" r="5" fill="var(--panel)"/>
+            <text class="s" x="186" y="253">용어 사전 적용</text>
+            <rect class="pri" x="544" y="238" width="132" height="24" rx="6"/>
+            <text class="s mid on-pri" x="610" y="254">변환 시작</text>
+            <text class="s mid" x="704" y="254">초기화</text>
+            <g class="num"><circle cx="154" cy="125" r="10"/><text x="154" y="129">1</text></g>
+            <g class="num"><circle cx="520" cy="106" r="10"/><text x="520" y="110">2</text></g>
+            <g class="num"><circle cx="136" cy="225" r="10"/><text x="136" y="229">3</text></g>
+            <g class="num"><circle cx="544" cy="250" r="10"/><text x="544" y="254">4</text></g>
+            <rect class="scr" x="16" y="300" width="848" height="426" rx="12"/>
+            <path class="pan" d="M16,336 V312 a12,12 0 0 1 12,-12 H852 a12,12 0 0 1 12,12 V336 Z"/>
+            <text class="t" x="32" y="323">wav2txt</text>
+            <circle class="ok-dot" cx="104" cy="319" r="3.5"/>
+            <text class="m s" x="112" y="323">모델 준비됨</text>
+            <text class="m s" x="182" y="323">오프라인 모드</text>
+            <rect class="inp" x="548" y="308" width="72" height="21" rx="6"/>
+            <text class="s mid" x="584" y="322">+ 새 변환</text>
+            <rect class="inp" x="628" y="308" width="66" height="21" rx="6"/>
+            <text class="s mid" x="661" y="322">용어 사전</text>
+            <rect class="inp" x="702" y="308" width="56" height="21" rx="6"/>
+            <text class="s mid" x="730" y="322">도움말</text>
+            <rect class="inp" x="766" y="308" width="82" height="21" rx="6"/>
+            <text class="s mid" x="807" y="322">테마: 시스템</text>
+            <text class="t" x="52" y="360">주간 회의.wav</text>
+            <text class="s num-t" x="148" y="360"><tspan class="m">화자</tspan><tspan dx="5" font-weight="700">2명</tspan><tspan class="m" dx="10">발화</tspan><tspan dx="5" font-weight="700">17</tspan><tspan class="m" dx="10">단어</tspan><tspan dx="5" font-weight="700">268</tspan><tspan class="m" dx="22">받아쓰기</tspan><tspan dx="5">7.1초</tspan><tspan class="m" dx="10">화자 분리</tspan><tspan dx="5">3.4초</tspan><tspan class="m" dx="10">합계</tspan><tspan dx="5">10.5초</tspan></text>
+            <rect class="pan" x="32" y="374" width="560" height="104" rx="10"/>
+            <circle class="pri" cx="60" cy="397" r="13"/><path class="on-pri" d="M56,391 L66,397 L56,403 Z"/>
+            <text class="num-t" x="82" y="402" font-weight="700">00:26<tspan class="m" font-weight="400"> / 02:00</tspan></text>
+            <text class="s mid" x="500" y="401">1배</text>
+            <line x1="528" y1="397" x2="574" y2="397" stroke="var(--muted)" stroke-width="4" stroke-linecap="round"/><circle cx="574" cy="397" r="5" fill="var(--muted)"/>
+            <circle class="a0" cx="51" cy="428" r="4"/>
+            <text class="s" x="60" y="432">화자1</text>
+            <circle class="a1" cx="51" cy="448" r="4"/>
+            <text class="s" x="60" y="452">화자2</text>
+            <rect class="cell" x="104" y="420" width="472" height="16" rx="3"/>
+            <rect class="cell" x="104" y="440" width="472" height="16" rx="3"/>
+            <rect class="a0" x="106" y="423" width="92" height="10" rx="3"/>
+            <rect class="a0" x="280" y="423" width="124" height="10" rx="3"/>
+            <rect class="a0" x="494" y="423" width="56" height="10" rx="3"/>
+            <rect class="a1" x="204" y="443" width="70" height="10" rx="3"/>
+            <rect class="a1" x="410" y="443" width="78" height="10" rx="3"/>
+            <rect class="a1" x="554" y="443" width="20" height="10" rx="3"/>
+            <line x1="206" y1="417" x2="206" y2="459" stroke="var(--text)" stroke-width="2"/>
+            <text class="m s" x="104" y="471">00:00</text>
+            <text class="m s" x="222" y="471">00:30</text>
+            <text class="m s" x="340" y="471">01:00</text>
+            <text class="m s" x="458" y="471">01:30</text>
+            <rect class="pan" x="32" y="490" width="560" height="220" rx="10"/>
+            <rect class="cell" x="46" y="502" width="92" height="24" rx="7"/>
+            <rect class="inp" x="48" y="504" width="44" height="20" rx="5"/>
+            <text class="s mid" x="70" y="518" font-weight="700">대본</text>
+            <text class="m s mid" x="115" y="518">TXT</text>
+            <text class="s mid" x="168" y="518">사용법</text>
+            <rect x="348" y="507" width="24" height="14" rx="7" fill="var(--accent)"/><circle cx="365" cy="514" r="5" fill="var(--panel)"/>
+            <text class="s" x="378" y="518">따라가기</text>
+            <rect class="inp" x="430" y="503" width="64" height="22" rx="6"/>
+            <text class="s mid" x="462" y="518">TXT 복사</text>
+            <rect class="inp" x="500" y="503" width="78" height="22" rx="6"/>
+            <text class="s mid" x="539" y="518">TXT 다운로드</text>
+            <rect class="cell" x="40" y="568" width="544" height="32" rx="8"/>
+            <text class="m s num-t" x="46" y="553">00:13</text>
+            <text class="s n0" x="92" y="553">화자1</text>
+            <text class="" x="146" y="553">지난주에 정한 일정부터 볼까요?</text>
+            <path d="M562,553 l2,-5 8,-8 3,3 -8,8 Z" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-linejoin="round"/>
+            <text class="m s num-t" x="46" y="589">00:26</text>
+            <text class="s n1" x="92" y="589">화자2</text>
+            <text class="" x="146" y="589">네,</text>
+            <rect class="hl" x="168" y="574" width="32" height="21" rx="4"/>
+            <text class="on-hl" x="172" y="589">화면</text>
+            <text class="" x="206" y="589">작업은 거의 끝났습니다</text>
+            <path d="M562,589 l2,-5 8,-8 3,3 -8,8 Z" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-linejoin="round"/>
+            <text class="m s num-t" x="46" y="625">00:34</text>
+            <text class="s n0" x="92" y="625">화자1</text>
+            <text class="" x="146" y="625">그럼 금요일까지 마칠 수 있겠네요</text>
+            <path d="M562,625 l2,-5 8,-8 3,3 -8,8 Z" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-linejoin="round"/>
+            <text class="m s num-t" x="46" y="661">00:41</text>
+            <text class="s n1" x="92" y="661">화자2</text>
+            <text class="" x="146" y="661">네, 목요일에 한 번 더 확인할게요</text>
+            <path d="M562,661 l2,-5 8,-8 3,3 -8,8 Z" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-linejoin="round"/>
+            <text class="m s num-t" x="46" y="697">00:47</text>
+            <text class="s n0" x="92" y="697">화자1</text>
+            <text class="" x="146" y="697">좋습니다. 다음 안건으로 넘어가죠</text>
+            <path d="M562,697 l2,-5 8,-8 3,3 -8,8 Z" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-linejoin="round"/>
+            <rect class="pan" x="606" y="374" width="242" height="232" rx="10"/>
+            <text class="s" x="622" y="402" font-weight="700">요약</text>
+            <text class="m s mid" x="712" y="402">qwen3.8:27b-mlx</text>
+            <rect class="inp" x="770" y="387" width="64" height="22" rx="6"/>
+            <text class="s mid" x="802" y="402">다시 요약</text>
+            <text class="m s" x="622" y="430">한눈에 보기</text>
+            <text class="s" x="622" y="448">화면 작업의 일정을 확인함</text>
+            <text class="m s" x="622" y="472">주요 내용</text>
+            <text class="s" x="622" y="490">• 화면 작업은 거의 끝남</text>
+            <rect class="todo" x="618" y="502" width="218" height="58" rx="8"/>
+            <text class="s" x="630" y="521" font-weight="700">결정과 할 일</text>
+            <text class="s" x="630" y="537">• 금요일까지 마치기로 함</text>
+            <text class="s" x="630" y="552">• 화자2: 목요일에 다시 확인</text>
+            <rect class="inp" x="618" y="570" width="105" height="22" rx="6"/>
+            <text class="s mid" x="670" y="585">요약 복사</text>
+            <rect class="inp" x="731" y="570" width="105" height="22" rx="6"/>
+            <text class="s mid" x="783" y="585">요약 다운로드</text>
+            <g class="num"><circle cx="36" cy="355" r="10"/><text x="36" y="359">5</text></g>
+            <g class="num"><circle cx="36" cy="382" r="10"/><text x="36" y="386">6</text></g>
+            <g class="num"><circle cx="40" cy="438" r="10"/><text x="40" y="442">7</text></g>
+            <g class="num"><circle cx="36" cy="498" r="10"/><text x="36" y="502">8</text></g>
+            <g class="num"><circle cx="430" cy="499" r="10"/><text x="430" y="503">9</text></g>
+            <g class="num"><circle cx="610" cy="382" r="10"/><text x="610" y="386">10</text></g>
+            <g class="num"><circle cx="548" cy="308" r="10"/><text x="548" y="312">11</text></g>
+            <g class="num"><circle cx="628" cy="308" r="10"/><text x="628" y="312">12</text></g>
           </svg>
         </div>
+        <figcaption>위가 처음 화면, 아래가 변환을 마친 화면입니다. 창이 좁으면 요약이 대본 위로 올라갑니다.</figcaption>
       </figure>
       <ol class="keys">
         <li>파일 칸. 끌어다 놓거나 눌러서 고릅니다. 키보드로는 <kbd>Tab</kbd>으로 가서 <kbd>Enter</kbd>를 누릅니다.</li>
         <li>녹음 시작. 마이크로 말하면서 바로 받아씁니다.</li>
         <li>옵션. 언어, 화자 수, 받아쓰기 방식("음", "어" 같은 군말을 둘지 뺄지)을 정하고, 용어 사전을 쓸지 고릅니다.</li>
         <li>변환 시작과 초기화.</li>
-        <li>걸린 시간, 찾은 화자 수, 발화와 단어 수. 바로 위 알림 줄에 '완료'와 주의, 오류가 나옵니다.</li>
-        <li>요약. 이 컴퓨터의 Ollama 모델이 대본을 짧게 정리합니다. <a href="#summary">요약하기</a>를 보세요.</li>
-        <li>재생 막대와 화자별 타임라인. 타임라인을 누르면 그 시각으로 갑니다.</li>
+        <li>파일 이름, 찾은 화자 수, 발화와 단어 수, 걸린 시간. 1분 이하의 짧은 녹음에는 "화자 수 확인"이 붙습니다. 주의와 오류는 이 위에 나옵니다.</li>
+        <li>재생 단추와 화자별 타임라인. 타임라인을 누르면 그 시각으로 갑니다. 오른쪽에서 재생 속도와 소리 크기를 바꿉니다.</li>
         <li>화자 이름. 누르면 바꿀 수 있고 TXT에도 반영됩니다.</li>
-        <li>대본. 단어나 시각을 누르면 그 자리부터 재생합니다.</li>
+        <li>대본. 단어나 시각을 누르면 그 자리부터 재생합니다. "TXT"를 누르면 저장될 글을 그대로 봅니다.</li>
         <li>TXT 복사와 TXT 다운로드.</li>
+        <li>요약. 이 컴퓨터의 Ollama 모델이 대본을 짧게 정리합니다. <a href="#summary">요약하기</a>를 보세요.</li>
+        <li>새 변환. 접어 둔 파일 칸과 옵션을 다시 엽니다. 보던 대본은 변환을 시작할 때까지 남습니다.</li>
         <li>용어 사전. 자주 틀리는 말을 바른 표기로 고칩니다.</li>
       </ol>
     </section>
@@ -389,15 +455,16 @@
     <section id="result">
       <h2>결과 다루기</h2>
       <h3>들으면서 확인하기</h3>
-      <p>대본의 단어를 누르면 그 단어부터 재생합니다. <kbd>Space</kbd>는 재생과 일시정지입니다. 재생 중에는 지금 나오는 단어가 노랗게 표시되고, 대본이 그 줄을 따라 움직입니다. 따라오지 않게 하려면 "재생 위치 따라가기"를 끕니다.</p>
+      <p>대본의 단어를 누르면 그 단어부터 재생합니다. <kbd>Space</kbd>는 재생과 일시정지입니다. 재생 중에는 지금 나오는 단어가 노랗게 표시되고, 대본이 그 줄을 따라 움직입니다. 따라오지 않게 하려면 대본 위의 "따라가기"를 끕니다.</p>
+      <p>타임라인을 누르거나 끌면 그 시각으로 갑니다. 키보드로는 타임라인에서 <kbd>←</kbd> <kbd>→</kbd>가 5초, <kbd>Page Up</kbd> <kbd>Page Down</kbd>이 30초입니다. "1배"를 누를 때마다 재생이 1.25배, 1.5배, 2배, 0.75배로 바뀝니다.</p>
       <h3>화자 이름 바꾸기</h3>
-      <p>타임라인 아래의 화자 이름을 누르고 새 이름을 적은 뒤 <kbd>Enter</kbd>를 누릅니다. 대본과 TXT에 바로 반영됩니다. 한 사람이 두 화자로 나뉘어 나왔다면 두 화자에 같은 이름을 주세요. TXT에서 이어지는 줄이 한 사람으로 합쳐집니다.</p>
-      <p>고객센터 통화로 보이면 처음부터 <code>상담원</code>, <code>고객</code>으로 나옵니다. 먼저 말한 순서가 아니라 "무엇을 도와드릴까요" 같은 말을 보고 가리며, 확실하지 않거나 다른 상담원에게 연결된 통화는 <code>화자1</code>, <code>화자2</code>로 둡니다. 인사말 없이 통화 중간부터 녹음된 파일은 대부분 그대로 남습니다. 틀렸으면 이름을 눌러 바꾸고, 원래 이름으로 돌리려면 이름을 지우세요.</p>
+      <p>타임라인 왼쪽의 화자 이름을 누르고 새 이름을 적은 뒤 <kbd>Enter</kbd>를 누릅니다. 대본과 TXT에 바로 반영됩니다. 한 사람이 두 화자로 나뉘어 나왔다면 두 화자에 같은 이름을 주세요. TXT에서 이어지는 줄이 한 사람으로 합쳐집니다.</p>
+      <p>고객센터 통화로 보이면 처음부터 <code>상담원</code>, <code>고객</code>으로 나옵니다. 먼저 말한 순서가 아니라 "무엇을 도와드릴까요" 같은 말을 보고 가리며, 확실하지 않거나 다른 상담원에게 연결된 통화는 <code>화자1</code>, <code>화자2</code>로 둡니다. 인사말 없이 통화 중간부터 녹음된 파일은 대부분 그대로 남습니다. 이렇게 붙인 이름에는 재생 단추 옆에 "이름 자동 추정"이 보입니다. 틀렸으면 이름을 눌러 바꾸고, 원래 이름으로 돌리려면 이름을 지우세요.</p>
       <h3>틀린 줄 고치기</h3>
       <ul>
         <li>화자가 틀렸으면 그 줄의 화자 이름을 누르고 맞는 사람을 고릅니다. 다른 줄은 그대로입니다.</li>
-        <li>글자가 틀렸으면 줄 끝의 "고치기"를 누르고 고친 뒤 <kbd>Enter</kbd>를 누릅니다. <kbd>Esc</kbd>는 취소입니다.</li>
-        <li>한 줄에 두 사람의 말이 섞였으면 "고치기"를 누르고, 말이 바뀌는 자리에서 <kbd>Shift</kbd>+<kbd>Enter</kbd>로 나눕니다. 저장하면 줄마다 화자를 고를 수 있습니다.</li>
+        <li>글자가 틀렸으면 줄 끝의 연필을 누르고 고친 뒤 <kbd>Enter</kbd>를 누릅니다. <kbd>Esc</kbd>는 취소입니다.</li>
+        <li>한 줄에 두 사람의 말이 섞였으면 연필을 누르고, 말이 바뀌는 자리에서 <kbd>Shift</kbd>+<kbd>Enter</kbd>로 나눕니다. 저장하면 줄마다 화자를 고를 수 있습니다.</li>
         <li>필요 없는 줄은 모두 지우고 저장하면 TXT에서 빠집니다.</li>
         <li>고친 줄에는 "고침"이 붙습니다. 그것을 누르고 "원래대로"를 누르면 받아쓴 글자로 돌아갑니다.</li>
       </ul>
@@ -415,7 +482,7 @@
 
     <section id="summary">
       <h2>요약하기</h2>
-      <p>결과가 나오면 대본 위의 "요약하기"를 누르세요. 이 컴퓨터에 설치된 Ollama 모델이 대본을 읽고 세 부분으로 정리합니다. 회의는 한눈에 보기, 주요 내용, 결정과 할 일로, 고객센터 통화는 문의 내용, 안내한 내용, 남은 약속으로 나눕니다. 대본은 인터넷으로 나가지 않습니다.</p>
+      <p>결과가 나오면 대본 옆(좁은 창에서는 위)의 "요약하기"를 누르세요. 이 컴퓨터에 설치된 Ollama 모델이 대본을 읽고 세 부분으로 정리합니다. 회의는 한눈에 보기, 주요 내용, 결정과 할 일로, 고객센터 통화는 문의 내용, 안내한 내용, 남은 약속으로 나눕니다. 대본은 인터넷으로 나가지 않습니다.</p>
       <figure>
         <div class="fig">
           <svg viewBox="0 0 880 210" role="img" aria-labelledby="f8t f8d">
@@ -447,7 +514,7 @@
       <p>요약하기 옆 목록에 이 컴퓨터의 Ollama에 설치된 모델이 나옵니다. 고른 모델은 이 브라우저가 기억합니다. 인터넷 서버에서 도는 모델(이름에 cloud가 붙은 것)은 대본을 밖으로 보내므로 목록에 넣지 않습니다.</p>
       <ul>
         <li>모델이 쓴 글이라 틀리거나 빠진 내용이 있을 수 있습니다. 숫자, 날짜, 약속은 대본에서 확인하세요.</li>
-        <li>요약의 숫자 가운데 대본에서 찾지 못한 것에는 밑줄을 칩니다. "세 시"와 3시처럼 적는 법만 다른 수는 같은 수로 봅니다. 밑줄이 없어도 숫자를 엉뚱한 곳에 썼을 수는 있습니다. 복사하거나 내려받은 요약에는 밑줄이 남지 않습니다.</li>
+        <li>요약의 숫자 가운데 대본에서 찾지 못한 것은 주황색으로 칠하고 "대본에 없는 숫자"가 몇 곳인지 위에 적습니다. "세 시"와 3시처럼 적는 법만 다른 수는 같은 수로 봅니다. 표시가 없어도 숫자를 엉뚱한 곳에 썼을 수는 있습니다. 복사하거나 내려받은 요약에는 이 표시가 남지 않습니다.</li>
         <li>글은 쓰는 대로 나오고, "요약 멈추기"를 누르면 모델도 바로 멈춥니다. M4 Max에서 1분 통화는 5~10초, 30분 회의는 1분쯤 걸렸습니다.</li>
         <li>기본 모델은 메모리를 19GB쯤 쓰고, 요약을 거듭하면 더 늘어납니다. 터미널에서 <code>ollama stop qwen3.8:27b-mlx</code>를 실행하면 모두 돌아오고, 쓰지 않으면 5분 뒤 저절로 내려갑니다.</li>
         <li>화자 이름이나 틀린 줄을 먼저 고치고 요약하면 요약에도 그대로 쓰입니다. 요약한 뒤에 고치면 다시 요약하라고 알려 줍니다.</li>
@@ -522,7 +589,7 @@
       <ul>
         <li>말이 0.5초 이상 끊기면 그 문장을 받아씁니다. 15초 넘게 쉬지 않고 말하면 가장 조용한 곳에서 잘라 받아씁니다.</li>
         <li>언어와 화자 수는 녹음을 시작할 때의 값을 씁니다. 한 번에 4시간까지 녹음할 수 있습니다.</li>
-        <li>녹음은 <code>마이크-날짜-시각.wav</code>로 남습니다. 다시 재생하거나 "변환 시작"으로 통째로 다시 변환할 수 있습니다.</li>
+        <li>녹음은 <code>마이크-날짜-시각.wav</code>로 남습니다. 다시 재생하거나, 재생 줄의 녹음 저장 단추로 파일로 받거나, "새 변환"을 열고 "변환 시작"을 눌러 통째로 다시 변환할 수 있습니다.</li>
         <li>브라우저는 주소가 <code>127.0.0.1</code>이나 <code>localhost</code>일 때만 마이크를 엽니다. 처음 한 번은 브라우저가 마이크 사용을 묻습니다.</li>
       </ul>
     </section>
@@ -674,7 +741,7 @@
           <tr><td>m4a나 mp3 파일을 고를 수 없습니다</td><td>변환 도구가 없는 컴퓨터에서는 WAV만 받습니다. Mac에는 기본으로 있고, Linux에는 ffmpeg가 설치돼 있어야 합니다.</td></tr>
           <tr><td>"모델 오류"나 "서버 연결 안 됨"이 보입니다</td><td>프로그램을 실행한 터미널 창이 켜져 있는지 봅니다. 터미널에서 <code>~/wav2txt/bin/wav2txt --doctor</code>를 실행하면 무엇이 빠졌는지 알려 줍니다.</td></tr>
           <tr><td>요약 칸에 Ollama에 연결하지 못했다고 나옵니다</td><td>Ollama 앱을 켜고 "다시 확인"을 누릅니다. 모델이 없다고 나오면 인터넷이 될 때 <code>ollama pull qwen3.8:27b-mlx</code>로 받습니다.</td></tr>
-          <tr><td>변환이 아주 오래 걸립니다</td><td>화면 맨 위에 "장치 cpu"라고 나오면 GPU 없이 도는 것입니다. Apple silicon Mac이나 NVIDIA GPU가 있는 컴퓨터에서 훨씬 빠릅니다.</td></tr>
+          <tr><td>변환이 아주 오래 걸립니다</td><td>화면 맨 위의 "모델 준비됨"에 마우스를 올렸을 때 "장치 cpu"라고 나오면 GPU 없이 도는 것입니다. Apple silicon Mac이나 NVIDIA GPU가 있는 컴퓨터에서 훨씬 빠릅니다.</td></tr>
           <tr><td>말소리를 찾지 못했다고 나옵니다</td><td>녹음이 비었거나 소리가 거의 없는 파일입니다. 다른 프로그램으로 재생해 소리가 들리는지 확인합니다.</td></tr>
           <tr><td>보던 결과가 사라졌습니다</td><td>탭을 닫거나 프로그램을 껐다 켜면 결과가 지워집니다. 같은 파일을 다시 변환하고, 필요한 대본은 TXT로 받아 둡니다.</td></tr>
         </tbody>

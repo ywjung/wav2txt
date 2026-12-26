@@ -59,6 +59,12 @@ class FakePipeline:
             {"transcribe": 0.5, "diarize": 0.5},
         )
 
+    def transcribe_chunk(self, audio, options):
+        return [Word("회의를", 0.1, 0.4), Word("시작하겠습니다.", 0.4, 0.8)]
+
+    def attribute(self, audio, words, options, progress=lambda s: None, timings=None):
+        return self.run(audio, options, progress)
+
 
 def wav(seconds=12.0):
     buffer = io.BytesIO()
@@ -67,11 +73,19 @@ def wav(seconds=12.0):
 
 
 @pytest.fixture(scope="module")
-def browser():
+def browser(tmp_path_factory):
+    # 마이크 대신 1.2초 소리와 1초 쉼이 되풀이되는 파일을 듣는다
+    voice = tmp_path_factory.mktemp("mic") / "voice.wav"
+    loud = np.sin(np.arange(int(1.2 * 16000)) / 20) * 8000
+    wavfile.write(voice, 16000, np.concatenate([loud, np.zeros(16000)]).astype(np.int16))
+    args = [
+        "--autoplay-policy=no-user-gesture-required", "--mute-audio",
+        "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", f"--use-file-for-fake-audio-capture={voice}",
+    ]
     with sync_api.sync_playwright() as p:
         for options in ({"channel": "chrome"}, {}):
             try:
-                opened = p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required", "--mute-audio"], **options)
+                opened = p.chromium.launch(args=args, **options)
                 break
             except sync_api.Error:
                 continue
@@ -105,8 +119,15 @@ def ui(browser, tmp_path, ollama):
     assert errors == []
 
 
+def open_setup(page):
+    """결과를 보는 동안 접어 둔 설정을 연다."""
+    if not page.locator("#run").is_visible():
+        page.click("#setupToggle")
+
+
 def convert(page, name="통화.wav"):
     page.set_input_files("#file", {"name": name, "mimeType": "audio/wav", "buffer": wav()})
+    open_setup(page)
     page.click("#run")
     expect(page.locator("#result")).to_be_visible()
     expect(page.locator("#progress")).to_be_hidden()
@@ -157,6 +178,7 @@ def test_role_names_follow_the_dictionary_switch_but_typed_names_stay(ui):
     ui.terms.write_text("고객센터 = 고갱센터\n", encoding="utf-8")
     convert(ui.page)
     shows_names(ui.page, "상담원", "고객")
+    open_setup(ui.page)
     ui.page.uncheck("#useTerms")
     shows_names(ui.page, "화자1", "화자2")
     expect(ui.page.locator("#rolesHint")).to_be_hidden()
@@ -196,9 +218,188 @@ def test_a_new_conversion_forgets_old_names(ui):
     rename(ui.page, "고객", "박 선생님")
     shows_names(ui.page, "상담원", "박 선생님")
     ui.pipeline.rows = CALL[1:4]
+    open_setup(ui.page)
     ui.page.click("#run")
     expect(ui.page.locator("#transcript .utt")).to_have_count(3)
     shows_names(ui.page, "화자2", "화자1")
+
+
+# ---------------------------------------------------------------- 배치
+
+
+def test_the_transcript_fills_the_first_screen_and_the_settings_fold_away(ui):
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    expect(ui.page.locator("#setupToggle")).to_be_hidden()  # 시작할 때는 설정이 화면이다
+    convert(ui.page)
+    expect(ui.page.locator("#setup")).to_be_hidden()
+    for i in range(len(CALL)):
+        expect(row(ui.page, i)).to_be_in_viewport(ratio=1)
+    ui.page.click("#setupToggle")
+    expect(ui.page.locator("#run")).to_be_in_viewport(ratio=1)
+    expect(row(ui.page, 0)).to_be_in_viewport(ratio=1)  # 설정을 열어도 대본은 그대로 보인다
+    ui.page.click("#setupToggle")
+    expect(ui.page.locator("#setup")).to_be_hidden()
+
+
+def test_the_player_stays_in_sight_on_a_phone(ui):
+    ui.page.set_viewport_size({"width": 375, "height": 812})
+    ui.pipeline.rows = CALL * 8
+    convert(ui.page)
+    row(ui.page, len(CALL) * 8 - 1).scroll_into_view_if_needed()
+    expect(ui.page.locator("#play")).to_be_in_viewport(ratio=1)
+    assert ui.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # 재생하는 줄로 돌아갈 때 위에 붙은 재생 칸이 그 줄을 가리지 않는다
+    ui.page.evaluate("document.getElementById('audio').currentTime = 5")
+    ui.page.wait_for_function("""() => {
+        const line = document.querySelector('#transcript .utt.current'), player = document.querySelector('.player');
+        return line && line.getBoundingClientRect().top >= player.getBoundingClientRect().bottom && line.getBoundingClientRect().bottom <= innerHeight;
+    }""")
+
+
+def test_each_name_sits_beside_its_own_bars(ui):
+    convert(ui.page)
+    rename(ui.page, "고객", "상담원")  # 이름이 같아도 줄은 나뉘어 있어 다시 따로 이름을 줄 수 있다
+    shows_names(ui.page, "상담원", "상담원")
+    middles = "els => els.map(e => { const b = e.getBoundingClientRect(); return Math.round(b.top + b.height / 2); })"
+    names = ui.page.locator("#legend .spk").evaluate_all(middles)
+    assert names == ui.page.locator("#timeline .track").evaluate_all(middles)
+
+
+def test_the_saved_txt_can_be_read_in_place(ui):
+    convert(ui.page)
+    ui.page.get_by_role("button", name="TXT", exact=True).click()
+    expect(ui.page.locator("#txtPreview")).to_be_visible()
+    expect(ui.page.locator("#transcript")).to_be_hidden()
+    ui.page.get_by_role("button", name="대본", exact=True).click()
+    expect(ui.page.locator("#transcript")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [375, 1440])
+def test_the_usage_card_opens_inside_the_window(ui, width):
+    ui.page.set_viewport_size({"width": width, "height": 900})
+    convert(ui.page)
+    ui.page.get_by_text("사용법", exact=True).click()
+    expect(ui.page.locator("#usage dl")).to_be_in_viewport(ratio=1)
+    ui.page.keyboard.press("Escape")
+    expect(ui.page.locator("#usage dl")).to_be_hidden()
+
+
+def test_explanations_open_from_the_keyboard(ui):
+    ui.page.get_by_role("button", name="화자 수 고르는 방법").focus()
+    tip = ui.page.get_by_role("tooltip")
+    expect(tip).to_contain_text("1분 이하의 짧은 녹음")
+    ui.page.keyboard.press("Escape")
+    expect(tip).to_be_hidden()
+
+
+def test_a_short_recording_counted_automatically_asks_to_check_the_speakers(ui):
+    convert(ui.page)  # 12초
+    ui.page.reload()
+    ui.page.get_by_role("button", name="화자 수 확인").click()
+    expect(ui.page.locator("#speakerMode")).to_be_focused()
+    ui.page.select_option("#speakerMode", "exact")
+    convert(ui.page)
+    expect(ui.page.get_by_role("button", name="화자 수 확인")).to_have_count(0)
+
+
+def test_a_number_the_transcript_does_not_have_is_flagged(ui):
+    ui.ollama.parts = ["[남은 약속]\n- 상담원이 9시에 방문하기로 함"]
+    convert(ui.page)
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryText mark")).to_have_text("9")
+    expect(ui.page.locator("#summaryNote")).to_contain_text("대본에 없는 숫자 1곳")
+    ui.page.reload()
+    expect(ui.page.locator("#summaryNote")).to_contain_text("대본에 없는 숫자 1곳")
+
+
+# ---------------------------------------------------------------- 재생
+
+
+def now(page):
+    return page.evaluate("document.getElementById('audio').currentTime")
+
+
+def test_the_play_button_and_the_space_bar_play_and_pause(ui):
+    convert(ui.page)
+    ui.page.get_by_role("button", name="재생", exact=True).click()
+    ui.page.wait_for_function("document.getElementById('audio').currentTime > 0.2")
+    ui.page.get_by_role("button", name="일시정지").click()
+    ui.page.wait_for_function("document.getElementById('audio').paused")
+    ui.page.locator("#timeline").focus()
+    ui.page.keyboard.press("Space")
+    ui.page.wait_for_function("!document.getElementById('audio').paused")
+    expect(ui.page.get_by_role("button", name="일시정지")).to_be_visible()
+
+
+def test_the_timeline_moves_the_playback(ui):
+    convert(ui.page)
+    ui.page.wait_for_function("document.getElementById('audio').duration === 12")
+    box = ui.page.locator("#timeline").bounding_box()
+    ui.page.mouse.click(box["x"] + box["width"] * 0.75, box["y"] + 5)
+    assert now(ui.page) == pytest.approx(9, abs=0.1)
+    expect(ui.page.locator("#now")).to_have_text("00:09")
+    slider = ui.page.get_by_role("slider", name="재생 위치")
+    slider.press("ArrowLeft")
+    assert now(ui.page) == pytest.approx(4, abs=0.1)
+    expect(slider).to_have_attribute("aria-valuetext", "00:04")
+    slider.press("End")
+    assert now(ui.page) == pytest.approx(12, abs=0.1)
+
+
+def test_speed_and_sound_can_be_changed(ui):
+    convert(ui.page)
+    ui.page.click("#speed")
+    expect(ui.page.locator("#speed")).to_have_text("1.25배")
+    ui.page.get_by_role("button", name="소리 끄기").click()
+    assert ui.page.evaluate("[audio.playbackRate, audio.muted]") == [1.25, True]
+    convert(ui.page)  # 다음 녹음도 고른 빠르기로 듣는다
+    ui.page.wait_for_function("audio.duration === 12")
+    assert ui.page.evaluate("audio.playbackRate") == 1.25
+
+
+def test_a_recording_that_is_gone_cannot_be_played(ui):
+    convert(ui.page)
+    ui.app.file_audio_kept.clear()
+    ui.page.reload()
+    shows_names(ui.page, "상담원", "고객")
+    expect(ui.page.locator("#play")).to_be_disabled()
+
+
+# ---------------------------------------------------------------- 마이크
+
+
+def record(page):
+    page.click("#rec")
+    expect(page.locator("#liveTitle")).to_have_text("녹음 중")
+    expect(page.locator("#liveLines .utt").first).to_contain_text("회의를 시작하겠습니다.", timeout=15000)
+
+
+def test_a_microphone_recording_becomes_a_result_that_can_be_saved(ui):
+    record(ui.page)
+    expect(ui.page.locator("#run")).to_be_hidden()  # 녹음하는 동안에는 녹음 끝내기만 남는다
+    expect(ui.page.locator("#setupToggle")).to_be_hidden()
+    ui.page.get_by_role("button", name="녹음 끝내기").click()
+    shows_names(ui.page, "상담원", "고객")
+    expect(ui.page.locator("#live")).to_be_hidden()
+    expect(ui.page.locator("#play")).to_be_enabled()
+    with ui.page.expect_download() as info:
+        ui.page.get_by_role("button", name="녹음 저장").click()
+    assert info.value.suggested_filename.startswith("마이크-") and info.value.suggested_filename.endswith(".wav")
+    convert(ui.page)
+    expect(ui.page.get_by_role("button", name="녹음 저장")).to_be_hidden()  # 파일은 이미 사용자가 가지고 있다
+
+
+def test_a_recording_stopped_before_its_speakers_can_be_converted_again(ui):
+    record(ui.page)
+    ui.pipeline.gate = threading.Event()
+    ui.page.get_by_role("button", name="녹음 끝내기").click()
+    expect(ui.page.locator("#progStage")).to_contain_text("화자 분리 중")
+    ui.page.click("#progStop")
+    expect(ui.page.locator("#liveTitle")).to_contain_text("화자 구분 없음")
+    expect(ui.page.locator("#liveLines")).to_contain_text("회의를 시작하겠습니다.")
+    ui.pipeline.gate = None
+    ui.page.click("#run")  # 설정이 저절로 열려 바로 다시 변환할 수 있다
+    shows_names(ui.page, "상담원", "고객")
 
 
 # ---------------------------------------------------------------- 새로 고침
@@ -252,6 +453,7 @@ def test_reload_during_a_conversion_goes_on_waiting(ui):
 
 def test_a_cleared_result_does_not_come_back(ui):
     convert(ui.page)
+    open_setup(ui.page)
     ui.page.click("#reset")
     expect(ui.page.locator("#empty")).to_be_visible()
     ui.page.reload()
@@ -381,6 +583,7 @@ def test_fixed_lines_survive_the_dictionary_switch_and_a_reload(ui):
     convert(ui.page)
     retype(ui.page, 3, "박하늘입니다.")
     shows_line(ui.page, 3, "고객", "박하늘입니다.")
+    open_setup(ui.page)
     ui.page.uncheck("#useTerms")
     shows_line(ui.page, 1, "고객", "의자 색이 다르게 왔어요.")
     shows_line(ui.page, 3, "고객", "박하늘입니다.")
@@ -452,7 +655,7 @@ def test_references_are_offered_only_when_the_server_was_started_for_them(ui, tm
     saved = (tmp_path / "calls" / "통화" / "reference.txt")
     assert "화자2: 박하늘입니다." in saved.read_text(encoding="utf-8").splitlines()
 
-    ui.page.click("#run") if ui.page.locator("#run").is_enabled() else convert(ui.page)
+    convert(ui.page)
     expect(ui.page.locator("#transcript")).to_contain_text("박하늘이요.")
     answers = iter(["dismiss", "accept"])
     ui.page.on("dialog", lambda d: getattr(d, next(answers))())

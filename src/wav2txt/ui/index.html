@@ -12,110 +12,177 @@
   } catch (_) {}
 </script>
 <style>
+  /* 이 화면이 답하는 질문: 이 녹음에서 누가 무슨 말을 했고, 무엇이 남았나.
+     - 변환하기 전에는 설정이, 끝난 뒤에는 대본(왼쪽)과 요약(오른쪽)이 화면을 차지한다. 설정은 '새 변환'으로 다시 연다
+     - 색은 화자에게만 쓴다. 단추는 먹색, 강조색은 초점·고른 것, 주황은 확인할 것, 빨강은 오류에만
+     - 설명 문장은 화면에 늘어놓지 않고 말풍선(data-tip)과 사용법 칸에 둔다. 남긴 문장: 모델이 쓴 글이라는 주의, 빈 화면 안내 */
   /* 색은 모두 light-dark(라이트, 다크)로 정의한다. color-scheme이 어느 쪽을 쓸지 정한다 */
   :root { color-scheme: light dark; }
   :root[data-theme="light"] { color-scheme: light; }
   :root[data-theme="dark"] { color-scheme: dark; }
   :root {
-    --bg: light-dark(#f6f7f9, #0f1216); --panel: light-dark(#ffffff, #171b21);
-    --line: light-dark(#e3e6eb, #2a313a); --line-strong: light-dark(#c3c9d2, #3d4652);
-    --text: light-dark(#1b1f24, #e6e9ee); --muted: light-dark(#66707c, #9aa4b1);
-    --input-bg: light-dark(#ffffff, #11151a); --hover-bg: light-dark(#eef1f5, #242b35);
-    --accent: light-dark(#2453d6, #7f9cff); --accent-weak: light-dark(#e8eefc, #1b2440);
-    --btn: light-dark(#2453d6, #3a5bd6); --btn-hover: light-dark(#1d44b3, #4a6ae6); --on-btn: #ffffff;
-    --spinner-track: light-dark(#c9d3f3, #2d3754); --current-bg: light-dark(#f7f9ff, #1a2134);
-    --now-bg: light-dark(#ffe58a, #6a5300); --now-text: light-dark(#1b1f24, #fff4c4);
-    --done-text: light-dark(#3b4350, #bcc4cf);
-    --danger: light-dark(#c62828, #ff7b7b); --ok: light-dark(#1b7f4b, #52c993); --warn: light-dark(#a15c00, #f0a848);
-    --ok-bg: light-dark(#eef8f2, #11271c); --ok-line: light-dark(#b7e0c8, #245a3e);
-    --warn-bg: light-dark(#fdf5e9, #2b2011); --warn-line: light-dark(#f0d6ae, #5e431c);
+    --bg: light-dark(#f7f7f5, #0b0b0d); --panel: light-dark(#ffffff, #141417);
+    --line: light-dark(rgb(0 0 0 / .085), rgb(255 255 255 / .09)); --line-strong: light-dark(rgb(0 0 0 / .17), rgb(255 255 255 / .2));
+    --text: light-dark(#17171a, #f3f3f5); --text-2: light-dark(#48484d, #c4c4ca); --muted: light-dark(#66666d, #94949d);
+    --input-bg: light-dark(#ffffff, #1b1b1f); --hover-bg: light-dark(#f1f1ef, #1f1f24);
+    --accent: light-dark(#3e63dd, #7b96ff); --accent-weak: light-dark(#eef2fd, #1a2036);
+    --btn: light-dark(#1f1f23, #f0f0f3); --btn-hover: light-dark(#3a3a41, #ffffff); --on-btn: light-dark(#ffffff, #17171a);
+    --spinner-track: light-dark(#d5d5d8, #3a3a41); --current-bg: light-dark(#f3f6fe, #1a1f30);
+    --now-bg: light-dark(#ffe58a, #6a5300); --now-text: light-dark(#17171a, #fff4c4);
+    --done-text: light-dark(#5a5a61, #a9a9b1);
+    --danger: light-dark(#c62828, #ff7b7b); --ok: light-dark(#1b7f4b, #52c993); --warn: light-dark(#955400, #f0a848);
+    --warn-bg: light-dark(#fdf3e3, #2b2011); --warn-line: light-dark(#f0d6ae, #5e431c);
     --err-bg: light-dark(#fdeeee, #2d1515); --err-line: light-dark(#f2c1c1, #602828);
+    --tip: light-dark(#1f2530, #2f394c);
     /* 화자 색: 다크에서는 어두운 배경 위 글자로도 읽히도록 밝게 */
-    --spk0: light-dark(#2453d6, #7f9cff); --spk1: light-dark(#d02a7c, #f272b0);
-    --spk2: light-dark(#118158, #45c890); --spk3: light-dark(#ad5c00, #f0a245);
-    --spk4: light-dark(#7a3fd1, #ae8af2); --spk5: light-dark(#0a7c92, #45c4dc);
-    --spk6: light-dark(#c62828, #ff7b7b); --spk7: light-dark(#597b12, #a5cc45);
-    --radius: 10px; --lane-label: 72px;  /* 타임라인 화자 이름 칸: '화자 미확인'이 잘리지 않는 너비 */
+    --spk0: light-dark(#2453d6, #7f9cff); --spk1: light-dark(#c92577, #f272b0);
+    --spk2: light-dark(#0f7d54, #45c890); --spk3: light-dark(#a65700, #f0a245);
+    --spk4: light-dark(#7a3fd1, #ae8af2); --spk5: light-dark(#0a768b, #45c4dc);
+    --spk6: light-dark(#c62828, #ff7b7b); --spk7: light-dark(#527210, #a5cc45);
+    --radius: 14px; --shadow: 0 1px 2px rgb(0 0 0 / .04), 0 1px 1px rgb(0 0 0 / .02); --pop: 0 12px 32px -8px rgb(0 0 0 / .22), 0 0 0 1px var(--line);
     font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+  .hidden { display: none !important; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---------- 그림 단추 (글자와 같은 색으로 칠한다) ---------- */
+  .i { flex: none; display: inline-block; width: 16px; height: 16px; background: currentColor; mask: var(--i) center / contain no-repeat; forced-color-adjust: none; }
+  .i.play { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 2.6v10.8a.6.6 0 0 0 .9.5l8.6-5.4a.6.6 0 0 0 0-1L5.4 2.1a.6.6 0 0 0-.9.5z'/%3E%3C/svg%3E"); }
+  .i.pause { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='3.5' y='2.5' width='3.2' height='11' rx='1'/%3E%3Crect x='9.3' y='2.5' width='3.2' height='11' rx='1'/%3E%3C/svg%3E"); }
+  .i.sound { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6v4h2.5L8 13V3L4.500 6z'/%3E%3Cpath d='M10.500 5.800a3 3 0 0 1 0 4.400M12.300 4a5.600 5.600 0 0 1 0 8'/%3E%3C/svg%3E"); }
+  .i.muted { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6v4h2.500L8 13V3L4.500 6zM11 6.300l3.400 3.400M14.400 6.300L11 9.700'/%3E%3C/svg%3E"); }
+  .i.save { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2.500v7.500M4.800 7L8 10.200 11.200 7M2.800 13.200h10.400'/%3E%3C/svg%3E"); }
+  .i.plus { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 3v10M3 8h10'/%3E%3C/svg%3E"); }
+  .i.lock { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.3' stroke-linejoin='round'%3E%3Crect x='3' y='7' width='10' height='6.500' rx='1.500'/%3E%3Cpath d='M5.200 7V5a2.800 2.800 0 0 1 5.600 0v2'/%3E%3C/svg%3E"); }
+  .i.pen { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.200' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 13l.700-2.900 7.100-7.100a1.200 1.200 0 0 1 1.700 0l.500.500a1.200 1.200 0 0 1 0 1.700L5.900 12.300zM9.800 4l2.200 2.200'/%3E%3C/svg%3E"); }
+
   header {
-    display: flex; align-items: center; gap: 12px; padding: 12px 24px;
+    display: flex; align-items: center; gap: 8px; padding: 9px max(24px, (100% - 1712px) / 2); min-height: 52px;  /* 넓은 창에서도 본문과 같은 줄에서 시작한다 */
     background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5;
   }
-  header h1 { font-size: 16px; margin: 0; font-weight: 700; }
-  .pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
-  .pill.ok { color: var(--ok); border-color: var(--ok-line); background: var(--ok-bg); }
+  header h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
+  header .spacer { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 2px 8px; border: 1px solid transparent; border-radius: 999px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .pill .i { width: 13px; height: 13px; }
+  /* 괜찮을 때는 조용히: 초록 점만 켜 둔다 */
+  .pill.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
   .pill.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
   .pill.err { color: var(--danger); border-color: var(--err-line); background: var(--err-bg); }
-  header .spacer { flex: 1; }
-  header .meta { color: var(--muted); font-size: 12px; }
-  header h1 { white-space: nowrap; }
-  header .theme { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; flex: none; }
-  header .theme select { width: auto; padding: 3px 6px; font-size: 12px; }
+  .pill .spinner { margin: 0; }
+  header .theme { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; flex: none; }
+  header .theme select { width: auto; padding: 4px 26px 4px 9px; font-size: 13px; }
+  header button, header a.hbtn { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
+  header a.hbtn { border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); color: var(--text); text-decoration: none; line-height: 1.5; }
+  header a.hbtn:hover { background: var(--hover-bg); }
+  #setupToggle { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; }
+  #setupToggle[aria-expanded="true"] .i { display: none; }
 
-  main { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 20px; padding: 20px 24px; max-width: 1400px; margin: 0 auto; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
-  .panel h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
-  aside { display: flex; flex-direction: column; gap: 16px; align-self: start; position: sticky; top: 72px; }
+  /* ---------- 배치: 시작(start) · 녹음 중(live) · 결과(result) ---------- */
+  main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin: 0 auto; padding: 16px 24px 24px; width: 100%; }
+  main[data-view="start"] { max-width: 948px; padding-top: clamp(16px, 7vh, 72px); }
+  main[data-view="live"] { max-width: 1028px; }
+  main[data-view="result"], main.with-setup { max-width: 1760px; }
+  main[data-view="result"]:not(.with-setup) > #setup { display: none; }
+  main[data-view="live"]:not(.with-setup) :is(#setup > :not(.source), .source > :not(.mic)) { display: none; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; min-width: 0; }
+  .panel h2 { font-size: 14px; margin: 0 0 12px; font-weight: 600; }
+  #setup { display: flex; flex-direction: column; gap: 16px; container-type: inline-size; min-width: 0; }
+  #resultPanel, #result, #live { min-width: 0; }
+  #result { display: grid; gap: 12px 16px; grid-template-columns: minmax(0, 1fr); }
 
+  /* ---------- 설정: 넓으면 가로로, '새 변환'으로 연 좁은 칸에서는 세로로 ---------- */
   .drop {
-    display: block; position: relative;
-    border: 1.5px dashed var(--line-strong); border-radius: var(--radius); padding: 22px 14px; text-align: center;
+    display: flex; flex-direction: column; justify-content: center; position: relative; min-height: 88px;
+    border: 1.5px dashed var(--line-strong); border-radius: 10px; padding: 16px 14px; text-align: center;
     color: var(--muted); cursor: pointer; transition: background .15s, border-color .15s;
   }
-  .drop:hover, .drop.over { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
-  .drop strong { display: block; color: var(--text); font-size: 14px; margin-bottom: 2px; word-break: break-all; }
+  .drop:hover, .drop.over { background: var(--accent-weak); border-color: var(--accent); }
+  .drop strong { display: block; color: var(--text); font-size: 15px; font-weight: 500; margin-bottom: 2px; word-break: break-all; }
+  .drop.chosen { border-style: solid; border-color: var(--line-strong); background: var(--hover-bg); }
   /* 파일 입력은 숨기지 않고 보이지만 않게 둔다: 탭 키로 닿고 Enter·Space로 파일 고르는 창이 열린다 */
   .drop input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
   .drop:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-  label.field { display: block; margin-bottom: 12px; }
-  label.field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .source, .options { display: grid; gap: 14px; }
+  .source h2, .options h2 { margin: 0; }
+  label.field { display: block; }
+  .field > span, .mic > span { display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
   select, input[type=number], input[type=text], input[type=search] {
-    width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; font: inherit; background: var(--input-bg); color: var(--text);
+    width: 100%; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 8px; font: inherit; background: var(--input-bg); color: var(--text);
   }
+  select {
+    appearance: none; padding-right: 28px; text-overflow: ellipsis; background-repeat: no-repeat; background-position: right 9px center; background-size: 12px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2388888f' stroke-width='1.500' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.500l3 3 3-3'/%3E%3C/svg%3E");
+  }
+  select:hover:not(:disabled) { background-color: var(--hover-bg); }
   .row { display: flex; gap: 8px; }
   .row > * { flex: 1; }
-  /* 켜고 끄는 칸 (용어 사전 적용). 꺼졌을 때 색은 배경과 3:1 넘게 벌어지는 글자색을 쓴다 */
+  /* 켜고 끄는 칸. 꺼졌을 때 색은 배경과 3:1 넘게 벌어지는 글자색을 쓴다 */
   .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
-  .switch input { appearance: none; flex: none; position: relative; width: 34px; height: 20px; margin: 0; border-radius: 999px; background: var(--muted); cursor: pointer; transition: background .15s; }
-  .switch input::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--panel); transition: transform .15s; }
-  .switch input:checked { background: var(--btn); }
-  .switch input:checked::before { background: var(--on-btn); transform: translateX(14px); }
+  .switch input { appearance: none; flex: none; position: relative; width: 30px; height: 18px; margin: 0; border-radius: 999px; background: var(--muted); cursor: pointer; transition: background .15s; }
+  .switch input::before { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel); transition: transform .15s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::before { transform: translateX(12px); }
   .switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .switch:has(input:disabled), .switch input:disabled { cursor: not-allowed; opacity: .6; }
   @media (forced-colors: active) { .switch input { appearance: auto; } }
-  .use-terms { margin: 2px 0 14px; }
-  .use-terms .hint { margin: 4px 0 0 42px; }
-  .hidden { display: none !important; }
+  .use-terms .hint { margin: 2px 0 0 38px; }
   button {
-    font: inherit; border-radius: 7px; border: 1px solid var(--line); background: var(--input-bg); color: var(--text);
-    padding: 7px 12px; cursor: pointer;
+    font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--input-bg); color: var(--text);
+    padding: 7px 12px; cursor: pointer; transition: background .12s;
   }
-  button:hover:not(:disabled) { border-color: var(--line-strong); }
-  button.primary { width: 100%; background: var(--btn); border-color: var(--btn); color: var(--on-btn); font-weight: 600; padding: 10px; }
-  button.primary:hover:not(:disabled) { background: var(--btn-hover); border-color: var(--btn-hover); }
-  button:disabled { opacity: .5; cursor: not-allowed; }
-  button.secondary { width: 100%; margin-top: 8px; }
-  .testsets { margin-top: 12px; }
-  .testsets label.field { margin-bottom: 6px; }
-  .hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  button:hover:not(:disabled) { background: var(--hover-bg); }
+  button.primary, button.go { background: var(--btn); border-color: var(--btn); color: var(--on-btn); font-weight: 500; }
+  button.primary:hover:not(:disabled), button.go:hover:not(:disabled) { background: var(--btn-hover); border-color: var(--btn-hover); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.secondary { width: 100%; }
+  button.plain { border-color: transparent; background: none; color: var(--text-2); }
+  button.plain:hover:not(:disabled) { background: var(--hover-bg); color: var(--text); }
+  button.icon { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; flex: none; }
+  button.info { width: 16px; height: 16px; padding: 0; border-radius: 50%; border-color: var(--line-strong); background: none; color: var(--muted); font-size: 11px; font-weight: 500; line-height: 14px; flex: none; }
+  .actions { display: flex; gap: 8px; }
+  .actions .primary { flex: 1; padding: 9px 16px; }
+  .hint { font-size: 13px; color: var(--muted); line-height: 1.5; }
+  button.rec { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  button.rec.on { border-color: var(--danger); color: var(--danger); }
+  .rec .dot { background: var(--danger); }
+  .rec.on .dot { animation: blink 1s steps(2, start) infinite; }
+  @keyframes blink { to { visibility: hidden; } }
+  .mic .hint { margin-top: 6px; }
+  .meter { height: 4px; background: var(--hover-bg); border-radius: 2px; margin-top: 8px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .1s; }
+  @container (min-width: 640px) {
+    .source { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 14px 20px; }
+    .source h2 { grid-column: 1 / -1; }
+    .drop { grid-row: 2 / span 2; min-height: 150px; }
+    .options { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 16px; align-items: start; }
+    .options h2 { grid-column: 1 / -1; }
+    .options > .row { grid-column: 2; }
+    .use-terms { grid-column: 1 / 3; }
+    .actions { grid-column: 3; align-self: end; }
+  }
+  /* 녹음 중: 끝내기 단추와 소리 크기만 한 줄로 남긴다 */
+  main[data-view="live"]:not(.with-setup) .source { display: block; }
+  main[data-view="live"]:not(.with-setup) .mic { display: flex; align-items: center; gap: 16px; }
+  main[data-view="live"]:not(.with-setup) .mic > :is(span, .hint) { display: none; }
+  main[data-view="live"]:not(.with-setup) button.rec { width: auto; padding: 8px 18px; }
+  main[data-view="live"]:not(.with-setup) .meter { flex: 1; margin: 0; height: 6px; }
 
-  /* 알림 줄: 결과 칸 맨 위. 옵션 아래에 두면 노트북 화면에서 오류가 화면 밖에 떴다 */
-  .status { margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: var(--bg); font-size: 13px; color: var(--muted); }
+  /* ---------- 알림 줄: 화면 맨 위. 바뀐 것이 있을 때만 나온다 ---------- */
+  .status { padding: 9px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
   .status:empty { display: none; }
-  .status.err { color: var(--danger); background: var(--err-bg); border: 1px solid var(--err-line); white-space: pre-wrap; }
+  .status.err { color: var(--danger); background: var(--err-bg); border-color: var(--err-line); white-space: pre-wrap; }
   .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--spinner-track); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
   /* 변환 진행 창: 화면 가운데. 변환 중에는 다른 조작이 막혀 있으므로 뒤를 흐리게 덮는다 */
   .overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: rgb(0 0 0 / .35); }
-  .prog-card { width: min(440px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 22px 18px; box-shadow: 0 12px 40px rgb(0 0 0 / .25); }
+  .prog-card { width: min(440px, 100%); background: var(--panel); border-radius: var(--radius); padding: 22px 22px 18px; box-shadow: var(--pop); }
   .prog-head { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+  .prog-head strong { font-weight: 600; }
   .prog-head .spinner { width: 16px; height: 16px; margin: 0; }
-  .prog-file { margin-top: 4px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prog-file { margin-top: 4px; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .steps { display: flex; gap: 4px; list-style: none; margin: 16px 0 12px; padding: 0; }
   .steps li { flex: 1; text-align: center; font-size: 12px; color: var(--muted); padding-top: 6px; border-top: 3px solid var(--line); }
   .steps li.done { color: var(--text); border-top-color: var(--accent); }
@@ -125,123 +192,153 @@
   .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
   .bar.unknown > div { width: 30%; position: absolute; animation: slide 1.2s ease-in-out infinite; }
   @keyframes slide { from { left: -30%; } to { left: 100%; } }
-  .prog-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .prog-meta { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .prog-card button.secondary { margin-top: 14px; }
-  .prog-card .hint { margin: 6px 0 0; text-align: center; }
+  .prog-card .hint { margin: 8px 0 0; text-align: center; font-size: 12px; }
 
-  .empty { text-align: center; color: var(--muted); padding: 80px 20px; }
-  .empty p { margin: 4px 0; }
+  .empty { text-align: center; color: var(--muted); padding: 4px 20px 0; font-size: 13px; }
+  .empty p { margin: 0; }
+  .empty a { color: var(--accent); white-space: nowrap; }
 
-  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; margin-bottom: 16px; }
-  .stat { background: var(--bg); border-radius: 8px; padding: 10px 12px; }
-  .stat .k { font-size: 12px; color: var(--muted); }
-  .stat .v { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .stat .s { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  /* ---------- 결과 머리: 녹음 이름과 숫자. 한 줄로 두어 대본에 자리를 준다 ---------- */
+  .facts { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 20px; padding: 0 2px; min-width: 0; }
+  .facts h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; outline: none; }
+  .stats { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; font-size: 13px; }
+  .stat { display: flex; gap: 5px; white-space: nowrap; border-radius: 4px; }
+  .stat dt { color: var(--muted); }
+  .stat dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+  .stat .chip { margin: -3px 0 -3px 6px; }
+  .stat.time { color: var(--muted); }
+  .stat.time dd { color: var(--text-2); }
+  .stat.first { padding-left: 14px; border-left: 1px solid var(--line-strong); }
 
-  /* 요약: 대본 전체를 읽고 쓴 글이라 재생 막대·대본보다 위에 둔다 */
-  .summary { margin-bottom: 16px; padding: 10px 12px; border-radius: 8px; background: var(--bg); }
-  .summary-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-  .summary-head h3 { margin: 0; font-size: 14px; }
-  .summary-head .state { flex: 1 1 180px; min-width: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-  .summary-head .state.err { color: var(--danger); }
-  .summary-head select { width: auto; max-width: 240px; padding: 5px 8px; font-size: 13px; }
-  .summary-head button { padding: 5px 12px; font-size: 13px; }
-  .summary-head button.go { background: var(--btn); border-color: var(--btn); color: var(--on-btn); }
-  .summary-head button.go:hover:not(:disabled) { background: var(--btn-hover); border-color: var(--btn-hover); }
-  .summary-text { max-height: min(46vh, 440px); overflow-y: auto; margin-top: 10px; padding: 10px 12px 0 0; border-top: 1px solid var(--line); font-size: 15px; line-height: 1.7; }
-  .summary-text h4 { margin: 12px 0 2px; font-size: 13px; color: var(--accent); }
-  .summary-text h4:first-child { margin-top: 0; }
-  .summary-text p { margin: 0; }
-  .summary-text ul { margin: 0; padding-left: 20px; }
-  .summary-text mark { padding: 0 2px; border-radius: 2px; background: var(--warn-bg); color: var(--warn); text-decoration: underline wavy; text-decoration-thickness: 1px; text-underline-offset: 4px; }
-  .summary-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 10px; }
-  .summary-foot .hint { flex: 1 1 220px; }
-  .summary-foot button { padding: 5px 12px; font-size: 13px; }
+  /* ---------- 재생과 화자별 타임라인 ---------- */
+  .player { padding: 12px 16px 10px; }
+  .controls { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .controls .spacer { flex: 1; }
+  #play { width: 36px; height: 36px; border-radius: 50%; }
+  .clock { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .clock b { font-size: 15px; font-weight: 500; color: var(--text); }
+  #speed { min-width: 52px; height: 32px; padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .volume { display: flex; align-items: center; gap: 2px; }
+  .volume input { width: 72px; accent-color: var(--muted); }
+  .chip.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line-strong); background: none; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+  .timeline { --lane: 22px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; max-height: 158px; overflow-y: auto; scrollbar-width: thin; }
+  .legend { display: grid; grid-auto-rows: var(--lane); row-gap: 4px; align-content: start; min-width: 64px; max-width: 168px; }
+  .legend button.spk { display: flex; align-items: center; gap: 6px; min-width: 0; height: var(--lane); margin-left: -6px; padding: 0 6px; font-size: 13px; border-color: transparent; background: none; border-radius: 6px; }
+  .legend button.spk > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .legend button.spk:hover { background: var(--hover-bg); }
+  .legend input.spk-edit { width: 100%; min-width: 110px; height: var(--lane); padding: 0 6px; font-size: 13px; border: 1px solid var(--accent); border-radius: 6px; }
+  .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .tracks { position: relative; cursor: pointer; user-select: none; touch-action: pan-y; border-radius: 4px; }
+  .track { position: relative; height: var(--lane); margin-bottom: 4px; background: var(--hover-bg); border-radius: 5px; overflow: hidden; }
+  .seg { position: absolute; top: 3px; bottom: 3px; min-width: 2px; border-radius: 3px; }
+  .playhead { position: absolute; top: 0; bottom: 18px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); pointer-events: none; left: 0; will-change: transform; z-index: 1; }
+  .axis { position: sticky; bottom: 0; height: 18px; background: var(--panel); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .axis span { position: absolute; transform: translateX(-50%); }
+  .axis span:first-child { transform: none; }
 
-  .player { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-  .player audio { flex: 1; height: 36px; }
-
-  .timeline { position: relative; margin-bottom: 16px; user-select: none; }
-  .lane { display: flex; align-items: center; height: 22px; margin-bottom: 4px; }
-  .lane .name { width: var(--lane-label); font-size: 12px; color: var(--muted); flex: none; }
-  .lane .track { position: relative; flex: 1; height: 100%; background: var(--bg); border-radius: 4px; cursor: pointer; overflow: hidden; }
-  .seg { position: absolute; top: 3px; bottom: 3px; min-width: 2px; border-radius: 2px; opacity: .85; }
-  .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); pointer-events: none; left: 0; margin-left: var(--lane-label); will-change: transform; }
-  .axis { display: flex; justify-content: space-between; margin-left: var(--lane-label); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-
-  .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
-  .toolbar .spacer { flex: 1; }
-  #rolesHint { margin: -2px 0 10px; }
-  .toolbar label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 4px; cursor: pointer; }
-  .legend { display: flex; gap: 10px; flex-wrap: wrap; }
-  .legend span { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-  .legend button.spk { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; padding: 1px 6px; border: 1px dashed transparent; background: none; }
-  .legend button.spk:hover { border-color: var(--line-strong); }
-  .legend input.spk-edit { width: 120px; padding: 2px 6px; font-size: 13px; border: 1px solid var(--accent); border-radius: 6px; background: var(--input-bg); color: var(--text); }
-  .lane .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 4px; }
-
-  .transcript { max-height: calc(100vh - 380px); min-height: 240px; overflow-y: auto; border-top: 1px solid var(--line); }
-  .utt { display: grid; grid-template-columns: 76px 64px minmax(0, 1fr) auto; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
-  .utt.current { background: var(--current-bg); border-left-color: var(--accent); }
-  .utt .time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; padding-top: 2px; }
+  /* ---------- 대본 ---------- */
+  .script { display: flex; flex-direction: column; padding: 10px 6px 6px; }
+  .script-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 0 8px 8px 10px; }
+  .script-head .spacer { flex: 1; }
+  .script-head button { padding: 5px 11px; font-size: 13px; }
+  .script-head .switch { font-size: 13px; color: var(--text-2); margin-right: 6px; }
+  .tabs { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--hover-bg); }
+  .tabs button { border: 0; background: none; color: var(--text-2); padding: 3px 14px; border-radius: 7px; }
+  .tabs button[aria-pressed="true"] { background: var(--panel); color: var(--text); font-weight: 500; box-shadow: var(--shadow), 0 0 0 1px var(--line); }
+  .usage { position: relative; }
+  .usage summary { display: flex; align-items: center; list-style: none; cursor: pointer; padding: 5px 11px; font-size: 13px; color: var(--text-2); border-radius: 8px; }
+  .usage summary::-webkit-details-marker { display: none; }
+  .usage summary:hover, .usage[open] summary { background: var(--hover-bg); color: var(--text); }
+  .usage dl { position: absolute; left: 0; top: calc(100% + 6px); z-index: 4; width: min(360px, calc(100vw - 48px)); margin: 0; padding: 14px 16px; border-radius: 12px; background: var(--panel); box-shadow: var(--pop); font-size: 13px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 14px; }
+  .usage dt { color: var(--text); font-weight: 500; white-space: nowrap; }
+  .usage dd { margin: 0; color: var(--muted); }
+  .transcript, pre.txt { flex: 1; min-height: 240px; max-height: 70vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .utt { display: grid; grid-template-columns: 46px 82px minmax(0, 1fr) auto; gap: 4px 10px; padding: 5px 6px 5px 10px; border-radius: 8px; }
+  .long .utt { grid-template-columns: 58px 82px minmax(0, 1fr) auto; }  /* 한 시간이 넘는 녹음: 1:02:03 */
+  .utt:hover { background: var(--hover-bg); }
+  .utt.current { background: var(--current-bg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent); }
+  .utt .time { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; padding-top: 3px; }
   .utt .time:hover { color: var(--accent); text-decoration: underline; }
   .utt:focus { outline: none; }
-  .utt .who { font-size: 13px; font-weight: 700; padding: 1px 4px; margin: 0 -5px; border: 1px dashed transparent; background: none; text-align: left; align-self: start; overflow-wrap: anywhere; }
-  .utt .who:hover { border-color: var(--line-strong); }
-  .utt .who-pick { font-size: 13px; align-self: start; min-width: 0; padding: 2px; }
-  .utt .fix { font-size: 12px; font-weight: 400; color: var(--muted); padding: 2px 6px; border-color: transparent; background: none; align-self: start; white-space: nowrap; }
-  .utt .fix:hover { color: var(--accent); border-color: var(--line-strong); }
-  .utt.fixed .fix { color: var(--accent); }
+  .utt .who { font-size: 13px; font-weight: 600; color: var(--who); padding: 2px 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: none; text-align: left; align-self: start; overflow-wrap: anywhere; }
+  .utt.same .who { font-weight: 400; color: var(--muted); }  /* 앞줄과 같은 사람 */
+  .utt .who:hover { background: var(--panel); box-shadow: 0 0 0 1px var(--line-strong); }
+  .utt .who-pick { font-size: 13px; align-self: start; min-width: 0; padding: 1px 4px; background-image: none; }
+  .utt .fix { display: inline-grid; place-items: center; min-width: 28px; height: 26px; padding: 0 6px; font-size: 12px; color: var(--muted); border-color: transparent; background: none; align-self: start; white-space: nowrap; }
+  .utt .fix .i { opacity: .45; }
+  .utt:hover .fix .i, .utt .fix:focus-visible .i { opacity: 1; }
+  .utt .fix:hover { color: var(--text); background: var(--panel); box-shadow: 0 0 0 1px var(--line-strong); }
+  .utt.fixed .fix { color: var(--accent); background: var(--accent-weak); height: 22px; margin-top: 2px; }
   .utt .gone { color: var(--muted); font-size: 13px; }
   .fixer { grid-column: 3 / -1; }
-  .fixer textarea { width: 100%; font: inherit; font-size: 15px; line-height: 1.7; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 6px; background: var(--input-bg); color: var(--text); resize: vertical; field-sizing: content; }
+  .fixer textarea { width: 100%; font: inherit; font-size: 15px; line-height: 1.6; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--input-bg); color: var(--text); resize: vertical; field-sizing: content; }
   .fixer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
-  .fixer-foot button { font-size: 12px; padding: 4px 10px; }
-  .fixer-foot .hint { flex: 1 1 220px; margin: 0; }
-  .fixer-foot [role="alert"] { color: var(--danger); font-size: 12px; flex-basis: 100%; }
-  .utt .text { font-size: 15px; line-height: 1.7; }
-  .utt .overlap { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; cursor: help; display: inline-block; max-width: 100%; overflow-wrap: anywhere; line-height: 1.5; }
+  .fixer-foot button { font-size: 13px; padding: 4px 11px; }
+  .fixer-foot .hint { flex: 1 1 220px; margin: 0; font-size: 12px; }
+  .fixer-foot [role="alert"] { color: var(--danger); font-size: 13px; flex-basis: 100%; }
+  .utt .text { font-size: 15px; line-height: 1.65; max-width: 62em; }
+  .utt .text, .summary, .hint, .tip-pop, .usage dd { word-break: keep-all; overflow-wrap: anywhere; }  /* 한국어는 낱말 사이에서 줄을 바꾼다 */
+  .utt .overlap { font-size: 12px; color: var(--muted); border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 8px; cursor: help; display: inline-block; max-width: 100%; overflow-wrap: anywhere; line-height: 1.6; }
   .w { cursor: pointer; border-radius: 3px; padding: 0 1px; }
-  .w:hover { background: var(--hover-bg); }
-  .w.now { background: var(--now-bg); color: var(--now-text); }
+  .w:hover { background: var(--now-bg); color: var(--now-text); }
   .w.done { color: var(--done-text); }
+  .w.now { background: var(--now-bg); color: var(--now-text); }
+  .none { text-align: center; color: var(--muted); padding: 60px 20px; }
+  pre.txt { padding: 6px 12px; white-space: pre-wrap; font: inherit; line-height: 1.7; margin: 0; }
+  .kbd { font-size: 12px; border: 1px solid var(--line-strong); border-radius: 5px; padding: 0 5px; color: var(--text-2); white-space: nowrap; }
 
-  pre.txt { background: var(--bg); padding: 12px; border-radius: 8px; white-space: pre-wrap; font-size: 13px; max-height: 360px; overflow: auto; margin: 0; }
-  details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 12px 0 8px; }
-  .mic { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
-  .mic > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-  button.rec { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; }
-  button.rec.on { border-color: var(--danger); color: var(--danger); }
-  .rec .dot { background: var(--danger); }
-  .rec.on .dot { animation: blink 1s steps(2, start) infinite; }
-  @keyframes blink { to { visibility: hidden; } }
-  .hint.tip { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--warn-bg); border: 1px solid var(--warn-line); }
-  .hint.tip strong { color: var(--warn); font-weight: 600; }
-  .meter { height: 4px; background: var(--bg); border-radius: 2px; margin-top: 8px; overflow: hidden; }
-  .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .1s; }
-  .live-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-  .live-head strong { font-size: 15px; }
-  .live-lines { max-height: calc(100vh - 220px); min-height: 240px; overflow-y: auto; border-top: 1px solid var(--line); }
-  .live-lines .utt { grid-template-columns: 76px 1fr; }
-  .live-lines .wait { color: var(--muted); padding: 10px 6px; font-size: 13px; }
-  .kbd { font-size: 11px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
+  /* ---------- 요약 ---------- */
+  .summary { display: flex; flex-direction: column; align-self: start; padding: 12px 16px 14px; }
+  .summary-head { display: flex; align-items: center; gap: 6px; }
+  .summary-head h2 { flex: 1; margin: 0; white-space: nowrap; }
+  .summary-head select { width: auto; min-width: 0; max-width: 190px; padding: 5px 24px 5px 8px; font-size: 13px; border-color: transparent; background-color: transparent; color: var(--text-2); }
+  .summary-head button { padding: 5px 12px; font-size: 13px; white-space: nowrap; }
+  .summary .state { margin-top: 4px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .summary .state.warn { color: var(--warn); }
+  .summary .state.err { color: var(--danger); }
+  .summary-text { max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 12px -6px 0 0; padding-right: 6px; font-size: 14px; line-height: 1.65; }
+  .summary-text.stale { opacity: .7; }
+  .summary-text .sec + .sec { margin-top: 14px; }
+  .summary-text h3 { margin: 0 0 3px; font-size: 13px; font-weight: 500; color: var(--muted); }
+  .summary-text p { margin: 0; }
+  .summary-text ul { margin: 0; padding: 0; list-style: none; }
+  .summary-text li { position: relative; padding-left: 14px; margin-top: 3px; }
+  .summary-text li::before { content: ""; position: absolute; left: 2px; top: .72em; width: 4px; height: 4px; border-radius: 50%; background: var(--muted); }
+  /* 남은 약속·할 일: 요약에서 다음에 움직여야 하는 것이라 이 칸만 바탕을 깐다 */
+  .summary-text .sec.todo { padding: 10px 12px 12px; border-radius: 10px; background: var(--accent-weak); }
+  .summary-text .sec.todo h3 { color: var(--text); font-weight: 600; }
+  .summary-text .sec.todo li::before { background: var(--accent); }
+  .summary-text mark { padding: 0 3px; border-radius: 4px; background: var(--warn-bg); color: var(--warn); font-weight: 600; box-shadow: 0 0 0 1px var(--warn-line); text-decoration: underline wavy; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .summary-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .summary-foot .hint { flex: 1 0 100%; font-size: 12px; }
+  .summary-foot .hint.tip { color: var(--warn); }
+  .summary-foot button { flex: 1; padding: 5px 12px; font-size: 13px; white-space: nowrap; }
 
-  /* 용어 사전 관리 창 */
-  header button, header a.hbtn { padding: 3px 10px; font-size: 12px; white-space: nowrap; }
-  header a.hbtn { border: 1px solid var(--line); border-radius: 7px; background: var(--input-bg); color: var(--text); text-decoration: none; line-height: 1.5; }
-  header a.hbtn:hover { border-color: var(--line-strong); }
-  .empty a { color: var(--accent); }
-  dialog.terms { width: min(880px, calc(100vw - 32px)); height: min(780px, calc(100dvh - 48px)); max-height: none; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / .25); }
+  /* ---------- 마이크 받아쓰기 ---------- */
+  #live { display: flex; flex-direction: column; }
+  .live-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  .live-head h2 { margin: 0; }
+  .live-lines { flex: 1; max-height: calc(100vh - 240px); min-height: 240px; overflow-y: auto; margin: 0 -8px; }
+  .live-lines .utt { grid-template-columns: 46px minmax(0, 1fr); }
+  .live-lines .wait { color: var(--muted); padding: 8px 10px; font-size: 13px; }
+
+  /* ---------- 말풍선: 화면에 하나만 두고 가리킨 것 위로 옮긴다 ---------- */
+  .tip-pop { position: fixed; z-index: 30; left: 0; top: 0; max-width: min(320px, calc(100vw - 16px)); padding: 7px 11px; border-radius: 9px; background: var(--tip); color: #fff; font-size: 12px; line-height: 1.5; white-space: pre-line; pointer-events: none; box-shadow: 0 6px 20px rgb(0 0 0 / .22); font-variant-numeric: tabular-nums; }
+
+  /* ---------- 용어 사전 관리 창 ---------- */
+  dialog.terms { width: min(880px, calc(100vw - 32px)); height: min(780px, calc(100dvh - 48px)); max-height: none; padding: 0; border: 0; border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: var(--pop); }
   dialog.terms[open] { display: flex; flex-direction: column; }
   dialog.terms::backdrop { background: rgb(0 0 0 / .35); }
   .terms-head { padding: 18px 20px 12px; }
   .terms-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .terms-title h2 { margin: 0; font-size: 16px; }
+  .terms-title h2 { margin: 0; font-size: 16px; font-weight: 600; }
   .terms-title .switch { font-size: 13px; }
   .terms-head .lead { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
-  .terms-how summary { margin: 4px 0 0; font-size: 12px; width: fit-content; }
-  .terms-how ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; line-height: 1.7; color: var(--muted); }
+  .terms-how summary { cursor: pointer; color: var(--muted); margin: 4px 0 0; font-size: 13px; width: fit-content; }
+  .terms-how ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.7; color: var(--muted); }
   .terms-how .path { word-break: break-all; }
   .terms-tools { display: flex; gap: 8px; margin-top: 12px; }
   .terms-tools input { flex: 1; min-width: 0; }
@@ -252,16 +349,16 @@
   .terms-cols { overflow: hidden; padding: 6px 20px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
   .terms-cols span:last-child { text-align: right; }
   .terms-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 20px 12px; min-height: 0; flex: 1; }
-  .term-section { position: sticky; top: 0; z-index: 1; margin: 0 -20px; padding: 12px 20px 5px; background: var(--panel); font-size: 13px; font-weight: 600; color: var(--accent); }
+  .term-section { position: sticky; top: 0; z-index: 1; margin: 0 -20px; padding: 12px 20px 5px; background: var(--panel); font-size: 13px; font-weight: 600; color: var(--text-2); }
   .term-row.item { margin: 0 -8px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
   .term-row.item.editing { padding-top: 8px; padding-bottom: 8px; background: var(--current-bg); }
   .term-row.item:not(.editing, .deleted):hover { background: var(--hover-bg); }
   .term-row:not(.editing, .deleted) > :is(.canonical, .variants) { cursor: pointer; }
-  .term-row div.canonical { font-weight: 600; padding-top: 2px; overflow-wrap: anywhere; }
+  .term-row div.canonical { font-weight: 500; padding-top: 2px; overflow-wrap: anywhere; }
   .term-row div.variants { display: flex; flex-wrap: wrap; gap: 4px; }
   .term-row .form { padding: 1px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 13px; overflow-wrap: anywhere; }
   .term-row mark { background: var(--now-bg); color: var(--now-text); border-radius: 2px; }
-  .term-row textarea { width: 100%; min-height: 37px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; font: inherit; background: var(--input-bg); color: var(--text); resize: none; overflow: hidden; }
+  .term-row textarea { width: 100%; min-height: 37px; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 8px; font: inherit; background: var(--input-bg); color: var(--text); resize: none; overflow: hidden; }
   .term-row [aria-invalid="true"] { border-color: var(--danger); }
   .term-row .acts { display: flex; justify-content: flex-end; gap: 2px; }
   .term-row .acts button { padding: 2px 8px; font-size: 12px; border-color: transparent; background: none; color: var(--muted); white-space: nowrap; }
@@ -272,22 +369,52 @@
   .term-row .note { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
   .term-row .note:empty { display: none; }
   .term-row .note.err { color: var(--danger); }
-  .terms-body .none { color: var(--muted); padding: 40px 0; text-align: center; font-size: 13px; }
+  .terms-body .none { padding: 40px 0; font-size: 13px; }
   .terms-body .more { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0 6px; color: var(--muted); font-size: 13px; }
   .terms-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
   .terms-foot .msg { flex: 1; font-size: 13px; color: var(--muted); }
   .terms-foot .msg.err { color: var(--danger); }
   .terms-foot button { white-space: nowrap; }
-  .terms-foot button.primary { width: auto; padding: 7px 18px; }
-  .add-term { position: absolute; z-index: 15; background: var(--btn); border-color: var(--btn); color: var(--on-btn); font-size: 12px; padding: 5px 10px; box-shadow: 0 4px 14px rgb(0 0 0 / .25); }
+  .terms-foot button.primary { padding: 7px 18px; }
+  .add-term { position: absolute; z-index: 15; background: var(--btn); border-color: var(--btn); color: var(--on-btn); font-size: 13px; padding: 5px 11px; box-shadow: 0 4px 14px rgb(0 0 0 / .25); }
+  .add-term:hover:not(:disabled) { background: var(--btn-hover); }
 
-  /* 좁은 화면: 한 줄 배치. 다른 규칙보다 뒤에 두어야 적용된다 */
-  @media (max-width: 900px) {
-    header { flex-wrap: wrap; padding: 10px 16px; row-gap: 6px; }
-    header .meta { order: 10; flex-basis: 100%; }
-    main { grid-template-columns: minmax(0, 1fr); padding: 16px; }
-    aside { position: static; }
-    .transcript { max-height: 70vh; }  /* 대본만 따로 넘긴다: 긴 녹음에서 페이지가 끝없이 길어져 재생 막대를 잃지 않게 */
+  /* ---------- 넓은 창: 재생·대본과 요약을 한 화면에 두고 대본과 요약만 각자 넘긴다 ---------- */
+  @media (min-width: 1100px) {
+    main.with-setup:not([data-view="start"]) { grid-template-columns: 300px minmax(0, 1fr); }
+    main > .status { grid-column: 1 / -1; }
+    #result { grid-template-columns: minmax(0, 1fr) clamp(350px, 30%, 500px); grid-template-rows: auto auto minmax(0, 1fr); }
+    #result:has(#summaryBox.hidden) { grid-template-columns: minmax(0, 1fr); }
+    .facts { grid-column: 1 / -1; }
+    .player { grid-area: 2 / 1; }
+    .script { grid-area: 3 / 1; }
+    .summary { grid-area: 2 / 2 / span 2; max-height: 100%; }
+    .summary-text { max-height: none; min-height: 0; }
+  }
+  @media (min-width: 1100px) and (min-height: 600px) {
+    body:has(main:not([data-view="start"])) { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    main:not([data-view="start"]) { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); padding-bottom: 16px; }
+    main:not([data-view="start"]):has(> .status:not(:empty)) { grid-template-rows: auto minmax(0, 1fr); }
+    main[data-view="live"]:not(.with-setup) { grid-template-rows: auto minmax(0, 1fr); }
+    main[data-view="live"]:not(.with-setup):has(> .status:not(:empty)) { grid-template-rows: auto auto minmax(0, 1fr); }
+    main.with-setup > #setup { overflow-y: auto; scrollbar-width: thin; }
+    #resultPanel, #result, #live { height: 100%; min-height: 0; }
+    .script { min-height: 0; }
+    .transcript, pre.txt, .live-lines { min-height: 0; max-height: none; }
+  }
+  /* ---------- 좁은 창: 재생 칸을 위에 붙여 두고 요약, 대본 차례로 ---------- */
+  @media (max-width: 1099.98px) {
+    header { position: static; }
+    main { padding: 12px 16px 24px; }
+    #result { display: flex; flex-direction: column; }  /* 격자 칸 안에서는 sticky가 그 칸을 벗어나지 못한다 */
+    .player { position: sticky; top: 0; z-index: 3; }
+    .summary { align-self: stretch; }
+    .timeline { max-height: 100px; }
+    .transcript, pre.txt { max-height: none; overflow: visible; }  /* 페이지와 함께 넘긴다 */
+    .utt { scroll-margin: calc(var(--player, 150px) + 8px) 0 12px; }
+  }
+  @media (max-width: 760px) {
+    header { flex-wrap: wrap; padding: 8px 16px; row-gap: 6px; }
     .term-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
     .term-row .variants { grid-column: 1 / -1; grid-row: 2; }
     .term-row .acts { grid-column: 2; grid-row: 1; }
@@ -295,12 +422,21 @@
   }
   /* 휴대폰 너비: 시각과 화자 이름을 한 줄에 두고, 말한 내용은 그 아래 전체 너비로 */
   @media (max-width: 600px) {
-    .utt { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
-    .utt .text, .utt .fixer { grid-column: 1 / -1; }
-    .utt .time, .utt .who, .utt .who-pick, .utt .fix { align-self: center; padding-top: 0; }
-    .utt .who, .utt .who-pick { justify-self: start; }
+    main { padding: 12px 12px 20px; }
+    header { padding: 8px 12px; }
+    header .offline { display: none; }
+    .player { padding: 10px 12px 8px; }
+    .controls { gap: 6px; }
+    .volume input { display: none; }
+    .stat.first { padding-left: 0; border-left: 0; }
+    .utt { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; padding: 6px 8px 8px; }
+    .utt .text, .fixer { grid-column: 1 / -1; }
+    .utt :is(.time, .who, .who-pick, .fix) { align-self: center; padding-top: 0; }
+    .utt :is(.who, .who-pick) { justify-self: start; margin: 0; }
     .utt .fix { grid-column: 3; grid-row: 1; }
-    dialog.terms { width: 100vw; max-width: none; height: 100dvh; border: 0; border-radius: 0; }
+    .usage dl { left: -100px; }
+    main[data-view="start"] { padding-top: 12px; }
+    dialog.terms { width: 100vw; max-width: none; height: 100dvh; border-radius: 0; }
     .terms-tools { flex-wrap: wrap; }
     .terms-tools input { flex-basis: 100%; }
     .terms-tools select { flex: 1; max-width: none; min-width: 0; }
@@ -309,29 +445,34 @@
   @media (prefers-reduced-motion: reduce) {
     .spinner { animation: pulse 1.6s ease-in-out infinite; }
     .bar.unknown > div { animation: pulse 1.6s ease-in-out infinite; left: 0; width: 100%; }
-    .drop, .bar > div, .meter i, .switch input, .switch input::before { transition: none; }
+    .drop, button, .bar > div, .meter i, .switch input, .switch input::before { transition: none; }
   }
   @keyframes pulse { 50% { opacity: .35; } }
-  /* 손가락으로 누르는 화면: 위쪽 버튼과 화자 이름, 체크 칸을 누르기 쉬운 크기로 */
+  /* 손가락으로 누르는 화면: 자주 누르는 것을 누르기 쉬운 크기로. 소리 크기는 기기의 단추로 바꾼다 */
   @media (pointer: coarse) {
     header button, header a.hbtn, header .theme select { min-height: 36px; padding-top: 6px; padding-bottom: 6px; }
-    .legend button.spk { min-height: 36px; padding: 6px 8px; }
-    .utt .who, .utt .who-pick, .utt .fix, .fixer-foot button { min-height: 36px; }
-    .toolbar label, .switch, .summary button, .summary select { min-height: 36px; }
+    .timeline { --lane: 32px; max-height: 190px; }
+    .track { margin-block: 0 4px; }
+    .seg { top: 8px; bottom: 8px; }
+    .utt :is(.who, .who-pick, .fix), .fixer-foot button, .script-head button, .usage summary { min-height: 36px; }
+    .utt .fix { min-width: 36px; }
+    .utt .fix .i { opacity: .7; }
+    .switch, .summary button, .summary select { min-height: 36px; }
     .term-row .acts button { min-height: 36px; padding: 6px 10px; }
-    .toolbar input[type="checkbox"] { width: 20px; height: 20px; }
+    .volume { display: none; }
+    button.info { width: 24px; height: 24px; }
   }
 </style>
 </head>
 <body>
 <header>
   <h1>wav2txt 테스트</h1>
-  <span class="pill" id="modelPill" role="status">모델 확인 중</span>
-  <span class="pill ok" title="외부로 나가는 네트워크 연결이 차단된 상태로 실행됩니다">오프라인 모드</span>
+  <span class="pill" id="modelPill" role="status" tabindex="0">모델 확인 중</span>
+  <span class="pill offline" tabindex="0" data-tip="외부로 나가는 네트워크 연결을 막고 실행합니다. 녹음과 대본은 이 컴퓨터를 벗어나지 않습니다"><i class="i lock"></i>오프라인 모드</span>
   <span class="spacer"></span>
-  <span class="meta" id="metaInfo"></span>
-  <button id="termsOpen" class="hidden" title="받아쓰기가 자주 틀리는 회사명·업무 용어를 정해진 표기로 고칩니다">용어 사전</button>
-  <a class="hbtn" id="helpOpen" href="/help" target="_blank" rel="noopener" title="사용 순서와 화면 설명을 새 탭에서 엽니다">도움말</a>
+  <button id="setupToggle" class="hidden" aria-expanded="false" aria-controls="setup"><i class="i plus"></i><span id="setupLabel">새 변환</span></button>
+  <button id="termsOpen" class="hidden" data-tip="받아쓰기가 자주 틀리는 회사명·업무 용어를 정해진 표기로 고칩니다">용어 사전</button>
+  <a class="hbtn" id="helpOpen" href="/help" target="_blank" rel="noopener" data-tip="사용 순서와 화면 설명을 새 탭에서 엽니다">도움말</a>
   <label class="theme">테마
     <select id="theme" aria-label="화면 테마">
       <option value="system">시스템 설정</option>
@@ -341,33 +482,34 @@
   </label>
 </header>
 
-<main>
-  <aside>
-    <section class="panel">
-      <h2>1. 오디오 파일</h2>
+<main data-view="start">
+  <div class="status" id="status" role="status"></div>
+
+  <aside id="setup" aria-label="새 변환">
+    <section class="panel source">
+      <h2>녹음</h2>
       <label class="drop" id="drop">
         <input type="file" id="file" accept=".wav,audio/wav,audio/x-wav">
         <strong id="fileName">파일을 끌어다 놓거나 클릭해서 선택</strong>
         <span id="fileMeta">WAV 파일 (PCM 정수 또는 float)</span>
       </label>
+      <div class="mic" id="micBox">
+        <span>마이크로 바로 받아쓰기<button type="button" class="info" aria-label="마이크 받아쓰기 설명" data-tip="말이 잠깐 끊길 때마다 문장이 나오고, 화자는 녹음을 끝내면 붙습니다.
+옵션은 녹음을 시작할 때의 값을 씁니다.">?</button></span>
+        <button class="rec" id="rec" disabled><i class="dot"></i><span id="recLabel">녹음 시작</span></button>
+        <div class="meter hidden" id="meter"><i id="meterBar"></i></div>
+        <div class="hint hidden" id="micHint">이 주소에서는 브라우저가 마이크를 열지 않습니다. http://127.0.0.1 또는 localhost 주소로 열어 주세요.</div>
+      </div>
       <div class="testsets hidden" id="testsetBox">
-        <label class="field"><span>또는 시험 녹음에서 고르기</span>
+        <label class="field"><span>시험 녹음에서 고르기</span>
           <select id="testset"><option value="">선택 안 함</option></select>
         </label>
         <div class="hint hidden" id="testsetHint"></div>
       </div>
-      <div class="mic" id="micBox">
-        <span>또는 마이크로 녹음하며 바로 받아쓰기</span>
-        <button class="rec" id="rec" disabled><i class="dot"></i><span id="recLabel">녹음 시작</span></button>
-        <div class="meter hidden" id="meter"><i id="meterBar"></i></div>
-        <div class="hint" id="micHint">말이 잠깐 끊길 때마다 문장이 나옵니다. 화자는 녹음을 끝내면 붙습니다. 옵션은 녹음 시작 때 값을 씁니다.</div>
-        <div class="hint tip" id="micTip"><strong>1분 이하로 짧게 녹음한다면</strong> 아래 옵션의 화자 수를 "정확히 지정"으로 정하세요.
-          자동으로 두면 짧은 녹음에서는 화자를 실제보다 적게 찾기 쉽습니다.</div>
-      </div>
     </section>
 
-    <section class="panel">
-      <h2>2. 옵션</h2>
+    <section class="panel options">
+      <h2>옵션</h2>
       <label class="field"><span>언어</span>
         <select id="language">
           <option value="ko" selected>한국어 (ko)</option>
@@ -377,19 +519,13 @@
           <option value="zh">중국어 (zh)</option>
         </select>
       </label>
-      <label class="field"><span>화자 수</span>
+      <div class="field"><span><label for="speakerMode">화자 수</label><button type="button" class="info" aria-label="화자 수 고르는 방법" data-tip="말한 사람이 몇 명인지 알면 정확히 지정하세요. 결과가 더 정확합니다.
+1분 이하의 짧은 녹음은 자동으로 두면 실제보다 적게 찾기 쉽습니다.">?</button></span>
         <select id="speakerMode">
           <option value="auto" selected>자동으로 추정</option>
           <option value="exact">정확히 지정</option>
           <option value="range">범위 지정</option>
         </select>
-      </label>
-      <div class="row hidden" id="exactRow">
-        <label class="field"><span>화자 수</span><input type="number" id="numSpeakers" min="1" max="50" value="2"></label>
-      </div>
-      <div class="row hidden" id="rangeRow">
-        <label class="field"><span>최소</span><input type="number" id="minSpeakers" min="1" max="50" value="2"></label>
-        <label class="field"><span>최대</span><input type="number" id="maxSpeakers" min="1" max="50" value="4"></label>
       </div>
       <label class="field"><span>받아쓰기 방식</span>
         <select id="mode">
@@ -397,78 +533,105 @@
           <option value="clean">깔끔하게 ("음", "어" 제거)</option>
         </select>
       </label>
+      <div class="row hidden" id="exactRow">
+        <label class="field"><span>말한 사람 수</span><input type="number" id="numSpeakers" min="1" max="50" value="2"></label>
+      </div>
+      <div class="row hidden" id="rangeRow">
+        <label class="field"><span>최소</span><input type="number" id="minSpeakers" min="1" max="50" value="2"></label>
+        <label class="field"><span>최대</span><input type="number" id="maxSpeakers" min="1" max="50" value="4"></label>
+      </div>
       <div class="use-terms hidden" id="useTermsBox">
         <label class="switch"><input type="checkbox" role="switch" id="useTerms" aria-describedby="useTermsHint" checked>용어 사전 적용</label>
         <div class="hint" id="useTermsHint"></div>
       </div>
-      <button class="primary" id="run" disabled>변환 시작</button>
-      <button class="secondary" id="reset" title="파일, 옵션, 결과를 처음 상태로 되돌립니다">초기화</button>
+      <div class="actions">
+        <button class="primary" id="run" disabled>변환 시작</button>
+        <button class="plain" id="reset" data-tip="파일, 옵션, 결과를 처음 상태로 되돌립니다">초기화</button>
+      </div>
     </section>
   </aside>
 
-  <section class="panel" id="resultPanel">
-    <div class="status" id="status" role="status"></div>
+  <section id="resultPanel" aria-label="결과">
     <div class="empty" id="empty">
-      <p><strong>결과가 여기에 표시됩니다</strong></p>
-      <p>파일을 고르고 변환을 시작하세요. 대본의 단어나 시간을 누르면 그 위치부터 재생됩니다.</p>
-      <p>처음이라면 <a href="/help" target="_blank" rel="noopener">도움말</a>에서 사용 순서를 그림으로 볼 수 있습니다.</p>
+      <p>변환이 끝나면 화자별 대본과 요약이 여기에 나옵니다 · <a href="/help" target="_blank" rel="noopener">사용 순서 보기</a></p>
     </div>
 
-    <div class="hidden" id="live">
+    <div class="panel hidden" id="live">
       <div class="live-head">
-        <strong id="liveTitle">실시간 받아쓰기</strong>
-        <span class="pill" id="liveClock">00:00</span>
-        <span class="hint">화자 이름은 녹음을 끝낸 뒤 녹음 전체를 보고 붙습니다</span>
+        <h2 id="liveTitle">녹음 중</h2>
+        <span class="clock"><b id="liveClock">00:00</b></span>
       </div>
       <div class="live-lines" id="liveLines"></div>
     </div>
 
     <div class="hidden" id="result">
-      <div class="stats" id="stats"></div>
+      <div class="facts">
+        <h2 id="resultTitle" tabindex="-1"></h2>
+        <dl class="stats" id="stats"></dl>
+      </div>
 
-      <section class="summary hidden" id="summaryBox" aria-labelledby="summaryTitle">
+      <section class="panel player" aria-label="재생">
+        <audio id="audio" preload="auto"></audio>
+        <div class="controls">
+          <button class="primary icon" id="play" aria-label="재생"><i class="i play"></i></button>
+          <span class="clock"><b id="now">00:00</b> / <span id="length">00:00</span></span>
+          <button type="button" class="chip hidden" id="rolesHint" data-tip="고객센터 통화로 보여 상담원과 고객으로 표시했습니다. 틀렸으면 아래 이름을 눌러 바꾸세요. 지우면 원래 이름으로 돌아갑니다">이름 자동 추정</button>
+          <span class="spacer"></span>
+          <button class="plain icon hidden" id="saveSound" aria-label="녹음 저장" data-tip="마이크로 녹음한 소리를 WAV로 저장합니다"><i class="i save"></i></button>
+          <button class="plain" id="speed" aria-label="재생 속도 1배" data-tip="재생 속도">1배</button>
+          <span class="volume">
+            <button class="plain icon" id="mute" aria-label="소리 끄기" aria-pressed="false"><i class="i sound"></i></button>
+            <input type="range" id="volume" min="0" max="1" step="0.05" value="1" aria-label="소리 크기">
+          </span>
+        </div>
+        <div class="timeline">
+          <div class="legend" id="legend"></div>
+          <div class="tracks" id="timeline" role="slider" tabindex="0" aria-label="재생 위치" aria-valuemin="0"></div>
+        </div>
+      </section>
+
+      <section class="panel summary hidden" id="summaryBox" aria-labelledby="summaryTitle">
         <div class="summary-head">
-          <h3 id="summaryTitle">요약</h3>
-          <span class="state" id="summaryState"><span id="summaryNote" role="status"></span><span id="summaryClock"></span></span>
-          <select id="summaryModel" aria-label="요약에 쓸 모델" title="이 컴퓨터의 Ollama에 설치된 모델입니다"></select>
+          <h2 id="summaryTitle">요약</h2>
+          <select id="summaryModel" aria-label="요약에 쓸 모델" data-tip="이 컴퓨터의 Ollama에 설치된 모델입니다"></select>
           <button class="go" id="summaryRun">요약하기</button>
         </div>
-        <div class="summary-text hidden" id="summaryText"></div>
+        <div class="state" id="summaryState"><span id="summaryNote" role="status"></span><span id="summaryClock"></span></div>
+        <div class="summary-text hidden" id="summaryText" tabindex="0" aria-label="요약 내용"></div>
         <div class="summary-foot hidden" id="summaryFoot">
-          <span class="hint" id="summaryHint"></span>
+          <span class="hint" id="summaryHint">모델이 쓴 글이라 틀릴 수 있습니다. 숫자와 약속은 대본에서 확인하세요</span>
           <button id="summaryCopy">요약 복사</button>
           <button id="summaryDownload">요약 다운로드</button>
         </div>
       </section>
 
-      <div class="player">
-        <audio id="audio" controls preload="auto" aria-label="녹음 재생"></audio>
-      </div>
+      <section class="panel script" aria-label="대본">
+        <div class="script-head">
+          <div class="tabs" role="group" aria-label="보는 방법">
+            <button id="showLines" aria-pressed="true">대본</button>
+            <button id="showTxt" aria-pressed="false" data-tip="저장될 TXT를 그대로 봅니다">TXT</button>
+          </div>
+          <details class="usage" id="usage">
+            <summary>사용법</summary>
+            <dl>
+              <dt><span class="kbd">Space</span></dt><dd>재생 · 일시정지</dd>
+              <dt>단어나 시각</dt><dd>누르면 그 자리부터 재생</dd>
+              <dt>줄의 화자 이름</dt><dd>누르면 그 줄만 다른 화자로</dd>
+              <dt>줄 끝의 연필</dt><dd>글자 고치기, 줄 나누기</dd>
+              <dt>타임라인의 이름</dt><dd>누르면 이름 바꾸기. 두 화자에 같은 이름을 주면 TXT에서 한 사람으로 합칩니다</dd>
+              <dt id="termsTip" class="hidden">틀린 말 드래그</dt><dd id="termsTipText" class="hidden">용어 사전에 바로 추가</dd>
+            </dl>
+          </details>
+          <span class="spacer"></span>
+          <label class="switch" data-tip="재생하는 동안 지금 말하는 줄로 대본을 넘깁니다"><input type="checkbox" role="switch" id="follow" checked>따라가기</label>
+          <button id="copy">TXT 복사</button>
+          <button id="download">TXT 다운로드</button>
+          <button id="saveReference" class="hidden" data-tip="고친 대본과 녹음을 정확도를 잴 때 쓸 정답으로 이 컴퓨터에 저장합니다. 처음부터 끝까지 듣고 고친 뒤에 누르세요">정답 원고로 저장</button>
+        </div>
+        <div class="transcript" id="transcript"></div>
+        <pre class="txt hidden" id="txtPreview" tabindex="0" aria-label="저장될 TXT"></pre>
+      </section>
 
-      <div class="timeline" id="timeline"></div>
-
-      <div class="toolbar">
-        <div class="legend" id="legend"></div>
-        <span class="spacer"></span>
-        <label><input type="checkbox" id="follow" checked> 재생 위치 따라가기</label>
-        <button id="copy">TXT 복사</button>
-        <button id="download">TXT 다운로드</button>
-        <button id="saveReference" class="hidden" title="고친 대본과 녹음을 정확도를 잴 때 쓸 정답으로 이 컴퓨터에 저장합니다. 처음부터 끝까지 듣고 고친 뒤에 누르세요">정답 원고로 저장</button>
-      </div>
-      <div class="hint hidden" id="rolesHint">고객센터 통화로 보여 상담원과 고객으로 표시했습니다. 틀렸으면 이름을 눌러 바꾸세요. 지우면 원래 이름으로 돌아갑니다.</div>
-
-      <div class="transcript" id="transcript"></div>
-
-      <details>
-        <summary>저장될 TXT 미리보기</summary>
-        <pre class="txt" id="txtPreview"></pre>
-      </details>
-      <p class="meta" style="color:var(--muted);font-size:12px;margin:10px 0 0">
-        <span class="kbd">Space</span> 재생/일시정지 · 단어를 누르면 그 단어부터 재생 · 노란 강조는 모델이 계산한 단어 시간입니다<br>
-        <span id="termsTip" class="hidden">틀린 말을 드래그하면 용어 사전에 바로 추가할 수 있습니다<br></span>
-        대본 줄의 화자 이름을 누르면 그 줄만 다른 화자로 옮기고, "고치기"를 누르면 글자를 고칩니다<br>
-        범례의 화자 이름을 누르면 바꿀 수 있습니다(TXT에도 반영). 두 화자에 같은 이름을 주면 TXT에서 이어지는 줄이 한 사람으로 합쳐집니다
-      </p>
     </div>
   </section>
 </main>
@@ -487,6 +650,8 @@
 </div>
 
 <button class="add-term hidden" id="addTerm">용어 사전에 추가</button>
+
+<div class="tip-pop hidden" id="tip" role="tooltip"></div>
 
 <dialog class="terms" id="terms" aria-labelledby="termsTitle">
   <div class="terms-head">
@@ -535,6 +700,7 @@
     else document.documentElement.dataset.theme = t;
     try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
   });
+  const audio = $("audio");
   const state = { file: null, result: null, resultFile: null, resultUrl: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {}, jobId: null };
   // 마이크 녹음 상태 (아래 "마이크 실시간 받아쓰기")
   const live = { recording: false, id: null, ctx: null, stream: null, node: null, rate: 16000, pending: [], sent: 0, started: 0, clock: null, sender: null, lines: 0 };
@@ -560,6 +726,23 @@
     if (box.top < document.querySelector("header").offsetHeight || box.bottom > innerHeight) s.scrollIntoView({ block: "center" });
   };
   const escapeHtml = (t) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // ---------- 화면: 시작(start) · 녹음 중(live) · 결과(result) ----------
+  // 결과를 보는 동안 설정은 접어 두고 '새 변환'으로 연다
+  const page = document.querySelector("main");
+  function setView(view) {
+    page.dataset.view = view;
+    Object.entries({ empty: "start", live: "live", result: "result" }).forEach(([id, of]) => $(id).classList.toggle("hidden", of !== view));
+    openSetup(false);
+  }
+  function openSetup(open) {
+    page.classList.toggle("with-setup", open);
+    $("setupToggle").classList.toggle("hidden", page.dataset.view === "start" || live.recording);
+    $("setupToggle").setAttribute("aria-expanded", open);
+    $("setupLabel").textContent = open ? "설정 접기" : "새 변환";
+    if (open && $("setup").getBoundingClientRect().top < 0) scrollTo({ top: 0 });  // 좁은 화면에서는 결과 위에 펼쳐진다
+  }
+  $("setupToggle").addEventListener("click", () => openSetup(!page.classList.contains("with-setup")));
+
   const updateRun = () => {
     $("run").disabled = !(state.file && state.modelReady && !state.busy);
     $("reset").disabled = state.busy;  // 변환 중에는 결과를 기다려야 하므로 막는다
@@ -574,8 +757,8 @@
     try {
       const info = await (await fetch("/api/info")).json();
       const pill = $("modelPill");
-      const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`).join(" · ");
-      $("metaInfo").textContent = `장치 ${info.device}${rev ? " · " + rev : ""}`;
+      const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`);
+      pill.dataset.tip = [`장치 ${info.device}`, ...rev].join("\n");
       if (info.converter) {  // 서버가 afconvert(macOS)나 ffmpeg로 WAV 외 형식을 바꿀 수 있다
         $("file").accept = ".wav,.m4a,.mp3,.aac,.flac,.aif,.aiff,.caf,.mp4,audio/*";
         FILE_PROMPT.meta = "WAV · m4a(음성 메모) · mp3 · flac 등";
@@ -603,6 +786,7 @@
     state.file = file;
     $("fileName").textContent = file.name;
     $("fileMeta").textContent = fmtSize(file.size);
+    $("drop").classList.add("chosen");
     updateRun();
   }
   function clearFile() {
@@ -610,6 +794,7 @@
     $("file").value = "";
     $("fileName").textContent = FILE_PROMPT.name;
     $("fileMeta").textContent = FILE_PROMPT.meta;
+    $("drop").classList.remove("chosen");
     updateRun();
   }
   $("file").addEventListener("change", (e) => {
@@ -694,16 +879,13 @@
   function clearResult() {
     setStatus("");
     stopSummary(); Object.assign(summary, { text: "", source: "", note: "", failed: false }); drawSummary(); $("summaryBox").classList.add("hidden");
-    const a = $("audio");
-    a.pause(); a.removeAttribute("src"); a.load();
+    audio.pause(); audio.removeAttribute("src"); audio.load();
     if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
     state.resultFile = state.resultUrl = null;
     remember(null);
     state.result = null; state.jobId = null; draft = null; $("addTerm").classList.add("hidden"); state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
-    ["stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
-    $("result").classList.add("hidden");
-    $("live").classList.add("hidden");
-    $("empty").classList.remove("hidden");
+    ["resultTitle", "stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
+    setView("start");
   }
   $("reset").addEventListener("click", resetAll);
   const drop = $("drop");
@@ -812,7 +994,7 @@
     if ($("progress").classList.contains("hidden")) return;
     $("progress").classList.add("hidden");
     document.querySelectorAll("body > header, body > main").forEach((part) => (part.inert = false));
-    const back = prog.opener && prog.opener.isConnected && !prog.opener.disabled ? prog.opener : $("run");
+    const back = prog.opener && prog.opener.offsetParent && !prog.opener.disabled ? prog.opener : page.dataset.view === "result" ? $("resultTitle") : $("run");
     prog.opener = null; back.focus({ preventScroll: true });
   }
   // 서버 단계 문구 → 단계 번호와 진행률(0~1, 모르면 null)
@@ -890,14 +1072,13 @@
       if (job.status === "done") {
         const file = await getFile().catch(() => null);  // 녹음을 못 받아도 대본은 보여 준다
         const warnings = job.result.warnings;
-        if (warnings.length) setStatus(escapeHtml([`완료 · ${job.elapsed}초`, ...warnings].join("\n")), true);
-        else setStatus(`완료 · ${job.elapsed}초`);
+        setStatus(escapeHtml(warnings.join("\n")), true);
         state.jobId = id;
-        showResult(job.result, file, job.names);
+        showResult(job, file);
         return "done";
       }
       if (job.status === "error") throw new Error(job.error);
-      setStatus(`<span class="spinner"></span>${escapeHtml(job.stage)} · ${job.elapsed}초`);
+      setStatus("");  // 끊겼다가 다시 이어졌으면 그 알림을 지운다. 진행은 진행 창이 보여 준다
       showStage(job.stage);
       await new Promise((r) => setTimeout(r, 700));
     }
@@ -938,7 +1119,7 @@
     } finally {
       if (job.kind === "live" && done !== "done") {  // 화자를 붙이지 못한 녹음: 받아쓴 줄이 결과다
         $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음";
-        showLive(true);
+        setView("live"); openSetup(true);
         await loadSound().catch(() => {});
       }
       state.busy = false; updateRun();
@@ -961,16 +1142,12 @@
     let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
     return out;
   };
-  function showLive(on) {
-    $("live").classList.toggle("hidden", !on);
-    if (on) { $("empty").classList.add("hidden"); $("result").classList.add("hidden"); }
-  }
   function addLiveLines(lines) {
     const box = $("liveLines");
     box.querySelector(".wait")?.remove();
     lines.forEach((l) => {
       const row = el("div", "utt");
-      row.append(el("div", "time", `${fmt(l.start)} – ${fmt(l.end)}`), el("div", "text", l.text));
+      row.append(el("div", "time", fmt(l.start)), el("div", "text", l.text));
       box.append(row);
       live.lines++;
     });
@@ -1022,13 +1199,12 @@
     }
     clearTestset(); clearFile(); clearResult();
     $("liveLines").replaceChildren(el("div", "wait", "듣는 중…"));
-    $("liveTitle").textContent = "실시간 받아쓰기";
-    showLive(true);
+    $("liveTitle").textContent = "녹음 중"; $("liveClock").textContent = fmt(0);
     live.recording = true;
+    setView("live");
     $("rec").classList.add("on"); $("recLabel").textContent = "녹음 끝내기"; $("meter").classList.remove("hidden");
     live.started = performance.now();
     live.clock = setInterval(() => ($("liveClock").textContent = fmt((performance.now() - live.started) / 1000)), 500);
-    setStatus("녹음 중 · 말을 멈추면 문장이 나옵니다");
     live.sender = sendLoop();
     updateRun();
   }
@@ -1063,7 +1239,7 @@
       await new Promise((r) => setTimeout(r, SEND_EVERY_MS));
       try {
         await sendPending();
-        if (lost) setStatus("녹음 중 · 서버에 다시 연결했습니다");
+        if (lost) setStatus("서버에 다시 연결했습니다");
         lost = false;
       }
       catch (e) {
@@ -1117,10 +1293,9 @@
       let done = false;
       try { done = (await waitJob(job.id, loadRecording)) === "done"; }
       finally { if (!done) await loadRecording().catch(() => {}); }  // 취소·실패해도 녹음은 받아 둔다
-      if (done) showLive(false);
-      else $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음";  // 화자 붙이기만 취소: 받아쓴 줄은 그대로 보여 준다
+      if (!done) { $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음"; openSetup(true); }  // 화자 붙이기만 취소: 받아쓴 줄은 그대로 보여 준다
     } catch (e) {
-      $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음";
+      $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음"; openSetup(true);
       setStatus(escapeHtml(`녹음을 마치지 못했습니다: ${e.message || e}`), true);
     } finally {
       state.busy = false; updateRun();
@@ -1129,54 +1304,72 @@
   }
   $("rec").addEventListener("click", () => (live.recording ? stopRecording() : startRecording()));
   if (!micSupported()) {
-    $("micHint").textContent = "이 주소에서는 브라우저가 마이크를 열지 않습니다. http://127.0.0.1 또는 localhost 주소로 열어 주세요.";
-    $("micTip").classList.add("hidden");
+    $("micHint").classList.remove("hidden");
   }
 
   // ---------- 결과 표시 ----------
   const UNKNOWN_SPEAKER = "화자 미확인";  // 화자 분리가 실패했을 때 서버(pipeline.py)가 붙이는 이름
-  function showResult(r, file, names) {
+  function showResult(job, file) {
+    const r = job.result;
     state.result = r;
     // 결과의 녹음을 따로 들고 있는다. 결과를 보면서 다음 파일을 골라도 재생과 TXT 이름은 이 녹음 그대로다
     state.resultFile = file;
     state.resultUrl = file?.size ? URL.createObjectURL(file) : null;
-    state.names = { ...names }; draft = null;
-    $("empty").classList.add("hidden");
-    $("result").classList.remove("hidden");
-
-    const t = r.timings;
-    const sec = (x) => `${(x || 0).toFixed(1)}초`;
-    const share = (x) => (r.duration ? `녹음의 ${(((x || 0) / r.duration) * 100).toFixed(1)}%` : "");
-    const total = (t.transcribe || 0) + (t.diarize || 0);
-    const speed = (x) => (x >= 10 ? Math.round(x) : x.toFixed(1));
-    const pace = !total || !r.duration ? "" : r.duration >= total ? `녹음보다 ${speed(r.duration / total)}배 빠름` : `녹음의 ${speed(total / r.duration)}배 걸림`;
-    const stats = [
-      ["오디오 길이", fmt(r.duration)],
-      ["받아쓰기 (TXT 변환)", sec(t.transcribe), share(t.transcribe), "음성을 글자로 바꾸고 단어별 시간을 구한 시간"],
-      ["화자 분리", sec(t.diarize), share(t.diarize), "누가 언제 말했는지 구한 시간"],
-      ["처리 합계", sec(total), pace, "모델 불러오기 시간은 제외"],
-      ["화자", r.speakers.includes(UNKNOWN_SPEAKER) ? "구분 없음" : `${r.speakers.length}명`],
-      ["발화 / 단어", `${r.utterances.filter((u) => u.text).length} / ${r.word_count}`],
-    ];
-    const box = $("stats"); box.replaceChildren();
-    stats.forEach(([k, v, sub, title]) => {
-      const s = el("div", "stat");
-      s.append(el("div", "k", k), el("div", "v", v));
-      if (sub) s.append(el("div", "s", sub));
-      if (title) s.title = title;
-      box.append(s);
-    });
-
+    state.names = { ...job.names }; draft = null;
+    showTxt(false);
+    setView("result");
+    $("resultTitle").textContent = $("resultTitle").title = file?.name || job.filename;
+    $("length").textContent = fmt(r.duration);
+    $("transcript").classList.toggle("long", r.duration >= 3600);
+    $("play").disabled = !state.resultUrl;
+    $("saveSound").classList.toggle("hidden", job.kind !== "live" || !state.resultUrl);
     if (state.resultUrl) $("audio").src = state.resultUrl;
-
+    drawStats(r, job.options);
     renderSpeakers();
     $("summaryBox").classList.toggle("hidden", !summary.available || !r.utterances.length);
     loadSummaryModels();
-    // 좁은 화면에서는 결과 칸이 옵션 아래에 있다. 변환이 끝나면 결과가 보이게 올린다
-    const panel = $("resultPanel");
-    const top = panel.getBoundingClientRect().top, head = document.querySelector("header").offsetHeight;  // 머리줄은 위에 붙어 있다
-    if (top > innerHeight * 0.6) scrollTo({ top: top + scrollY - head - 12, behavior: calm.matches ? "auto" : "smooth" });
+    scrollTo({ top: 0 });
   }
+  const SHORT_SECONDS = 60;  // 이보다 짧은 녹음은 화자 수를 자동으로 두면 실제보다 적게 찾기 쉽다
+  function drawStats(r, options) {
+    const t = r.timings, total = (t.transcribe || 0) + (t.diarize || 0);
+    const sec = (x) => `${(x || 0).toFixed(1)}초`;
+    const share = (x) => (r.duration ? `\n녹음 길이의 ${(((x || 0) / r.duration) * 100).toFixed(1)}%` : "");
+    const speed = (x) => (x >= 10 ? Math.round(x) : x.toFixed(1));
+    const pace = !total || !r.duration ? "" : r.duration >= total ? `녹음보다 ${speed(r.duration / total)}배 빠름\n` : `녹음의 ${speed(total / r.duration)}배 걸림\n`;
+    const unknown = r.speakers.includes(UNKNOWN_SPEAKER);
+    const stats = [
+      ["화자", unknown ? "구분 없음" : `${r.speakers.length}명`],
+      ["발화", r.utterances.filter((u) => u.text).length.toLocaleString()],
+      ["단어", r.word_count.toLocaleString()],
+      ["받아쓰기", sec(t.transcribe), `음성을 글자로 바꾸고 단어별 시간을 구한 시간${share(t.transcribe)}`, "time first"],
+      ["화자 분리", sec(t.diarize), `누가 언제 말했는지 구한 시간${share(t.diarize)}`, "time"],
+      ["합계", sec(total), `${pace}모델 불러오기 시간은 제외`, "time"],
+    ];
+    $("stats").replaceChildren(...stats.map(([name, value, tip, cls]) => {
+      const s = el("div", `stat ${cls || ""}`);
+      s.append(el("dt", null, name), el("dd", null, value));
+      if (tip) { s.dataset.tip = tip; s.tabIndex = 0; }
+      return s;
+    }));
+    const counted = ["num_speakers", "min_speakers", "max_speakers"].some((k) => options?.[k] != null);
+    if (unknown || counted || r.duration > SHORT_SECONDS || !r.utterances.length) return;
+    const check = el("button", "chip warn", "화자 수 확인");
+    check.dataset.tip = "1분 이하의 짧은 녹음은 화자를 실제보다 적게 찾기 쉽습니다. 다르면 화자 수를 정확히 지정하고 다시 변환하세요";
+    check.addEventListener("click", () => { openSetup(true); $("speakerMode").focus(); });
+    $("stats").querySelector("dd").append(check);
+  }
+  function showTxt(on) {
+    $("txtPreview").classList.toggle("hidden", !on);
+    $("transcript").classList.toggle("hidden", on);
+    $("showTxt").setAttribute("aria-pressed", on);
+    $("showLines").setAttribute("aria-pressed", !on);
+  }
+  $("showTxt").addEventListener("click", () => showTxt(true));
+  $("showLines").addEventListener("click", () => showTxt(false));
+  const usage = $("usage");
+  document.addEventListener("pointerdown", (e) => { if (!usage.contains(e.target)) usage.open = false; });
+  usage.addEventListener("keydown", (e) => { if (e.key === "Escape" && usage.open) { usage.open = false; usage.firstElementChild.focus(); } });
 
   // ---------- 화자 이름 ----------
   // 마우스를 누르고 떼는 사이에 화면을 다시 그리면 누른 단추가 사라져 클릭이 먹지 않는다. 눌려 있으면 뗀 뒤에 한다
@@ -1206,9 +1399,9 @@
     drawLegend(r);
     $("rolesHint").classList.toggle("hidden", !r.speakers.some((s) => r.roles[s] && nameOf(s) === r.roles[s]));
     drawTimeline(r);
-    const top = $("transcript").scrollTop;
+    const top = $("transcript").scrollTop, pageTop = scrollY;
     drawTranscript(r);
-    $("transcript").scrollTop = top;  // 보던 자리를 지킨다
+    $("transcript").scrollTop = top; if (scrollY !== pageTop) scrollTo({ top: pageTop });  // 보던 자리를 지킨다 (좁은 화면에서는 페이지가 넘어간다)
     $("txtPreview").textContent = currentTxt() || "(받아쓴 내용이 없습니다)";
     drawSummary();  // 요약한 뒤 이름이나 용어를 바꿨으면 알린다
     lastUtt = currentUtt();  // 줄을 새로 그렸을 뿐 재생 위치는 그대로다
@@ -1221,8 +1414,8 @@
       if (old && old === editing) return;  // 앞 화자의 이름을 정하자마자 다른 화자를 눌러 고치는 중이면 그 칸은 둔다
       const b = el("button", "spk");
       const d = el("i", "dot"); d.style.background = state.colors[s];
-      b.append(d, document.createTextNode(nameOf(s)));
-      b.title = nameOf(s) === s ? "눌러서 이름 바꾸기" : `원래 이름: ${s} · 눌러서 이름 바꾸기`;
+      b.append(d, el("span", null, nameOf(s)));
+      b.dataset.tip = nameOf(s) === s ? "눌러서 이름 바꾸기" : `${nameOf(s)} · 원래 이름은 ${s}\n눌러서 이름 바꾸기`;
       b.addEventListener("click", () => editName(s, b));
       old ? old.replaceWith(b) : legend.append(b);
     });
@@ -1281,70 +1474,66 @@
   }
 
   function drawTimeline(r) {
-    const tl = $("timeline"); tl.replaceChildren();
     const dur = r.duration || 1;
-    // 막대 = 대본 단어가 실제로 나온 시간(서버 speech_spans). 대본·색과 항상 같은 화자를 보여 준다
-    const spans = r.spans || r.turns;
-    displayNames(r).filter((name) => spans.some((x) => nameOf(x.speaker) === name)).forEach((name) => {
-      const lane = el("div", "lane");
+    // 막대 = 대본 단어가 실제로 나온 시간(서버 speech_spans). 이름 칸(legend)과 같은 차례로 화자마다 한 줄이다
+    const bars = Object.fromEntries(r.speakers.map((s) => [s, []]));
+    (r.spans || r.turns).forEach((x) => bars[x.speaker]?.push(x));
+    const tracks = r.speakers.map((s) => {
       const track = el("div", "track");
-      spans.filter((x) => nameOf(x.speaker) === name).forEach((x) => {
-        const seg = el("div", "seg");
+      track.append(...bars[s].map((x) => {
+        const seg = el("i", "seg");
         seg.style.left = `${(x.start / dur) * 100}%`;
         seg.style.width = `${((x.end - x.start) / dur) * 100}%`;  // 최소 폭은 CSS 2px (시간을 늘려 그리지 않음)
-        seg.style.background = state.colors[x.speaker];
-        seg.title = `${name} ${fmt(x.start)}–${fmt(x.end)}`;
-        track.append(seg);
-      });
-      track.addEventListener("click", (e) => {
-        const rect = track.getBoundingClientRect();
-        seek(((e.clientX - rect.left) / rect.width) * dur);
-      });
-      const label = el("span", "name", name); label.title = name;
-      lane.append(label, track);
-      tl.append(lane);
+        seg.style.background = state.colors[s];
+        return seg;
+      }));
+      return track;
     });
-    const head = el("div", "playhead"); head.id = "playhead"; tl.append(head);
+    const head = el("div", "playhead"); head.id = "playhead";
     const axis = el("div", "axis");
-    for (let i = 0; i <= 4; i++) axis.append(el("span", null, fmt((dur * i) / 4)));
-    tl.append(axis);
-    placePlayhead(0);
+    for (let i = 0; i < 4; i++) { const at = el("span", null, fmt((dur * i) / 4)); at.style.left = `${i * 25}%`; axis.append(at); }
+    $("timeline").replaceChildren(...tracks, axis, head);
+    $("timeline").setAttribute("aria-valuemax", Math.floor(dur));
   }
 
   function drawTranscript(r) {
     const box = $("transcript"); box.replaceChildren();
     state.wordEls = []; state.uttEls = [];
     state.painted = { done: 0, upto: 0 }; state.markedUtt = null;  // 새로 그린 줄에는 재생 위치 표시가 없다
-    if (!r.utterances.length) { box.append(el("div", "empty", "받아쓴 내용이 없습니다")); return; }
+    if (!r.utterances.length) { box.append(el("div", "none", "받아쓴 내용이 없습니다")); return; }
+    let before = null;  // 앞줄의 화자 이름. 같은 사람이 이어 말하면 이름을 흐리게 적는다
     r.utterances.forEach((u) => {
-      const fixed = String(u.line) in r.edits;
-      const row = el("div", fixed ? "utt fixed" : "utt");
+      const fixed = String(u.line) in r.edits, name = nameOf(u.speaker);
+      const row = el("div", `utt${fixed ? " fixed" : ""}${name === before ? " same" : ""}`);
+      before = name;
+      row.style.setProperty("--who", state.colors[u.speaker]);
       row.tabIndex = -1;
-      const time = el("div", "time", `${fmt(u.start)} – ${fmt(u.end)}`);
-      time.title = "이 발화부터 재생";
+      const time = el("div", "time", fmt(u.start));
+      time.dataset.tip = `${fmt(u.start)} – ${fmt(u.end)}\n눌러서 이 줄부터 재생`;
       time.addEventListener("click", () => seek(u.start, true));
-      const who = el("button", "who", nameOf(u.speaker)); who.style.color = state.colors[u.speaker];
-      who.title = "눌러서 이 줄의 화자 바꾸기";
+      const who = el("button", "who", name);
+      who.dataset.tip = "눌러서 이 줄의 화자 바꾸기";
       who.addEventListener("click", () => pickSpeaker(u, who));
       const text = el("div", "text");
       if (!u.text) text.append(el("span", "gone", "지운 줄 · TXT에 넣지 않습니다"));
       const words = u.words.length || !u.text ? u.words : [{ text: u.text, start: u.start, end: u.end }];
       words.forEach((w, i) => {
         const span = el("span", "w", w.text);
-        span.title = `${w.start.toFixed(2)}s – ${w.end.toFixed(2)}s`;
+        span.dataset.tip = `${w.start.toFixed(2)} – ${w.end.toFixed(2)}초`;
         span.addEventListener("click", () => { if (getSelection().isCollapsed) seek(w.start, true); });  // 드래그로 고르는 중이면 재생하지 않는다
         text.append(span);
         if (i < words.length - 1) text.append(document.createTextNode(" "));
         state.wordEls.push({ el: span, start: w.start, end: w.end });
       });
-      const others = [...new Set((u.overlap || []).map(nameOf))].filter((n) => n !== nameOf(u.speaker));
+      const others = [...new Set((u.overlap || []).map(nameOf))].filter((n) => n !== name);
       if (others.length) {
         const tag = el("span", "overlap", `동시 발화: ${others.join(", ")}`);
-        tag.title = "이 발화 도중 다른 사람도 함께 말했습니다. 그 사람의 말은 대본에서 빠졌을 수 있습니다.";
+        tag.dataset.tip = "이 발화 도중 다른 사람도 함께 말했습니다. 그 사람의 말은 대본에서 빠졌을 수 있습니다.";
         text.append(document.createTextNode(" "), tag);
       }
-      const fix = el("button", "fix", fixed ? "고침" : "고치기");
-      fix.title = fixed ? "고친 줄입니다. 눌러서 다시 고치거나 되돌리기" : "이 줄의 글자 고치기";
+      const fix = el("button", "fix");
+      fix.append(fixed ? "고침" : el("i", "i pen"));
+      fix.dataset.tip = fixed ? "고친 줄입니다. 눌러서 다시 고치거나 되돌리기" : "이 줄의 글자 고치기";
       fix.setAttribute("aria-label", fixed ? "고침 · 다시 고치기" : "고치기");
       fix.addEventListener("click", () => openFixer(u.line, u.part));
       row.append(time, who, text, fix);
@@ -1428,7 +1617,7 @@
     button("저장", () => closeFixer(true));
     button("취소", () => closeFixer(false));
     if (String(draft.line) in state.result.edits) button("원래대로", () => closeFixer(true, () => null));
-    foot.append(el("span", "hint", "Enter 저장 · Shift+Enter로 나누면 나뉜 줄마다 화자를 고를 수 있습니다 · 비우면 줄을 지웁니다 · 줄의 시각을 누르면 다시 들립니다"));
+    foot.append(el("span", "hint", "Enter 저장 · Shift+Enter 줄 나누기 · 비우면 줄 삭제 · 시각을 누르면 다시 듣기"));
     box.append(input, foot);
     row.querySelector(".text").replaceWith(box);
     row.querySelector(".fix").remove();
@@ -1479,17 +1668,26 @@
   function seek(t, play = false) {
     const a = $("audio");
     a.currentTime = Math.max(0, t);
-    if (play) a.play();
+    if (play && state.resultUrl) a.play();
     sync();
   }
+  // 재생 중 매 프레임 불린다. 너비를 매번 재거나 left를 쓰면 긴 대본 전체의 배치를 다시 계산하므로, 너비는 바뀔 때만 재고(ResizeObserver)
+  // 바늘은 반 픽셀 단위로, 시각은 초가 바뀔 때만 고친다
+  let trackWidth = 0;
   function placePlayhead(t) {
     const head = $("playhead"); if (!head || !state.result) return;
-    const lane = document.querySelector(".lane .track"); if (!lane) return;
-    // 반 픽셀 단위로, 위치가 바뀔 때만 옮긴다. 재생 중 매 프레임 left를 쓰면 긴 대본 전체의 배치를 매번 다시 계산했다
-    const x = Math.round((t / (state.result.duration || 1)) * lane.clientWidth * 2) / 2;
-    const move = `translateX(${x}px)`;
+    const move = `translateX(${Math.round(Math.min(1, t / (state.result.duration || 1)) * trackWidth * 2) / 2}px)`;
     if (head.style.transform !== move) head.style.transform = move;
+    const clock = fmt(t);
+    if ($("now").textContent === clock) return;
+    $("now").textContent = clock;
+    $("timeline").setAttribute("aria-valuenow", Math.floor(t));
+    $("timeline").setAttribute("aria-valuetext", clock);
   }
+  new ResizeObserver(([entry]) => { trackWidth = entry.contentRect.width; sync(); }).observe($("timeline"));
+  // 좁은 화면에서는 재생 칸이 위에 붙는다. 그만큼 비켜서 줄을 보여 준다
+  const playerBox = document.querySelector(".player");
+  new ResizeObserver(() => document.documentElement.style.setProperty("--player", `${playerBox.offsetHeight}px`)).observe(playerBox);
   let lastUtt = null;
   function currentUtt() {
     const t = $("audio").currentTime;
@@ -1529,18 +1727,53 @@
     if (cur && cur !== lastUtt && $("follow").checked && !draft) cur.el.scrollIntoView({ block: "nearest", behavior: calm.matches ? "auto" : "smooth" });
     lastUtt = cur;
   }
-  const audio = $("audio");
   let raf = null;
   const loop = () => { sync(); raf = requestAnimationFrame(loop); };
-  audio.addEventListener("play", () => { cancelAnimationFrame(raf); loop(); });
-  audio.addEventListener("pause", () => { cancelAnimationFrame(raf); sync(); });
+  const showPlaying = (on) => { $("play").setAttribute("aria-label", on ? "일시정지" : "재생"); $("play").firstElementChild.className = on ? "i pause" : "i play"; };
+  audio.addEventListener("play", () => { cancelAnimationFrame(raf); showPlaying(true); loop(); });
+  audio.addEventListener("pause", () => { cancelAnimationFrame(raf); showPlaying(false); sync(); });
   audio.addEventListener("seeked", sync);
-  window.addEventListener("resize", sync);
+  const togglePlay = () => { if (state.resultUrl) audio.paused ? audio.play() : audio.pause(); };
+  $("play").addEventListener("click", togglePlay);
+
+  // 타임라인: 누르거나 끌면 그 시각으로 간다. 키보드로는 화살표 5초, PageUp·PageDown 30초
+  const timeline = $("timeline");
+  const timeAt = (e) => { const box = timeline.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)) * (state.result?.duration || 0); };
+  timeline.addEventListener("pointerdown", (e) => { if (e.button) return; timeline.setPointerCapture(e.pointerId); seek(timeAt(e)); });
+  timeline.addEventListener("pointermove", (e) => {
+    const t = timeAt(e);
+    if (timeline.hasPointerCapture(e.pointerId)) seek(t);
+    if (e.pointerType !== "mouse" || !state.result) return;
+    const s = state.result.speakers[[...timeline.children].indexOf(e.target.closest(".track"))], talking = e.target.matches(".seg");
+    showTip(timeline, talking ? `${fmt(t)} · ${nameOf(s)}` : fmt(t), e.clientX);
+  });
+  timeline.addEventListener("keydown", (e) => {
+    const t = audio.currentTime, end = state.result?.duration || 0;
+    const to = { ArrowLeft: t - 5, ArrowDown: t - 5, ArrowRight: t + 5, ArrowUp: t + 5, PageDown: t - 30, PageUp: t + 30, Home: 0, End: end }[e.key];
+    if (to === undefined) return;
+    e.preventDefault(); seek(Math.min(end, to));
+  });
+
+  const SPEEDS = [1, 1.25, 1.5, 2, 0.75];
+  $("speed").addEventListener("click", () => {
+    const next = SPEEDS[(SPEEDS.indexOf(audio.playbackRate) + 1) % SPEEDS.length];
+    audio.playbackRate = audio.defaultPlaybackRate = next;  // default: 다음 녹음을 불러와도 그대로
+    $("speed").textContent = `${next}배`; $("speed").setAttribute("aria-label", `재생 속도 ${next}배`);
+  });
+  $("mute").addEventListener("click", () => (audio.muted = !audio.muted));
+  $("volume").addEventListener("input", (e) => { audio.volume = Number(e.target.value); audio.muted = !audio.volume; });
+  audio.addEventListener("volumechange", () => {
+    const off = audio.muted || !audio.volume;
+    $("mute").setAttribute("aria-pressed", off);
+    $("mute").firstElementChild.className = off ? "i muted" : "i sound";
+    $("volume").value = off ? 0 : audio.volume;
+  });
+  $("saveSound").addEventListener("click", () => saveFile(state.resultUrl, state.resultFile.name));
+
   document.addEventListener("keydown", (e) => {
     if (e.code !== "Space" || !state.result || $("terms").open) return;
-    // 재생 막대에 초점이 있으면 브라우저가 Space를 직접 처리한다. 여기서 또 처리하면 두 번 바뀌어 제자리가 된다
-    if (["INPUT", "SELECT", "TEXTAREA", "BUTTON", "SUMMARY", "AUDIO"].includes(document.activeElement.tagName)) return;
-    e.preventDefault(); audio.paused ? audio.play() : audio.pause();
+    if (["INPUT", "SELECT", "TEXTAREA", "BUTTON", "SUMMARY", "A"].includes(document.activeElement.tagName)) return;  // 그 단추나 칸이 Space를 쓴다
+    e.preventDefault(); togglePlay();
   });
 
   // ---------- 용어 사전 ----------
@@ -1562,8 +1795,7 @@
   function showTermsState() {
     const on = termsOn(), n = dict.count;
     $("termsOpen").textContent = !on ? "용어 사전 꺼짐" : n ? `용어 사전 ${n}개` : "용어 사전";
-    $("useTermsHint").textContent = !on ? "받아쓴 그대로 둡니다"
-      : n ? `용어 ${n}개를 바른 표기로 고칩니다. 끝난 대본도 바로 바뀝니다` : "아직 등록한 용어가 없습니다";
+    $("useTermsHint").textContent = !on ? "받아쓴 그대로" : n ? `용어 ${n}개` : "등록한 용어 없음";
     $("termsLead").textContent = on ? "받아쓰기가 틀리게 적은 말을 바른 표기로 바꿉니다"
       : "지금은 적용하지 않습니다. 여기서 저장한 용어는 적용을 켜면 쓰입니다";
   }
@@ -1581,7 +1813,7 @@
       dict.editable = t.available && t.editable;
       $("useTermsBox").classList.toggle("hidden", !t.available);  // --terms none으로 켰으면 고를 것이 없다
       $("termsOpen").classList.toggle("hidden", !dict.editable);
-      $("termsTip").classList.toggle("hidden", !dict.editable);
+      ["termsTip", "termsTipText"].forEach((id) => $(id).classList.toggle("hidden", !dict.editable));
       showTermsState();
     } catch (_) { /* 서버 연결 상태는 pollInfo가 알린다 */ }
   }
@@ -1919,23 +2151,26 @@
 
   function drawSummary() {
     const { running, text, models } = summary, changed = text && !running && summary.source !== currentTxt();
+    const unheard = running ? [] : summary.unheard, wrong = text ? unheard : [];
     const note = (running ? '<span class="spinner"></span>' : "")
-      + escapeHtml(running ? (text ? "요약을 쓰는 중" : "모델이 대본을 읽는 중") : changed ? "요약한 뒤 대본이 바뀌었습니다. 다시 요약하면 반영됩니다"
-        : summary.note || (text ? "" : "이 컴퓨터의 Ollama 모델로 대본을 요약합니다"));
+      + escapeHtml(running ? (text ? "요약을 쓰는 중" : "모델이 대본을 읽는 중") : changed ? "요약한 뒤 대본이 바뀌었습니다"
+        : wrong.length ? `대본에 없는 숫자 ${summary.unheard.length}곳`
+        : summary.note || (text ? "" : "이 컴퓨터의 Ollama 모델이 대본을 읽고 정리합니다"));
     if (note !== summary.shown) $("summaryNote").innerHTML = summary.shown = note;  // 같은 문구를 다시 쓰면 도는 표시가 튄다
     $("summaryState").classList.toggle("err", summary.failed && !running && !changed);
+    $("summaryState").classList.toggle("warn", !!(changed || wrong.length));
     if (!running) $("summaryClock").textContent = "";
     $("summaryModel").classList.toggle("hidden", !models.length);
     $("summaryModel").disabled = running;
     const run = $("summaryRun");
     run.textContent = running ? "요약 멈추기" : !models.length ? "다시 확인" : text ? "다시 요약" : "요약하기";
     run.classList.toggle("go", !running && !!models.length && !text);
-    const box = $("summaryText"), parts = [], unheard = running ? [] : summary.unheard;
+    const box = $("summaryText"), parts = [];
     const marked = (tag, from, to) => {  // text의 from~to를 담은 요소. 대본에 없는 숫자에는 밑줄을 친다
       const node = el(tag);
       for (const [start, end] of unheard) {
         if (start < from || end > to) continue;
-        const mark = el("mark", null, text.slice(start, end)); mark.title = "대본에서 찾지 못한 숫자입니다";
+        const mark = el("mark", null, text.slice(start, end)); mark.dataset.tip = "대본에서 찾지 못한 숫자입니다. 모델이 잘못 적었을 수 있으니 녹음에서 확인하세요"; mark.tabIndex = 0;
         node.append(text.slice(from, start), mark); from = end;
       }
       node.append(text.slice(from, to));
@@ -1944,20 +2179,20 @@
     let at = 0;  // text에서 이 줄이 시작하는 자리
     for (const line of text.split("\n")) {
       const title = line.match(/^\[(.+)\]$/), item = line.match(/^\s*[-•*]\s+(.+)$/), end = at + line.length;
-      if (title) parts.push(marked("h4", at + 1, end - 1));
-      else if (item) { if (parts.at(-1)?.tagName !== "UL") parts.push(el("ul")); parts.at(-1).append(marked("li", end - item[1].length, end)); }
-      else if (line.trim()) parts.push(marked("p", at, end));
+      if (title || !parts.length) parts.push(el("div", "sec"));
+      const section = parts.at(-1);
+      if (title) section.append(marked("h3", at + 1, end - 1));
+      else if (item) {
+        if (section.lastElementChild?.tagName !== "UL") section.append(el("ul"));
+        section.lastElementChild.append(marked("li", end - item[1].length, end));
+        if (item[1].trim() !== "없음") section.classList.toggle("todo", /약속|할 일/.test(section.querySelector("h3")?.textContent));  // 다음에 움직일 것
+      } else if (line.trim()) section.append(marked("p", at, end));
       at = end + 1;
     }
-    const wrong = [...new Set(unheard.map(([start, end]) => text.slice(start, end)))];
-    $("summaryHint").textContent = wrong.length
-      ? `밑줄 친 숫자(${wrong.slice(0, 5).join(" · ")}${wrong.length > 5 ? ` 외 ${wrong.length - 5}개` : ""})는 대본에서 찾지 못했습니다. 모델이 잘못 적었을 수 있으니 녹음에서 확인하세요.`
-      : "모델이 쓴 글이라 틀릴 수 있습니다. 숫자와 약속은 대본에서 확인하세요.";
-    $("summaryHint").classList.toggle("tip", !!wrong.length);
     const top = box.scrollTop;
     box.replaceChildren(...parts);
     box.scrollTop = top;
-    box.classList.toggle("hidden", !text);
+    box.classList.toggle("hidden", !text); box.classList.toggle("stale", !!changed);
     $("summaryFoot").classList.toggle("hidden", !text || running);
   }
 
@@ -1971,7 +2206,7 @@
       return body;
     };
     remember({ summary: null });
-    Object.assign(summary, { id: null, running: true, text: "", source, note: "", failed: false });
+    Object.assign(summary, { id: null, running: true, text: "", unheard: [], source, note: "", failed: false });
     drawSummary();
     try {
       let job = await ask(`/api/summary?${new URLSearchParams({ model })}`, { method: "POST", body: source });
@@ -1986,7 +2221,7 @@
         if (job.status === "running") { drawSummary(); $("summaryClock").textContent = ` · ${fmt(job.elapsed)}`; }
       }
       if (job.status === "error") throw new Error(job.error);
-      summary.note = job.status === "done" ? `완료 · ${job.elapsed}초${job.unheard.length ? ` · 확인할 숫자 ${job.unheard.length}곳` : ""}` : "요약을 멈췄습니다";
+      summary.note = job.status === "done" ? `완료 · ${job.elapsed}초` : "요약을 멈췄습니다";
       if (job.status !== "done") summary.text = "";
     } catch (e) {
       if (!mine()) return;
@@ -2020,10 +2255,10 @@
   // ---------- 내보내기 ----------
   const baseName = () => (state.resultFile?.name || "audio").replace(/\.[^.]+$/, "");
   function download(text, name) {
-    const a = el("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
-    a.download = name;
-    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+    saveFile(url, name); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  function saveFile(url, name) { const a = el("a"); a.href = url; a.download = name; a.click(); }
   async function copy(button, text) {
     const label = button.dataset.label ||= button.textContent;
     try { await navigator.clipboard.writeText(text); button.textContent = "복사됨"; }
@@ -2034,6 +2269,42 @@
   $("copy").addEventListener("click", () => copy($("copy"), currentTxt()));
   $("summaryDownload").addEventListener("click", () => download(summary.text + "\n", `${baseName()}.요약.txt`));
   $("summaryCopy").addEventListener("click", () => copy($("summaryCopy"), summary.text));
+
+  // ---------- 말풍선 ----------
+  // data-tip이 있는 것을 가리키거나 탭 키로 가면 설명이 뜬다. 말풍선은 화면에 하나뿐이다
+  const tip = $("tip");
+  let tipFor = null, tipTimer = null;
+  function showTip(target, text, x) {
+    if (tipFor !== target) { hideTip(); tipFor = target; target.setAttribute("aria-describedby", "tip"); }
+    tip.textContent = text;
+    tip.classList.remove("hidden");
+    const at = target.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    const left = Math.min(Math.max(8, (x ?? at.left + at.width / 2) - w / 2), innerWidth - w - 8);
+    const above = at.top - h - 8;
+    tip.style.transform = `translate(${Math.round(left)}px, ${Math.round(above >= 8 ? above : at.bottom + 8)}px)`;
+  }
+  function hideTip() {
+    clearTimeout(tipTimer);
+    if (!tipFor) return;
+    if (tipFor.getAttribute("aria-describedby") === "tip") tipFor.removeAttribute("aria-describedby");
+    tipFor = null; tip.classList.add("hidden");
+  }
+  document.addEventListener("pointerover", (e) => {
+    const target = e.target.closest?.("[data-tip]");
+    if (target === tipFor || e.pointerType !== "mouse") return;
+    if (tipFor !== timeline || !timeline.contains(e.target)) hideTip();
+    if (target) tipTimer = setTimeout(() => target.isConnected && showTip(target, target.dataset.tip), 400);  // 지나가는 동안에는 뜨지 않게
+  });
+  document.documentElement.addEventListener("pointerleave", hideTip);
+  document.addEventListener("focusin", (e) => { if (e.target.dataset?.tip && e.target.matches(":focus-visible")) showTip(e.target, e.target.dataset.tip); else hideTip(); });
+  document.addEventListener("focusout", hideTip);
+  // 누르면 할 일을 한 것이니 치운다. 설명만 하는 물음표·표지는 손가락으로도 볼 수 있게 눌러서 연다
+  document.addEventListener("click", (e) => {
+    const target = e.target.closest?.(".info, .chip:not(.warn), .pill[data-tip], .stat[data-tip], .overlap, mark[data-tip]");
+    if (target) { e.preventDefault(); showTip(target, target.dataset.tip); } else hideTip();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); }, true);
+  window.addEventListener("scroll", hideTip, { capture: true, passive: true });
 
   pollInfo();
   loadTestsets();
