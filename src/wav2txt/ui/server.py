@@ -53,6 +53,11 @@ MAX_LIVE_SESSIONS = 2  # 동시에 열어 둘 마이크 녹음 (새로 열면 �
 # 끝난 마이크 녹음 소리를 들고 있을 개수 (하나가 4시간이면 int16으로 약 460MB). 받다가 연결이 끊기면 다시 받을 수 있게 둔다.
 # 동시에 녹음할 수 있는 만큼 둬야, 비슷한 때 끝난 두 녹음 가운데 먼저 끝난 쪽이 받기 전에 사라지지 않는다
 MAX_LIVE_AUDIO_KEPT = MAX_LIVE_SESSIONS
+# 변환한 파일의 소리도 들고 있는다(16kHz 16비트, 1시간에 약 115MB). 새로 고친 화면은 고른 파일을 잃으므로 이것으로 다시 듣는다.
+# 합이 이보다 커지면 오래된 것부터 버린다. 마지막 것은 혼자서 넘어도 둔다
+MAX_FILE_AUDIO_BYTES = 512 * 1024**2
+MAX_NAMES_BYTES = 64 * 1024  # 화자 이름 저장 요청의 최대 크기
+MAX_NAME_CHARS = 30  # 화면의 이름 칸과 같다
 TESTSETS_ENV = "WAV2TXT_TESTSETS_DIR"
 # 이 컴퓨터에서만 열었을 때 받아들일 Host 이름. 다른 이름이면 DNS 리바인딩(외부 웹페이지가 이 서버를 자기 주소처럼 부름)으로 본다
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -81,6 +86,7 @@ class Job:
     result: dict[str, Any] | None = None
     error: str | None = None
     use_terms: bool = True  # 용어 사전을 적용했는가 (변환할 때 고르고, 끝난 뒤에도 바꿀 수 있다)
+    names: dict[str, str] = field(default_factory=dict)  # 사용자가 정한 화자 이름 (화면을 새로 고쳐도 남게)
     raw: Any = field(default=None, repr=False)  # 용어 교정 전 결과. 사전을 고치면 다시 변환하지 않고 이것으로 새로 적용한다
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -93,8 +99,10 @@ class Job:
         return {
             "id": self.id,
             "filename": self.filename,
+            "kind": self.kind,
             "options": self.options,
             "terms": self.use_terms,
+            "names": self.names,
             "status": self.status,
             "stage": self.stage,
             "elapsed": round(end - self.created, 1),
@@ -108,6 +116,7 @@ class Job:
 class SummaryJob:
     id: str
     model: str
+    source: str  # 요약한 대본. 새로 고친 화면이 그 뒤로 대본이 바뀌었는지 견준다
     status: str = "running"  # running → done | error | cancelled
     text: str = ""  # 지금까지 쓴 글
     unheard: list[tuple[int, int]] = field(default_factory=list)  # 다 쓴 글에서 대본에 없는 숫자의 자리 (자바스크립트가 세는 UTF-16)
@@ -120,8 +129,16 @@ class SummaryJob:
         elapsed = round((self.finished or time.time()) - self.created, 1)
         return {
             "id": self.id, "model": self.model, "status": self.status, "text": self.text, "unheard": self.unheard,
-            "error": self.error, "elapsed": elapsed,
+            "error": self.error, "elapsed": elapsed, "source": self.source if self.status == "done" else None,
         }
+
+
+def _to_int16(audio: np.ndarray) -> np.ndarray:
+    """[-1, 1] 소리 → int16. 3시간 녹음을 한꺼번에 바꾸면 사본만 1GB가 넘어 나눠서 한다."""
+    out = np.empty(len(audio), dtype=np.int16)
+    for i in range(0, len(audio), 2**22):
+        out[i : i + 2**22] = np.clip(audio[i : i + 2**22], -1.0, 1.0) * 32767
+    return out
 
 
 def _utf16_len(text: str) -> int:
@@ -268,6 +285,7 @@ class App:
         self._jobs_lock = threading.RLock()
         self.live: OrderedDict[str, tuple[Any, Any, bool]] = OrderedDict()  # id → (LiveSession, Options, 용어 사전 적용)
         self.live_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 녹음 소리(int16)
+        self.file_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 변환한 파일의 소리(int16)
         self.uploads: set[Path] = set()  # 올린 파일을 담은 임시 폴더들 (읽고 나면 바로 지운다)
         # 파일 변환은 하나씩: 차례가 온 작업만 소리를 읽는다(기다리는 동안은 임시 파일로만 둠)
         self._file_turn = threading.Lock()
@@ -347,6 +365,20 @@ class App:
             job.result = self._corrected(job.raw, job.use_terms)
         return job
 
+    # ---------- 화자 이름 ----------
+    def set_names(self, job_id: str, body: bytes) -> Job | None:
+        """사용자가 정한 화자 이름을 작업에 적어 둔다. 없는 작업이면 None."""
+        try:
+            names = json.loads(body)
+        except ValueError:
+            names = None
+        if not isinstance(names, dict) or not all(isinstance(n, str) and len(n) <= MAX_NAME_CHARS for n in names.values()):
+            raise ValueError("화자 이름 요청의 형식이 틀렸습니다")
+        job = self.jobs.get(job_id)
+        if job is not None:
+            job.names = names
+        return job
+
     # ---------- 요약 ----------
     def summary_state(self) -> dict[str, Any]:
         """화면에 보일 요약 설정: 기본 모델과, 지금 이 컴퓨터의 Ollama에서 고를 수 있는 모델들."""
@@ -369,7 +401,7 @@ class App:
             running = sum(1 for s in self.summaries.values() if s.status == "running")
             if running >= MAX_PENDING_SUMMARIES:
                 raise TooBusy(f"이미 요약을 {running}개 만들고 있습니다. 끝나거나 멈춘 뒤에 다시 하세요")
-            job = SummaryJob(id=uuid.uuid4().hex[:12], model=model or self.summarizer.model)
+            job = SummaryJob(id=uuid.uuid4().hex[:12], model=model or self.summarizer.model, source=transcript)
             self.summaries[job.id] = job
             done = [i for i, s in self.summaries.items() if s.status != "running"]
             for old in done[: max(0, len(self.summaries) - MAX_SUMMARIES_KEPT)]:
@@ -435,6 +467,7 @@ class App:
             done = [i for i, j in self.jobs.items() if not j.pending]
             for old in done[: max(0, len(self.jobs) - MAX_JOBS_KEPT)]:
                 del self.jobs[old]
+                self.file_audio_kept.pop(old, None)
         return job
 
     def cancel_job(self, job_id: str) -> Job | None:
@@ -529,10 +562,12 @@ class App:
         threading.Thread(target=self._finish_live, args=(job, session, options), daemon=True).start()
         return job
 
-    def live_recording_wav(self, job_id: str) -> bytes | None:
-        """끝난 마이크 녹음의 WAV(16kHz mono 16bit)."""
+    def recording_wav(self, job_id: str) -> bytes | None:
+        """끝난 작업의 소리를 WAV(16kHz mono 16bit)로. 밀려나 버렸으면 None."""
         with self._jobs_lock:
             audio = self.live_audio_kept.get(job_id)
+            if audio is None:
+                audio = self.file_audio_kept.get(job_id)
         if audio is None:
             return None
         from scipy.io import wavfile
@@ -549,7 +584,7 @@ class App:
             audio = session.finish()
             job.lines = self._corrected_lines(session.lines, job.use_terms)
             with self._jobs_lock:  # 화면이 재생·다시 변환에 쓸 녹음 (브라우저가 따로 쌓아 두지 않게 서버가 준다)
-                self.live_audio_kept[job.id] = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
+                self.live_audio_kept[job.id] = _to_int16(audio)
                 while len(self.live_audio_kept) > MAX_LIVE_AUDIO_KEPT:
                     self.live_audio_kept.popitem(last=False)
             progress("다른 작업이 끝나기를 기다리는 중")
@@ -562,6 +597,14 @@ class App:
             job.raw, job.result = result, self._corrected(result, job.use_terms)
 
         self._finish(job, work)
+
+    def _keep_file_audio(self, job: Job, audio: np.ndarray) -> None:
+        samples = _to_int16(audio)
+        with self._jobs_lock:
+            kept = self.file_audio_kept
+            kept[job.id] = samples
+            while len(kept) > 1 and sum(a.nbytes for a in kept.values()) > MAX_FILE_AUDIO_BYTES:
+                kept.popitem(last=False)
 
     def _run(self, job: Job, upload: Path, options: Any) -> None:
         from wav2txt.audio import load_audio
@@ -578,6 +621,7 @@ class App:
                 self.drop_upload_folder(upload.parent)  # 소리를 읽었으면 원본은 필요 없다(디스크 바로 비움)
                 progress("받아쓰기 준비 중")
                 result = self.pipeline.run(audio, options, progress=progress)
+                self._keep_file_audio(job, audio)
                 job.raw, job.result = result, self._corrected(result, job.use_terms)
             finally:
                 self._file_turn.release()
@@ -688,17 +732,13 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 else:
                     self._send_file(audio, "audio/wav")
             elif path.startswith("/api/jobs/") and path.endswith("/recording.wav"):
-                wav = app.live_recording_wav(path.split("/")[3])
+                wav = app.recording_wav(path.split("/")[3])
                 if wav is None:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "녹음을 찾을 수 없습니다"})
                 else:
                     self._send(HTTPStatus.OK, wav, "audio/wav")
             elif path.startswith("/api/jobs/"):
-                job = app.jobs.get(path.rsplit("/", 1)[-1])
-                if job is None:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
-                else:
-                    self._json(HTTPStatus.OK, job.to_json())
+                self._job_json(HTTPStatus.OK, app.jobs.get(path.rsplit("/", 1)[-1]))
             else:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
 
@@ -715,27 +755,21 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             if url.path == "/api/summary":
                 self._start_summary(parse_qs(url.query))
                 return
-            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms"]
+            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names"]
             if len(parts) == 5 and parts[2] == "summary" and parts[4] == "cancel":
                 self._summary_json(HTTPStatus.ACCEPTED, app.cancel_summary(parts[3]))
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "terms":
                 try:
-                    job = app.reapply_terms(parts[3], parse_qs(url.query))
+                    self._job_json(HTTPStatus.OK, app.reapply_terms(parts[3], parse_qs(url.query)))
                 except ValueError as err:
                     self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
-                    return
-                if job is None:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
-                else:
-                    self._json(HTTPStatus.OK, job.to_json())
+                return
+            if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "names":
+                self._change_job(parts[3], app.set_names, MAX_NAMES_BYTES)
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "cancel":
-                job = app.cancel_job(parts[3])
-                if job is None:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
-                else:
-                    self._json(HTTPStatus.ACCEPTED, job.to_json())
+                self._job_json(HTTPStatus.ACCEPTED, app.cancel_job(parts[3]))
                 return
             if url.path != "/api/jobs":
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
@@ -783,6 +817,24 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 self._upload_not_saved(left, err)
                 return
             self._json(HTTPStatus.ACCEPTED, job.to_json())
+
+        def _job_json(self, status: int, job: Job | None) -> None:
+            if job is None:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
+            else:
+                self._json(status, job.to_json())
+
+        def _change_job(self, job_id: str, change: Any, limit: int) -> None:
+            """본문을 change(작업 id, 본문)에 넘기고 바뀐 작업으로 답한다."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > limit:
+                self._too_large(length, "요청이 너무 큽니다")
+                return
+            body = self.rfile.read(length) if length > 0 else b""
+            try:
+                self._job_json(HTTPStatus.OK, change(job_id, body))
+            except ValueError as err:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
 
         def _save_terms(self) -> None:
             from wav2txt.terms import TermsConflict

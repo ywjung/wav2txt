@@ -540,11 +540,41 @@ def test_live_unexpected_error_still_answers(server, monkeypatch):
     assert status == 500 and "boom" in json.loads(body)["error"]
 
 
-def test_recording_wav_only_for_finished_live_jobs(server):
+def convert(base, seconds=1.0):
+    job = json.loads(request(base + "/api/jobs", data=wav_bytes(seconds))[1])
+    return wait_job(base, job["id"])
+
+
+def test_sound_of_a_converted_file_can_be_fetched_again(server):
+    # 새로 고친 화면에는 고른 파일이 없다. 서버가 들고 있는 소리로 다시 듣는다
     base, _ = server
-    job = json.loads(request(base + "/api/jobs", data=wav_bytes(1.0))[1])
-    wait_job(base, job["id"])
-    assert request(f"{base}/api/jobs/{job['id']}/recording.wav")[0] == 404
+    job = convert(base, 1.0)
+    status, body = request(f"{base}/api/jobs/{job['id']}/recording.wav")
+    rate, samples = wavfile.read(io.BytesIO(body))
+    assert (status, rate, len(samples)) == (200, 16000, 16000)
+    assert request(f"{base}/api/jobs/nope/recording.wav")[0] == 404
+
+
+def test_only_the_newest_sounds_are_kept_within_the_limit(server, monkeypatch):
+    monkeypatch.setattr("wav2txt.ui.server.MAX_FILE_AUDIO_BYTES", 16000 * 2 * 3)  # 3초
+    base, _ = server
+    jobs = [convert(base, seconds)["id"] for seconds in (1.0, 1.5, 1.0, 9.0)]
+    kept = [request(f"{base}/api/jobs/{job_id}/recording.wav")[0] for job_id in jobs]
+    assert kept == [404, 404, 404, 200]  # 마지막 것은 혼자서 한도를 넘어도 둔다
+
+
+def test_typed_names_are_kept_with_the_job(server):
+    base, _ = server
+    job = convert(base)
+    assert job["names"] == {} and job["kind"] == "file"
+    url = f"{base}/api/jobs/{job['id']}/names"
+    status, body = request(url, data=json.dumps({"화자1": "박 선생님"}).encode())
+    assert status == 200 and json.loads(body)["names"] == {"화자1": "박 선생님"}
+    assert json.loads(request(f"{base}/api/jobs/{job['id']}")[1])["names"] == {"화자1": "박 선생님"}
+    for bad in (b"[]", b"{", b'{"a": 1}', b"\xff", json.dumps({"화자1": "가" * 31}).encode()):
+        assert request(url, data=bad)[0] == 400
+    assert request(f"{base}/api/jobs/nope/names", data=b"{}")[0] == 404
+    assert request(url, data=b"{}", headers={"Origin": "http://evil.example"})[0] == 403
 
 
 # ---------- 다른 사이트에서 온 요청 막기 ----------
@@ -989,6 +1019,7 @@ def test_summary_roundtrip(summary_server):
     assert status == 202
     done = wait_summary(base, started["id"])
     assert done["status"] == "done" and done["model"] == "small:latest" and "납품은 금요일" in done["text"]
+    assert started["source"] is None and done["source"] == TRANSCRIPT  # 새로 고친 화면이 그 뒤로 대본이 바뀌었는지 견준다
     assert ollama.chats[0]["model"] == "small:latest" and "고객: 금요일에 받을게요" in ollama.chats[0]["messages"][-1]["content"]
 
 

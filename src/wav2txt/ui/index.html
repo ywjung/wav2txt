@@ -678,6 +678,7 @@
     a.pause(); a.removeAttribute("src"); a.load();
     if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
     state.resultFile = state.resultUrl = null;
+    remember(null);
     state.result = null; state.jobId = null; $("addTerm").classList.add("hidden"); state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
     ["stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
     $("result").classList.add("hidden");
@@ -692,6 +693,7 @@
   // 칸을 벗어난 곳에 놓은 파일을 브라우저가 열면 페이지가 바뀌어 녹음·결과가 사라진다
   ["dragover", "drop"].forEach((t) => window.addEventListener(t, (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); }));
   // 녹음은 마칠 때까지 이 페이지에서만 끝낼 수 있으므로, 녹음·변환 중에 새로 고치거나 닫으면 브라우저가 먼저 묻는다
+  // (변환은 새로 고쳐도 이어지지만 탭을 닫으면 결과를 볼 수 없다. 브라우저는 둘을 구별해 알려 주지 않는다)
   window.addEventListener("beforeunload", (e) => { if (state.busy) e.preventDefault(); });
 
   $("speakerMode").addEventListener("change", (e) => {
@@ -851,6 +853,7 @@
   // 작업이 끝날 때까지 진행 상황을 보여 준다. 끝나면 "done", 취소되면 "cancelled". getFile은 결과와 함께 재생할 녹음을 준다
   async function waitJob(id, getFile) {
     prog.job = id;
+    remember({ job: id });
     if (prog.stopping) fetch(`/api/jobs/${id}/cancel`, { method: "POST" }).catch(() => {});
     return await pollJob(id, getFile);
   }
@@ -859,6 +862,7 @@
       const { res, body: job } = await retryJson(`/api/jobs/${id}`);
       if (!res.ok) throw new Error(job.error || res.statusText);
       if (job.lines) addLiveLines(job.lines.slice(live.lines));  // 화자를 붙이지 못함: 녹음을 마칠 때 받아쓴 마지막 말까지 보여 준다
+      else if (["cancelled", "error"].includes(job.status)) remember(null);
       if (job.status === "cancelled") {
         setStatus(`변환을 취소했습니다 · ${job.elapsed}초`);
         return "cancelled";
@@ -869,13 +873,56 @@
         if (warnings.length) setStatus(escapeHtml([`완료 · ${job.elapsed}초`, ...warnings].join("\n")), true);
         else setStatus(`완료 · ${job.elapsed}초`);
         state.jobId = id;
-        showResult(job.result, file);
+        showResult(job.result, file, job.names);
         return "done";
       }
       if (job.status === "error") throw new Error(job.error);
       setStatus(`<span class="spinner"></span>${escapeHtml(job.stage)} · ${job.elapsed}초`);
       showStage(job.stage);
       await new Promise((r) => setTimeout(r, 700));
+    }
+  }
+
+  // ---------- 새로 고침 ----------
+  // 이 탭이 보던 작업과 요약의 번호만 기억한다. 대본·이름·소리는 서버가 메모리에 들고 있다(서버를 끄면 사라진다)
+  const VIEW_KEY = "wav2txt-view";
+  const remembered = () => { try { return JSON.parse(sessionStorage.getItem(VIEW_KEY)) || {}; } catch (_) { return {}; } };
+  function remember(view) {  // null이면 잊는다
+    try { view ? sessionStorage.setItem(VIEW_KEY, JSON.stringify({ ...remembered(), ...view })) : sessionStorage.removeItem(VIEW_KEY); } catch (_) {}
+  }
+  async function restoreView() {
+    const view = remembered();
+    if (!view.job) return;
+    let job = {}, done = "", lost = false;
+    const loadSound = async () => {
+      const res = await fetch(`/api/jobs/${view.job}/recording.wav`);
+      lost = !res.ok;
+      const file = new File(lost ? [] : [await res.blob()], job.filename, { type: "audio/wav" });  // 소리가 없어도 이름은 TXT에 쓴다
+      if (job.kind === "live" && !lost) pickFile(file);  // 녹음을 마쳤을 때처럼 다시 변환할 수 있게
+      return file;
+    };
+    state.busy = true; updateRun();
+    setStatus('<span class="spinner"></span>보던 결과 불러오는 중');
+    try {
+      const { res, body } = await retryJson(`/api/jobs/${view.job}`);
+      if (res.status === 404) { remember(null); setStatus("보던 결과가 서버에 남아 있지 않습니다. 서버를 다시 켰거나 그 뒤로 변환을 많이 했습니다"); return; }
+      if (!res.ok) throw new Error(body.error || res.statusText);
+      job = body;
+      if (job.status === "queued" || job.status === "running") openProgress(job.filename, job.kind === "live" ? LIVE_STEPS : FILE_STEPS);
+      done = await waitJob(view.job, loadSound);
+      if (done !== "done") return;
+      if (lost) setStatus("보던 대본을 불러왔습니다. 녹음은 서버에 남아 있지 않아 들을 수 없습니다");
+      await restoreSummary(view.summary);
+    } catch (e) {
+      setStatus(escapeHtml(String(e.message || e)), true);
+    } finally {
+      if (job.kind === "live" && done !== "done") {  // 화자를 붙이지 못한 녹음: 받아쓴 줄이 결과다
+        $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음";
+        showLive(true);
+        await loadSound().catch(() => {});
+      }
+      state.busy = false; updateRun();
+      closeProgress();
     }
   }
 
@@ -1068,12 +1115,12 @@
 
   // ---------- 결과 표시 ----------
   const UNKNOWN_SPEAKER = "화자 미확인";  // 화자 분리가 실패했을 때 서버(pipeline.py)가 붙이는 이름
-  function showResult(r, file) {
+  function showResult(r, file, names) {
     state.result = r;
     // 결과의 녹음을 따로 들고 있는다. 결과를 보면서 다음 파일을 골라도 재생과 TXT 이름은 이 녹음 그대로다
     state.resultFile = file;
-    state.resultUrl = file && URL.createObjectURL(file);
-    state.names = {};
+    state.resultUrl = file?.size ? URL.createObjectURL(file) : null;
+    state.names = { ...names };
     $("empty").classList.add("hidden");
     $("result").classList.remove("hidden");
 
@@ -1170,7 +1217,7 @@
       if (editing === input) editing = null;
       const result = state.result, before = nameOf(s);
       const typed = input.value.replace(/[\r\n:]/g, " ").trim() || s;  // 빈 이름은 원래 이름으로
-      if (save && typed !== before) state.names[s] = typed;
+      if (save && typed !== before) { state.names[s] = typed; saveNames(); }
       const changed = nameOf(s) !== before;
       afterClick(() => {
         if (!result || state.result !== result) return;  // 그사이 결과가 지워졌거나 바뀌었다
@@ -1182,6 +1229,12 @@
       if (e.key === "Escape") finish(false);
     });
     input.addEventListener("blur", () => finish(true));
+  }
+  // 정한 이름은 서버의 작업에도 적어 둔다(새로 고침 대비). 잇달아 바꿔도 순서가 뒤집히지 않게 하나씩 보낸다
+  let namesTurn = Promise.resolve();
+  function saveNames() {
+    const url = `/api/jobs/${state.jobId}/names`, body = JSON.stringify(state.names);
+    namesTurn = namesTurn.then(() => fetch(url, { method: "POST", body, keepalive: true })).catch(() => {}); // 못 적어도 지금 화면의 이름은 그대로다
   }
   const hms = (sec) => {
     const t = Math.max(0, Math.floor(sec));
@@ -1767,6 +1820,7 @@
       if (!res.ok) throw new Error(body.error || res.statusText);
       return body;
     };
+    remember({ summary: null });
     Object.assign(summary, { id: null, running: true, text: "", source, note: "", failed: false });
     drawSummary();
     try {
@@ -1788,8 +1842,19 @@
       if (!mine()) return;
       Object.assign(summary, { text: "", note: e.message || String(e), failed: true });  // 쓰다 만 글을 온전한 요약처럼 두지 않는다
     }
+    if (summary.text) remember({ summary: summary.id });
     Object.assign(summary, { id: null, running: false });
     drawSummary();
+  }
+  // 새로 고치기 전에 만든 요약을 다시 보여 준다. 그 뒤로 이름이나 용어를 바꿨으면 바뀌었다고 알린다(source)
+  async function restoreSummary(id) {
+    if (!id) return;
+    try {
+      const res = await fetch(`/api/summary/${id}`), job = await res.json();
+      if (!res.ok || job.status !== "done") return;
+      Object.assign(summary, { text: job.text, unheard: job.unheard, source: job.source, note: "", failed: false });
+      drawSummary();
+    } catch (_) { /* 요약은 다시 만들 수 있다 */ }
   }
   const cancelSummary = (id) => fetch(`/api/summary/${id}/cancel`, { method: "POST", keepalive: true }).catch(() => {});
   function stopSummary() {
@@ -1824,6 +1889,7 @@
   loadTestsets();
   initTerms();
   loadSummaryModels();
+  restoreView();
 })();
 </script>
 </body>

@@ -15,6 +15,7 @@ from scipy.io import wavfile
 
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.pipeline import Result
+from wav2txt.summary import Summarizer
 from wav2txt.terms import TermsStore
 from wav2txt.ui.server import App, make_handler
 
@@ -81,12 +82,12 @@ def browser():
 
 
 @pytest.fixture
-def ui(browser, tmp_path):
-    """가짜 변환기를 붙인 서버와, 그 화면을 연 탭."""
+def ui(browser, tmp_path, ollama):
+    """가짜 변환기와 가짜 Ollama를 붙인 서버와, 그 화면을 연 탭."""
     terms = tmp_path / "terms.txt"
     terms.write_text("의자색 = 의자 색\n", encoding="utf-8")
     pipeline = FakePipeline()
-    app = App(pipeline, {"device": "cpu", "model_dir": "/x", "models": {}}, terms=TermsStore(terms))
+    app = App(pipeline, {"device": "cpu", "model_dir": "/x", "models": {}}, terms=TermsStore(terms), summarizer=Summarizer(ollama.url))
     app.preload()
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     httpd.daemon_threads = True
@@ -97,7 +98,7 @@ def ui(browser, tmp_path):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(f"http://127.0.0.1:{httpd.server_port}/")
-    yield SimpleNamespace(page=page, app=app, pipeline=pipeline, terms=terms)
+    yield SimpleNamespace(page=page, app=app, pipeline=pipeline, terms=terms, ollama=ollama)
     context.close()
     httpd.shutdown()
     httpd.server_close()
@@ -198,3 +199,103 @@ def test_a_new_conversion_forgets_old_names(ui):
     ui.page.click("#run")
     expect(ui.page.locator("#transcript .utt")).to_have_count(3)
     shows_names(ui.page, "화자2", "화자1")
+
+
+# ---------------------------------------------------------------- 새로 고침
+
+
+def test_reload_brings_back_the_transcript_names_sound_and_summary(ui):
+    convert(ui.page, "3월 통화.wav")
+    rename(ui.page, "고객", "박 선생님")
+    shows_names(ui.page, "상담원", "박 선생님")
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryFoot")).to_be_visible()
+    before = txt(ui.page)
+
+    ui.page.reload()
+    expect(ui.page.locator("#result")).to_be_visible()
+    shows_names(ui.page, "상담원", "박 선생님")
+    assert txt(ui.page) == before
+    expect(ui.page.locator("#summaryText")).to_contain_text("납품은 금요일")
+    expect(ui.page.locator("#summaryNote")).not_to_contain_text("대본이 바뀌었습니다")
+    ui.page.wait_for_function("document.getElementById('audio').duration === 12")
+    expect(ui.page.locator("#run")).to_be_disabled()  # 고른 파일까지 되살리지는 않는다
+    with ui.page.expect_download() as info:
+        ui.page.click("#download")
+    assert info.value.suggested_filename == "3월 통화.txt"
+
+
+def test_a_summary_older_than_the_names_says_so_after_a_reload(ui):
+    convert(ui.page)
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryFoot")).to_be_visible()
+    rename(ui.page, "고객", "박 선생님")
+    shows_names(ui.page, "상담원", "박 선생님")
+    ui.page.reload()
+    expect(ui.page.locator("#summaryNote")).to_contain_text("대본이 바뀌었습니다")
+
+
+def test_reload_during_a_conversion_goes_on_waiting(ui):
+    ui.pipeline.gate = threading.Event()
+    ui.page.set_input_files("#file", {"name": "통화.wav", "mimeType": "audio/wav", "buffer": wav()})
+    ui.page.click("#run")
+    expect(ui.page.locator("#progStage")).to_contain_text("화자 분리 중")
+    asked = []
+    ui.page.on("dialog", lambda d: (asked.append(d.type), d.accept()))  # 탭을 닫으면 잃으므로 브라우저가 먼저 묻는다
+    ui.page.reload()
+    assert asked == ["beforeunload"]
+    expect(ui.page.locator("#progStage")).to_contain_text("화자 분리 중")
+    ui.pipeline.gate.set()
+    shows_names(ui.page, "상담원", "고객")
+    expect(ui.page.locator("#progress")).to_be_hidden()
+
+
+def test_a_cleared_result_does_not_come_back(ui):
+    convert(ui.page)
+    ui.page.click("#reset")
+    expect(ui.page.locator("#empty")).to_be_visible()
+    ui.page.reload()
+    expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
+    expect(ui.page.locator("#empty")).to_be_visible()
+
+
+def test_a_result_the_server_no_longer_has_is_explained(ui):
+    convert(ui.page)
+    ui.app.jobs.clear()  # 서버를 다시 켰거나 작업이 많이 쌓여 밀려났다
+    ui.page.reload()
+    expect(ui.page.locator("#status")).to_contain_text("남아 있지 않습니다")
+    expect(ui.page.locator("#empty")).to_be_visible()
+    ui.page.reload()
+    expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
+    expect(ui.page.locator("#status")).to_have_text("")  # 한 번만 알린다
+
+
+def test_the_transcript_comes_back_even_without_its_sound(ui):
+    convert(ui.page)
+    ui.app.file_audio_kept.clear()
+    ui.page.reload()
+    shows_names(ui.page, "상담원", "고객")
+    expect(ui.page.locator("#status")).to_contain_text("녹음은")
+
+
+def test_a_cancelled_conversion_is_forgotten(ui):
+    ui.pipeline.gate = threading.Event()
+    ui.page.set_input_files("#file", {"name": "통화.wav", "mimeType": "audio/wav", "buffer": wav()})
+    ui.page.click("#run")
+    ui.page.click("#progStop")
+    expect(ui.page.locator("#status")).to_contain_text("취소했습니다")
+    ui.page.reload()
+    expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
+    expect(ui.page.locator("#status")).to_have_text("")
+
+
+def test_lines_of_a_recording_without_speakers_come_back(ui):
+    # 마이크 녹음의 화자 붙이기만 취소하면 받아쓴 줄이 결과다
+    job = ui.app._new_job("마이크 녹음", SimpleNamespace(), kind="live")
+    job.lines = [{"start": 0.0, "end": 2.0, "text": "회의를 시작하겠습니다."}]
+    job.finished, job.status = time.time(), "cancelled"
+    ui.page.evaluate("id => sessionStorage.setItem('wav2txt-view', JSON.stringify({ job: id }))", job.id)
+    ui.page.reload()
+    expect(ui.page.locator("#liveLines")).to_be_visible()
+    expect(ui.page.locator("#liveLines")).to_contain_text("회의를 시작하겠습니다.")
+    expect(ui.page.locator("#liveTitle")).to_contain_text("화자 구분 없음")
