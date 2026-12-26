@@ -171,6 +171,7 @@
 
   .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
   .toolbar .spacer { flex: 1; }
+  #rolesHint { margin: -2px 0 10px; }
   .toolbar label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 4px; cursor: pointer; }
   .legend { display: flex; gap: 10px; flex-wrap: wrap; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
@@ -436,6 +437,7 @@
         <button id="copy">TXT 복사</button>
         <button id="download">TXT 다운로드</button>
       </div>
+      <div class="hint hidden" id="rolesHint">고객센터 통화로 보여 상담원과 고객으로 표시했습니다. 틀렸으면 이름을 눌러 바꾸세요. 지우면 원래 이름으로 돌아갑니다.</div>
 
       <div class="transcript" id="transcript"></div>
 
@@ -1071,7 +1073,7 @@
     // 결과의 녹음을 따로 들고 있는다. 결과를 보면서 다음 파일을 골라도 재생과 TXT 이름은 이 녹음 그대로다
     state.resultFile = file;
     state.resultUrl = file && URL.createObjectURL(file);
-    state.names = Object.fromEntries(r.speakers.map((s) => [s, s]));
+    state.names = {};
     $("empty").classList.add("hidden");
     $("result").classList.remove("hidden");
 
@@ -1117,7 +1119,9 @@
   const afterClick = (fn) => (pointerDown ? setTimeout(() => afterClick(fn), 20) : fn());
   let editing = null;  // 이름을 고치는 중인 입력 칸
 
-  const nameOf = (s) => (state.names[s] || "").trim() || s;
+  // state.names에는 사용자가 정한 이름만 둔다. 정하지 않은 화자는 고객센터 통화면 상담원·고객, 아니면 원래 이름이다.
+  // 용어 사전을 바꾸면 서버가 상담원·고객을 다시 가리므로, 그 이름은 늘 지금 결과(roles)에서 가져온다
+  const nameOf = (s) => state.names[s] || state.result?.roles[s] || s;
   const displayNames = (r) => [...new Set(r.speakers.map(nameOf))];
   function refreshColors(r) {
     // 같은 이름을 받은 화자는 같은 색 (그 이름을 처음 가진 화자의 색)
@@ -1133,6 +1137,7 @@
     const r = state.result; if (!r) return;
     refreshColors(r);
     drawLegend(r);
+    $("rolesHint").classList.toggle("hidden", !r.speakers.some((s) => r.roles[s] && nameOf(s) === r.roles[s]));
     drawTimeline(r);
     const top = $("transcript").scrollTop;
     drawTranscript(r);
@@ -1164,7 +1169,8 @@
       if (done) return; done = true;
       if (editing === input) editing = null;
       const result = state.result, before = nameOf(s);
-      if (save) state.names[s] = input.value.replace(/[\r\n:]/g, " ").trim() || s;  // 빈 이름은 원래 이름으로
+      const typed = input.value.replace(/[\r\n:]/g, " ").trim() || s;  // 빈 이름은 원래 이름으로
+      if (save && typed !== before) state.names[s] = typed;
       const changed = nameOf(s) !== before;
       afterClick(() => {
         if (!result || state.result !== result) return;  // 그사이 결과가 지워졌거나 바뀌었다
@@ -1393,7 +1399,7 @@
       const job = await res.json();
       if (!res.ok) throw new Error(job.error || res.statusText);
       if (state.jobId !== id) return;
-      state.result = job.result;  // 화자 이름과 재생 위치는 그대로 두고 대본만 다시 그린다
+      state.result = job.result;  // 사용자가 정한 화자 이름과 재생 위치는 그대로 두고 대본만 다시 그린다
       renderSpeakers();
       const changed = job.result.utterances.filter((u, i) => u.text !== before[i]).length;
       if (!on) setStatus(saved ? "용어 사전을 저장했습니다. 적용이 꺼져 있어 이 대본은 받아쓴 그대로입니다" : `용어 사전을 끄고 받아쓴 그대로 보여 줍니다${changed ? ` (${changed}줄)` : ""}`);

@@ -323,6 +323,18 @@ def test_result_json_carries_overlap_speakers():
     assert "(동시 발화: 화자2)" in data["txt"]
 
 
+def test_result_json_carries_call_roles():
+    from wav2txt.pipeline import Result
+    from wav2txt.ui.server import result_to_json
+
+    said = ["여보세요?", "네, 맑은샘 고객센터입니다. 무엇을 도와드릴까요?", "물이 안 나와요.", "네, 고객님. 접수해 드리겠습니다."]
+    utts = [Utterance(f"화자{i % 2 + 1}", i, i + 1.0, text) for i, text in enumerate(said)]
+    data = result_to_json(Result(utts, [], [], 4.0))
+    assert data["roles"] == {"화자1": "고객", "화자2": "상담원"}
+    assert data["speakers"] == ["화자1", "화자2"]  # 이름은 화면이 바꾼다. 되돌릴 수 있게 원래 이름을 보낸다
+    assert result_to_json(Result(utts[:1], [], [], 1.0))["roles"] == {}
+
+
 def test_speech_spans_without_word_times_use_utterance():
     assert speech_spans([Utterance("A", 1.0, 2.0, "텍스트")]) == [{"speaker": "A", "start": 1.0, "end": 2.0}]
 

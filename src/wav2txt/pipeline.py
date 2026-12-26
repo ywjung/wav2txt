@@ -20,6 +20,7 @@ from wav2txt.assign import (
     split_long_utterances,
 )
 from wav2txt.audio import boost_quiet, duration_seconds
+from wav2txt.call_roles import call_roles
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.offline import ModelPaths
 from wav2txt.render import render_txt
@@ -74,6 +75,11 @@ class Result:
     @property
     def speakers(self) -> list[str]:
         return list(dict.fromkeys(u.speaker for u in self.utterances))
+
+    @property
+    def roles(self) -> dict[str, str]:
+        """고객센터 통화로 보이면 {화자 이름: 상담원 또는 고객}. 이름을 바꿀지는 부르는 쪽이 정한다."""
+        return call_roles(self.utterances)
 
 
 def _noop(_: str) -> None:

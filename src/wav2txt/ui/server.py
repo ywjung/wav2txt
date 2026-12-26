@@ -202,6 +202,7 @@ def result_to_json(result: Any) -> dict[str, Any]:
     return {
         "duration": r(result.duration),
         "speakers": result.speakers + sorted({t.speaker for t in result.turns} - set(result.speakers)),
+        "roles": result.roles,
         "utterances": [
             {
                 "speaker": u.speaker,

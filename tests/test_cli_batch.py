@@ -63,7 +63,7 @@ class FakePipeline:
         self.runtime = SimpleNamespace(summary=lambda: "CPU (fp32)")
 
     def run(self, audio, options, progress=None):
-        return SimpleNamespace(txt=f"[00:00:00 - 00:00:01] 화자1: {len(audio)}\n", words=[1], speakers=["화자1"], utterances=[1], timings={}, turns=[1], warnings=[])
+        return SimpleNamespace(txt=f"[00:00:00 - 00:00:01] 화자1: {len(audio)}\n", words=[1], speakers=["화자1"], utterances=[1], timings={}, turns=[1], roles={}, warnings=[])
 
 
 def fake_load_audio(path):
@@ -124,7 +124,7 @@ def test_speaker_names_and_terms(tmp_path, fake_models, monkeypatch):
     monkeypatch.setattr(
         FakePipeline, "run",
         lambda self, audio, options, progress=None: SimpleNamespace(
-            txt="원래\n", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}, turns=[1], warnings=[]
+            txt="원래\n", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}, turns=[1], roles={}, warnings=[]
         ),
     )
     terms = tmp_path / "terms.txt"
@@ -136,6 +136,37 @@ def test_speaker_names_and_terms(tmp_path, fake_models, monkeypatch):
         "[00:00:01 - 00:00:02] 고객: 네",
     ]
     assert len(FakePipeline.terms) == 1
+
+
+def call_result(self, audio, options, progress=None):
+    from wav2txt.models import Utterance
+
+    utts = [Utterance("화자1", 0.0, 1.0, "여보세요?"), Utterance("화자2", 1.0, 2.0, "네, 무엇을 도와드릴까요?", overlap=("화자1",))]
+    return SimpleNamespace(
+        txt="[00:00:00 - 00:00:01] 화자1: 여보세요?\n", words=[1], speakers=["화자1", "화자2"], utterances=utts,
+        timings={}, turns=[1], roles={"화자1": "고객", "화자2": "상담원"}, warnings=[],
+    )
+
+
+def test_call_center_recordings_are_saved_with_roles(tmp_path, fake_models, monkeypatch, capsys):
+    monkeypatch.setattr(FakePipeline, "run", call_result)
+    src = touch(tmp_path / "call.wav")
+    assert cli.main([str(src)]) == 0
+    assert src.with_suffix(".txt").read_text(encoding="utf-8").splitlines() == [
+        "[00:00:00 - 00:00:01] 고객: 여보세요?",
+        "[00:00:01 - 00:00:02] 상담원: 네, 무엇을 도와드릴까요? (동시 발화: 고객)",
+    ]
+    assert "고객센터 통화로 보여 이름을 바꿔 적습니다: 화자1 → 고객, 화자2 → 상담원" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("names", "expected"), [("민원인,담당자", ["민원인", "담당자"]), ("화자1,화자2", ["화자1", "화자2"]), (",담당자", ["화자1", "담당자"])])
+def test_given_names_win_over_roles(tmp_path, fake_models, monkeypatch, capsys, names, expected):
+    monkeypatch.setattr(FakePipeline, "run", call_result)
+    src = touch(tmp_path / "call.wav")
+    assert cli.main([str(src), "--speaker-names", names]) == 0
+    lines = src.with_suffix(".txt").read_text(encoding="utf-8").splitlines()
+    assert [line.split("] ")[1].split(":")[0] for line in lines] == expected
+    assert "고객센터 통화" not in capsys.readouterr().err
 
 
 def test_bad_terms_or_names_stop_before_loading(tmp_path, fake_models, capsys):
@@ -170,7 +201,7 @@ def test_blank_name_keeps_its_place(tmp_path, fake_models, monkeypatch):
     monkeypatch.setattr(
         FakePipeline, "run",
         lambda self, audio, options, progress=None: SimpleNamespace(
-            txt="", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}, turns=[1], warnings=[]
+            txt="", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}, turns=[1], roles={}, warnings=[]
         ),
     )
     src = touch(tmp_path / "call.wav")
@@ -183,7 +214,7 @@ def test_blank_name_keeps_its_place(tmp_path, fake_models, monkeypatch):
 def test_no_speech_is_warned(tmp_path, fake_models, monkeypatch, capsys):
     monkeypatch.setattr(
         FakePipeline, "run",
-        lambda self, audio, options, progress=None: SimpleNamespace(txt="", words=[], speakers=[], utterances=[], timings={}, turns=[], warnings=[]),
+        lambda self, audio, options, progress=None: SimpleNamespace(txt="", words=[], speakers=[], utterances=[], timings={}, turns=[], roles={}, warnings=[]),
     )
     assert cli.main([str(touch(tmp_path / "silent.wav"))]) == 0
     err = capsys.readouterr().err
@@ -194,7 +225,7 @@ def test_missing_speakers_are_saved_but_reported(tmp_path, fake_models, monkeypa
     def run(self, audio, options, progress=None):
         return SimpleNamespace(
             txt="[00:00:00 - 00:00:01] 화자 미확인: 네\n", words=[1], speakers=["화자 미확인"], utterances=[1],
-            timings={}, turns=[], warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"],
+            timings={}, turns=[], roles={}, warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"],
         )
 
     a, b = touch(tmp_path / "a.wav"), touch(tmp_path / "b.wav")
@@ -210,7 +241,7 @@ def test_missing_speakers_do_not_overwrite_an_earlier_transcript(tmp_path, fake_
     def run(self, audio, options, progress=None):
         return SimpleNamespace(
             txt="[00:00:00 - 00:00:01] 화자 미확인: 네\n", words=[1], speakers=["화자 미확인"], utterances=[1],
-            timings={}, turns=[], warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"],
+            timings={}, turns=[], roles={}, warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"],
         )
 
     wav, earlier = touch(tmp_path / "a.wav"), tmp_path / "a.txt"

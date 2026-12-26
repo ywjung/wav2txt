@@ -43,7 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"], help="연산 장치")
     p.add_argument(
         "--speaker-names",
-        help="화자 이름을 처음 말한 순서대로, 쉼표로 나눠 지정 (예: 상담 통화는 '상담원,고객'). 비운 자리와 남는 화자는 화자N",
+        help="화자 이름을 처음 말한 순서대로, 쉼표로 나눠 지정 (예: '상담원,고객'). 비운 자리와 남는 화자는 화자N. "
+        "지정하지 않으면 고객센터 통화로 보일 때 상담원·고객으로 적음",
     )
     p.add_argument(
         "--terms",
@@ -378,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     # 무거운 라이브러리는 인자 확인이 끝난 뒤에 불러온다
     from wav2txt.audio import load_audio
     from wav2txt.pipeline import Wav2TxtPipeline
-    from wav2txt.render import name_speakers, render_txt
+    from wav2txt.render import name_speakers, render_txt, replace_names
 
     started = time.perf_counter()
     pipeline = Wav2TxtPipeline(paths, device=args.device, terms=terms)
@@ -406,7 +407,11 @@ def main(argv: list[str] | None = None) -> int:
             result = pipeline.run(audio, options, progress=ProgressLog(write=lambda m, p=prefix: log(p + m)))
             if result.warnings and dst.exists():  # 전에 화자까지 붙여 둔 대본을 온전하지 않은 대본으로 덮어쓰지 않는다
                 dst = dst.with_name(f"{dst.stem} (화자 구분 없음){dst.suffix}")
-            transcript = render_txt(name_speakers(result.utterances, names)) if names else result.txt
+            roles = {} if names else result.roles  # 이름을 정해 주었으면 그대로 따른다
+            if names:
+                transcript = render_txt(name_speakers(result.utterances, names))
+            else:
+                transcript = render_txt(replace_names(result.utterances, roles)) if roles else result.txt
             dst.write_text(transcript, encoding="utf-8")
         except Exception as err:  # 한 파일이 실패해도 나머지는 계속 변환한다
             failed.append((src, str(err) or type(err).__name__))
@@ -414,6 +419,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         speakers = "화자 구분 없음" if result.warnings else f"화자 {len(result.speakers)}명"
         log(f"{prefix}단어 {len(result.words)}개 · {speakers} · 발화 {len(result.utterances)}줄")
+        if roles:
+            changes = ", ".join(f"{who} → {roles[who]}" for who in result.speakers if who in roles)
+            log(f"{prefix}고객센터 통화로 보여 이름을 바꿔 적습니다: {changes} (그대로 두려면 --speaker-names 화자1,화자2)")
         if result.warnings:
             partial.append(src)
         for warning in result.warnings:

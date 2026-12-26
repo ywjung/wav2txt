@@ -59,7 +59,7 @@ def test_silent_recording_has_nothing_to_summarize(tmp_path, summary_env, monkey
     from types import SimpleNamespace
 
     monkeypatch.setattr(FakePipeline, "run", lambda self, audio, options, progress=None: SimpleNamespace(
-        txt="", words=[], speakers=[], utterances=[], timings={}, turns=[], warnings=[]))
+        txt="", words=[], speakers=[], utterances=[], timings={}, turns=[], roles={}, warnings=[]))
     assert cli.main([str(touch(tmp_path / "a.wav")), "--summary"]) == 0
     assert summary_env.chats == [] and not (tmp_path / "a.요약.txt").exists()
     assert "요약은 만들지 않습니다" in capsys.readouterr().err

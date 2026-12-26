@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from wav2txt.models import Utterance
@@ -56,12 +56,16 @@ def speaker_names(transcript: str) -> list[str]:
 
 
 def name_speakers(utterances: Sequence[Utterance], names: Sequence[str]) -> list[Utterance]:
-    """'화자1', '화자2'…를 처음 말한 순서대로 names로 바꾼다 (예: 상담 통화 → 상담원, 고객). 남는 화자는 그대로.
+    """'화자1', '화자2'…를 처음 말한 순서대로 names로 바꾼다 (예: 상담 통화 → 상담원, 고객). 남는 화자는 그대로."""
+    return replace_names(utterances, {f"화자{i}": name for i, name in enumerate(names, 1) if name})  # 빈 이름은 화자N 그대로
+
+
+def replace_names(utterances: Sequence[Utterance], mapping: Mapping[str, str]) -> list[Utterance]:
+    """화자 이름을 mapping대로 바꾼다. mapping에 없는 화자는 그대로.
 
     서로 다른 화자에게 같은 이름을 주었으면 이어지는 줄을 한 줄로 합친다(테스트 UI의 이름 바꾸기와 같음).
     한 화자의 긴 말을 나눠 둔 줄(split_long_utterances)은 다시 합치지 않는다.
     """
-    mapping = {f"화자{i}": name for i, name in enumerate(names, 1) if name}  # 빈 이름은 화자N 그대로
     out: list[Utterance] = []
     previous = None  # 바로 앞 줄의 원래 화자
     for u in utterances:
