@@ -411,9 +411,54 @@ def test_a_fix_that_cannot_be_saved_keeps_the_typed_text(ui):
     expect(ui.page.locator("#transcript textarea")).to_have_value("박하늘입니다.")
 
 
+def test_typed_text_survives_when_only_the_change_before_it_was_saved(ui):
+    convert(ui.page)
+    sent = []
+
+    def second_one_fails(route):
+        sent.append(1)
+        ui.page.wait_for_timeout(200)  # 화자를 바꾸는 요청이 끝나기 전에 글자까지 저장하게 한다
+        route.abort() if len(sent) == 2 else route.continue_()
+
+    ui.page.route("**/lines", second_one_fails)
+    retype(ui.page, 3, "박하늘입니다.", key=None)
+    set_speaker(ui.page, 1, "상담원")
+    ui.page.get_by_role("button", name="저장", exact=True).click()
+    expect(ui.page.locator("#transcript [role=alert]")).to_contain_text("저장하지 못했습니다")
+    shows_line(ui.page, 1, "상담원", "의자색이 다르게 왔어요.")
+    expect(ui.page.locator("#transcript textarea")).to_have_value("박하늘입니다.")
+
+
 def test_a_summary_says_when_a_line_was_fixed_after_it(ui):
     convert(ui.page)
     ui.page.click("#summaryRun")
     expect(ui.page.locator("#summaryFoot")).to_be_visible()
     retype(ui.page, 3, "박하늘입니다.")
     expect(ui.page.locator("#summaryNote")).to_contain_text("대본이 바뀌었습니다")
+
+
+# ---------------------------------------------------------------- 정답 원고
+
+
+def test_references_are_offered_only_when_the_server_was_started_for_them(ui, tmp_path):
+    convert(ui.page)
+    expect(ui.page.locator("#saveReference")).to_be_hidden()
+    ui.app.references_dir = tmp_path / "calls"
+    ui.page.reload()
+    expect(ui.page.locator("#saveReference")).to_be_visible()
+    retype(ui.page, 3, "박하늘입니다.", key=None)
+    ui.page.click("#saveReference")  # 적던 줄까지 저장한다
+    expect(ui.page.locator("#status")).to_contain_text("정답 원고를 저장했습니다")
+    saved = (tmp_path / "calls" / "통화" / "reference.txt")
+    assert "화자2: 박하늘입니다." in saved.read_text(encoding="utf-8").splitlines()
+
+    ui.page.click("#run") if ui.page.locator("#run").is_enabled() else convert(ui.page)
+    expect(ui.page.locator("#transcript")).to_contain_text("박하늘이요.")
+    answers = iter(["dismiss", "accept"])
+    ui.page.on("dialog", lambda d: getattr(d, next(answers))())
+    ui.page.click("#saveReference")
+    expect(ui.page.locator("#status")).to_contain_text("저장하지 않았습니다")
+    assert "화자2: 박하늘입니다." in saved.read_text(encoding="utf-8")
+    ui.page.click("#saveReference")
+    expect(ui.page.locator("#status")).to_contain_text("정답 원고를 저장했습니다")
+    assert "화자2: 박하늘이요." in saved.read_text(encoding="utf-8")

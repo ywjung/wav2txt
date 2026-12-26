@@ -12,8 +12,11 @@ scripts/fetch_test_audio.py로 받은 세트마다 실제 제품 경로(Wav2TxtP
   - CER: 글자 오류율(한국어 세트). 공백·문장부호를 빼고 비교한다.
          정답은 숫자를 한글로 읽어 적었고("오 쩜 구") 모델은 숫자로 쓰므로("5.9") 실제보다 조금 높게 나온다.
 
+화면에서 듣고 고친 대본(wav2txt-ui --references)도 같은 모양의 폴더라 --sets로 잴 수 있다.
+
 사용법:
   uv run --group eval python scripts/evaluate.py [--only ko-3spk] [--modes auto known] [--device auto]
+  uv run python scripts/evaluate.py --sets samples/calls --modes auto --terms terms.txt
 결과: samples/testsets/REPORT.md, results.json, 세트별 hyp-<mode>.txt / .rttm
 """
 
@@ -30,6 +33,8 @@ import wav2txt  # noqa: F401  (import 시 오프라인 환경변수 강제)
 from wav2txt.audio import load_audio
 from wav2txt.offline import block_network, find_models, resolve_model_dir
 from wav2txt.pipeline import Options, Result, Wav2TxtPipeline
+from wav2txt.references import KIND as CORRECTED
+from wav2txt.terms import Terms, TermsError, load_terms
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SETS = ROOT / "samples" / "testsets"
@@ -147,7 +152,7 @@ def word_speaker_accuracy(result: Result, ref_turns, mapping: dict) -> tuple[flo
 # ---------------------------------------------------------------- 실행
 
 
-def evaluate_set(pipeline: Wav2TxtPipeline, set_dir: Path, modes: list[str]) -> list[dict]:
+def evaluate_set(pipeline: Wav2TxtPipeline, set_dir: Path, modes: list[str], terms: Terms | None = None) -> list[dict]:
     meta = json.loads((set_dir / "meta.json").read_text(encoding="utf-8"))
     audio = load_audio(set_dir / "audio.wav")
     ref_turns = read_rttm(set_dir / "reference.rttm")
@@ -166,7 +171,10 @@ def evaluate_set(pipeline: Wav2TxtPipeline, set_dir: Path, modes: list[str]) -> 
         hyp_turns = [(turn.speaker, turn.start, turn.end) for turn in result.turns]
         scores, mapping = diarization_scores(ref_turns, hyp_turns, result.duration)
         wacc, nwords = word_speaker_accuracy(result, ref_turns, mapping)
+        if meta["kind"] == CORRECTED:  # 정답의 시간이 모델이 구한 단어 시간이라 놓친 말과 없는 말은 잴 수 없다
+            scores |= dict.fromkeys(("der", "missed", "false_alarm"))
         hyp_text = " ".join(u.text for u in result.utterances)
+        fixed_text = " ".join(u.text for u in terms.apply(result.utterances)) if terms else None
         processing = result.timings.get("transcribe", 0.0) + result.timings.get("diarize", 0.0)
 
         (set_dir / f"hyp-{mode}.txt").write_text(result.txt, encoding="utf-8")
@@ -189,6 +197,7 @@ def evaluate_set(pipeline: Wav2TxtPipeline, set_dir: Path, modes: list[str]) -> 
             "word_speaker_accuracy": wacc,
             "words": nwords,
             "cer": cer(ref_text, hyp_text) if ref_text else None,
+            "cer_terms": cer(ref_text, fixed_text) if ref_text and fixed_text is not None else None,
             "transcribe_s": result.timings.get("transcribe"),
             "diarize_s": result.timings.get("diarize"),
             "wall_s": wall,
@@ -197,7 +206,7 @@ def evaluate_set(pipeline: Wav2TxtPipeline, set_dir: Path, modes: list[str]) -> 
         rows.append(row)
         print(
             f"  {mode:5s} 화자 {row['hyp_speakers']}/{row['ref_speakers']}  DER {pct(row['der'])}  "
-            f"단어 화자 {pct(wacc)}  CER {pct(row['cer'])}  처리 {processing:.1f}초",
+            f"단어 화자 {pct(wacc)}  CER {pct(row['cer'])}  용어 사전 뒤 CER {pct(row['cer_terms'])}  처리 {processing:.1f}초",
             file=sys.stderr,
         )
     return rows
@@ -208,28 +217,36 @@ def pct(value: float | None) -> str:
 
 
 def render_report(rows: list[dict], load_timings: dict, device: str) -> str:
+    public = [r for r in rows if r["kind"] != CORRECTED]
     lines = [
-        "# wav2txt 공개 시험 녹음 평가",
+        "# wav2txt 공개 시험 녹음 평가" if public else "# wav2txt 고친 대본으로 잰 정확도",
         "",
         f"- 실행: {time.strftime('%Y-%m-%d %H:%M')} · 장치 {device} · 모델 불러오기 "
         + ", ".join(f"{k} {v:.1f}초" for k, v in load_timings.items()),
         "- auto = 화자 수 자동 추정, known = 정답 화자 수를 알려줌",
         "- DER: collar 0초, 말 겹침 포함(엄격). 낮을수록 좋음. 놓침/오탐/혼동은 전체 말 시간 대비 비율",
         "- 단어 화자: 단어마다 붙은 화자가 실제 화자와 같은 비율. 높을수록 좋음",
-        "- CER: 한국어 글자 오류율(공백·부호 제외). 정답이 숫자를 한글로 적어 실제보다 다소 높게 나옴",
+        "- CER: 한국어 글자 오류율(공백·부호 제외)." + (" 정답이 숫자를 한글로 적어 실제보다 다소 높게 나옴" if public else ""),
+        "- 사전 CER: 용어 사전(--terms)으로 고친 뒤의 글자 오류율",
         "- RTF: 처리 시간 ÷ 녹음 길이(모델 불러오기 제외). 0.1이면 10분 녹음을 1분에 처리",
         "",
-        "| 세트 | 설명 | 길이 | 모드 | 화자(추정/정답) | DER | 놓침 | 오탐 | 혼동 | 단어 화자 | CER | RTF |",
-        "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| 세트 | 설명 | 길이 | 모드 | 화자(추정/정답) | DER | 놓침 | 오탐 | 혼동 | 단어 화자 | CER | 사전 CER | RTF |",
+        "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in rows:
         lines.append(
             f"| {r['set']} | {r['description']} | {r['duration'] / 60:.1f}분 | {r['mode']} | "
             f"{r['hyp_speakers']}/{r['ref_speakers']} | {pct(r['der'])} | {pct(r['missed'])} | "
             f"{pct(r['false_alarm'])} | {pct(r['confusion'])} | {pct(r['word_speaker_accuracy'])} | "
-            f"{pct(r['cer'])} | {r['rtf']:.3f} |"
+            f"{pct(r['cer'])} | {pct(r.get('cer_terms'))} | {r['rtf'] or 0:.3f} |"
         )
-    lines += [
+    if len(public) < len(rows):
+        lines += [
+            "",
+            "고친 대본의 정답은 이 프로그램이 받아쓴 것을 사람이 듣고 고친 것이다. 고치면서 놓친 오류는 맞은 것으로 세므로 실제 오류율은 이보다 높을 수 있다. "
+            "DER은 재지 않는다(정답의 시간도 모델이 구한 단어 시간이다).",
+        ]
+    lines += [] if not public else [
         "",
         "출처: AMI Meeting Corpus (CC BY 4.0), Zeroth-Korean (CC BY 4.0), VoxConverse (CC BY 4.0, 원본 유튜브 영상 저작권은 원래 주인에게 있어 내부 시험용). "
         "한국어 세트는 낭독 문장을 이어 붙인 합성 대화이다.",
@@ -245,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     ap.add_argument("--model-dir", default=None)
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--terms", help="이 용어 사전으로 고친 뒤의 글자 오류율도 잰다")
     args = ap.parse_args(argv)
 
     all_dirs = sorted(p.parent for p in args.sets.glob("*/meta.json"))
@@ -252,6 +270,10 @@ def main(argv: list[str] | None = None) -> int:
     if not set_dirs:
         sys.exit(f"평가할 세트가 없습니다: {args.sets} (먼저 scripts/fetch_test_audio.py 실행)")
 
+    try:
+        terms = load_terms(args.terms) if args.terms else None
+    except TermsError as err:
+        sys.exit(str(err))
     block_network()
     pipeline = Wav2TxtPipeline(find_models(resolve_model_dir(args.model_dir)), device=args.device)
     load_timings = pipeline.load(lambda m: print(f"[eval] {m}", file=sys.stderr))
@@ -259,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     rows = []
     for d in set_dirs:
         print(f"[{d.name}]", file=sys.stderr)
-        rows.extend(evaluate_set(pipeline, d, args.modes))
+        rows.extend(evaluate_set(pipeline, d, args.modes, terms))
 
     results = args.sets / "results.json"
     if results.is_file():  # 일부 세트나 모드만 평가했으면 나머지의 지난 결과는 남긴다

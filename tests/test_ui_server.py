@@ -619,6 +619,54 @@ def test_a_bad_fix_is_refused(server):
         pipeline.gate.set()
 
 
+@pytest.fixture
+def references_server(tmp_path):
+    servers = []
+
+    def start(folder=tmp_path / "calls", **kwargs):
+        app = App(FakePipeline(), {}, references_dir=folder)
+        app.preload()
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, **kwargs))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        servers.append(httpd)
+        return f"http://127.0.0.1:{httpd.server_port}", app
+
+    yield start
+    for httpd in servers:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_a_corrected_transcript_is_saved_as_a_reference(references_server, tmp_path):
+    base, app = references_server()
+    assert json.loads(request(base + "/api/info")[1])["references"] is True
+    job = convert(base)
+    fix(base, job["id"], 1, [{"speaker": "화자1", "text": "네, 맞아요."}])
+    url = f"{base}/api/jobs/{job['id']}/reference"
+    status, body = request(url, data=b"")
+    saved = tmp_path / "calls" / json.loads(body)["name"]
+    assert status == 200 and (saved / "reference.txt").read_text(encoding="utf-8").splitlines()[1] == "화자1: 네, 맞아요."
+    assert wavfile.read(saved / "audio.wav")[0] == 16000
+    again = convert(base)  # 같은 녹음을 다시 변환했다
+    url = f"{base}/api/jobs/{again['id']}/reference"
+    assert request(url, data=b"")[0] == 409
+    assert request(url + "?replace=on", data=b"")[0] == 200
+    assert request(url, data=b"", headers={"Origin": "http://evil.example"})[0] == 403
+    assert request(f"{base}/api/jobs/nope/reference", data=b"")[0] == 404
+    app.file_audio_kept.clear()
+    status, body = request(url, data=b"")
+    assert status == 400 and "녹음이 서버에 남아 있지 않" in json.loads(body)["error"]
+
+
+@pytest.mark.parametrize("options", [{"folder": None}, {"allowed_hosts": None}])
+def test_references_are_saved_only_when_asked_for_on_this_computer(references_server, tmp_path, options):
+    base, _ = references_server(**options)  # 옵션 없이 켰거나, 네트워크에 열었다
+    assert json.loads(request(base + "/api/info")[1])["references"] is False
+    job = convert(base)
+    assert request(f"{base}/api/jobs/{job['id']}/reference", data=b"")[0] == 403
+    assert not (tmp_path / "calls").exists()
+
+
 # ---------- 다른 사이트에서 온 요청 막기 ----------
 def test_rejects_foreign_host(server):
     base, _ = server

@@ -453,6 +453,7 @@
         <label><input type="checkbox" id="follow" checked> 재생 위치 따라가기</label>
         <button id="copy">TXT 복사</button>
         <button id="download">TXT 다운로드</button>
+        <button id="saveReference" class="hidden" title="고친 대본과 녹음을 정확도를 잴 때 쓸 정답으로 이 컴퓨터에 저장합니다. 처음부터 끝까지 듣고 고친 뒤에 누르세요">정답 원고로 저장</button>
       </div>
       <div class="hint hidden" id="rolesHint">고객센터 통화로 보여 상담원과 고객으로 표시했습니다. 틀렸으면 이름을 눌러 바꾸세요. 지우면 원래 이름으로 돌아갑니다.</div>
 
@@ -580,6 +581,7 @@
         FILE_PROMPT.meta = "WAV · m4a(음성 메모) · mp3 · flac 등";
         if (!state.file) $("fileMeta").textContent = FILE_PROMPT.meta;
       }
+      $("saveReference").classList.toggle("hidden", !info.references);  // wav2txt-ui --references로 켰을 때만
       if (info.model_status === "ready") {
         pill.className = "pill ok"; pill.textContent = "모델 준비됨"; state.modelReady = true; updateRun(); return;
       }
@@ -1361,8 +1363,8 @@
   const inTurn = (change) => { const turn = resultTurn.then(change); resultTurn = turn.catch(() => {}); return turn; };
   const rowAt = (line, part) => $("transcript").children[state.result.utterances.findIndex((u) => u.line === line && u.part === part)];
 
-  // change: 그 줄의 지금 조각들을 받아 새 조각들을 돌려준다(null이면 원래대로). 화면을 바꿨으면 true
-  const saveLine = (line, change) => inTurn(async () => {
+  // change: 그 줄의 지금 조각들을 받아 새 조각들을 돌려준다(null이면 원래대로). saved는 다시 그리기 직전에 부른다. 화면을 바꿨으면 true
+  const saveLine = (line, change, saved = () => {}) => inTurn(async () => {
     const id = state.jobId, u = state.result?.utterances.find((x) => x.line === line);
     if (!u) return false;
     const parts = change(state.result.edits[line] || [{ speaker: u.speaker, text: null }]);
@@ -1372,7 +1374,7 @@
     if (res.status === 404) throw new Error("이 대본은 서버에 남아 있지 않아 고칠 수 없습니다. 다시 변환해 주세요");
     if (!res.ok) throw new Error(job.error || res.statusText);
     if (state.jobId !== id) return false;  // 그사이 결과가 지워졌거나 바뀌었다
-    if (draft && draft.saving) draft = null;
+    saved();
     state.result = job.result;
     renderSpeakers();
     return true;
@@ -1440,7 +1442,7 @@
     if (save && (change || pieces.join("\n") !== before)) {
       draft.saving = true;
       try {
-        await saveLine(line, change || replaced);
+        await saveLine(line, change || replaced, () => { draft = null; });
       } catch (e) {
         if (!draft) return false;
         draft.saving = false;
@@ -1455,6 +1457,23 @@
     if (state.result) (rowAt(line, part) || rowAt(line, 0))?.focus({ preventScroll: true });  // 이어서 Space로 들을 수 있게 단추가 아니라 줄에 둔다
     return true;
   }
+
+  // 정확도를 재려고(scripts/evaluate.py) 듣고 고친 대본을 녹음과 함께 저장한다
+  $("saveReference").addEventListener("click", async () => {
+    if (draft && !(await closeFixer(true))) return;  // 적던 줄까지 넣는다
+    const send = (query) => fetch(`/api/jobs/${state.jobId}/reference${query}`, { method: "POST" });
+    try {
+      await namesTurn;
+      let res = await send("");
+      if (res.status === 409) {
+        if (!confirm("이 녹음의 정답 원고가 이미 있습니다. 지금 대본으로 바꿀까요?\n전에 고쳐 저장한 내용은 사라집니다.")) { setStatus("정답 원고를 저장하지 않았습니다. 전에 저장한 것이 그대로 있습니다"); return; }
+        res = await send("?replace=on");
+      }
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || res.statusText);
+      setStatus(escapeHtml(`정답 원고를 저장했습니다: ${body.folder}`));
+    } catch (e) { setStatus(escapeHtml(e.message || String(e)), true); }
+  });
 
   // ---------- 재생 위치 동기화 ----------
   function seek(t, play = false) {

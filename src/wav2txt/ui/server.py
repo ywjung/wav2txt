@@ -41,6 +41,7 @@ from wav2txt.edits import Part, edit_line, read_parts
 from wav2txt.number_check import unheard_numbers
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 from wav2txt.pipeline import JobCancelled
+from wav2txt.references import DEFAULT_DIR, ReferenceExists, save_reference
 from wav2txt.summary import Summarizer, SummaryCancelled, SummaryError, add_summary_options
 
 MAX_UPLOAD_BYTES = 4 * 1024**3  # 4 GiB: WAV 파일 형식의 최대 크기 (44.1kHz 스테레오 16비트로 약 6시간)
@@ -289,13 +290,14 @@ class App:
 
     def __init__(
         self, pipeline: PipelineLike, info: dict[str, Any], testsets_dir: Path | None = None, terms: Any = None,
-        summarizer: Summarizer | None = None,
+        summarizer: Summarizer | None = None, references_dir: Path | None = None,
     ) -> None:
         self.pipeline = pipeline
         self.info = info
         self.testsets_dir = testsets_dir
         self.terms = terms  # TermsStore. 없으면(--terms none) 용어를 고치지 않고 화면에서도 관리하지 않는다
         self.summarizer = summarizer  # 없으면 화면에 요약 칸이 나오지 않는다
+        self.references_dir = references_dir  # 고친 대본을 정답 원고로 저장할 폴더. 없으면 저장하지 않는다(녹음이 디스크에 남으므로)
         self.summaries: OrderedDict[str, SummaryJob] = OrderedDict()
         self.model_status = "loading"
         self.model_error: str | None = None
@@ -423,6 +425,20 @@ class App:
         if job is not None:
             job.names = names
         return job
+
+    # ---------- 정답 원고 ----------
+    def save_reference(self, job_id: str, replace: bool) -> Path | None:
+        """고친 대본과 녹음을 정답 원고로 저장하고 그 폴더를 돌려준다. 없는 작업이면 None."""
+        assert self.references_dir is not None
+        job = self.jobs.get(job_id)
+        if job is None:
+            return None
+        if job.result is None:
+            raise ValueError("변환이 끝난 대본만 저장할 수 있습니다")
+        wav = self.recording_wav(job_id)
+        if wav is None:
+            raise ValueError("녹음이 서버에 남아 있지 않아 저장할 수 없습니다. 다시 변환해 주세요")
+        return save_reference(self.references_dir, job.id, job.filename, job.options.get("language"), wav, job.result, job.names, replace)
 
     # ---------- 요약 ----------
     def summary_state(self) -> dict[str, Any]:
@@ -759,7 +775,8 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             elif path == "/api/info":
                 self._json(
                     HTTPStatus.OK,
-                    {**app.info, "terms": app.terms_state(editable=False)["count"], "model_status": app.model_status, "model_error": app.model_error},
+                    {**app.info, "terms": app.terms_state(editable=False)["count"], "references": editable and app.references_dir is not None,
+                     "model_status": app.model_status, "model_error": app.model_error},
                 )
             elif path == "/api/terms":
                 self._json(HTTPStatus.OK, app.terms_state(editable))
@@ -800,7 +817,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             if url.path == "/api/summary":
                 self._start_summary(parse_qs(url.query))
                 return
-            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names" | "lines"]
+            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names" | "lines" | "reference"]
             if len(parts) == 5 and parts[2] == "summary" and parts[4] == "cancel":
                 self._summary_json(HTTPStatus.ACCEPTED, app.cancel_summary(parts[3]))
                 return
@@ -812,6 +829,9 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "names":
                 self._change_job(parts[3], app.set_names, MAX_CHANGE_BYTES)
+                return
+            if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "reference":
+                self._save_reference(parts[3], parse_qs(url.query).get("replace") == ["on"])
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "lines":
                 self._change_job(parts[3], app.edit_line, MAX_CHANGE_BYTES)
@@ -883,6 +903,24 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 self._job_json(HTTPStatus.OK, change(job_id, body))
             except ValueError as err:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
+
+        def _save_reference(self, job_id: str, replace_saved: bool) -> None:
+            if not editable or app.references_dir is None:
+                self._json(HTTPStatus.FORBIDDEN, {"error": "정답 원고를 저장하려면 이 컴퓨터에서 wav2txt-ui --references로 켜세요"})
+                return
+            try:
+                folder = app.save_reference(job_id, replace_saved)
+            except ReferenceExists as err:
+                self._json(HTTPStatus.CONFLICT, {"error": str(err)})
+            except ValueError as err:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
+            except OSError as err:
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"정답 원고를 저장하지 못했습니다: {err.strerror or err}"})
+            else:
+                if folder is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "작업을 찾을 수 없습니다"})
+                else:
+                    self._json(HTTPStatus.OK, {"name": folder.name, "folder": str(folder)})
 
         def _save_terms(self) -> None:
             from wav2txt.terms import TermsConflict
@@ -980,6 +1018,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--terms", help="업무 용어 교정 사전 파일 (기본: $WAV2TXT_TERMS 또는 모델 폴더 옆 terms.txt, 쓰지 않으려면 none)"
     )
+    parser.add_argument(
+        "--references", nargs="?", const=DEFAULT_DIR, type=Path, metavar="DIR",
+        help=f"듣고 고친 대본과 그 녹음을 정답 원고로 저장하는 단추를 보인다 (폴더를 적지 않으면 {DEFAULT_DIR}). 정확도를 잴 때만 쓴다",
+    )
     add_summary_options(parser)
     args = parser.parse_args(argv)
 
@@ -1031,7 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
         + (f" · 용어 사전 {len(terms)}개: {terms.source}" if terms else ""),
         file=sys.stderr,
     )
-    app = App(pipeline, info, testsets_dir, store, summarizer)
+    app = App(pipeline, info, testsets_dir, store, summarizer, args.references)
     if testsets_dir is not None:
         print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)
 

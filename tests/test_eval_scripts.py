@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from wav2txt.models import Utterance, Word
+from wav2txt.models import Turn, Utterance, Word
 from wav2txt.pipeline import Result
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -27,6 +27,16 @@ def load(name):
 fetch = load("fetch_test_audio")
 ev = load("evaluate")
 SR = fetch.SR
+
+
+def silent_wav(seconds):
+    import io
+
+    from scipy.io import wavfile
+
+    buffer = io.BytesIO()
+    wavfile.write(buffer, 16000, np.zeros(int(seconds * 16000), dtype=np.int16))
+    return buffer.getvalue()
 
 
 def tone(seconds, freq=220.0):
@@ -201,6 +211,35 @@ def test_evaluation_stops_instead_of_scoring_a_failed_diarization(tmp_path):
     assert not (tmp_path / "hyp-auto.txt").exists()
 
 
+def test_corrected_calls_are_scored_with_and_without_the_dictionary(tmp_path):
+    from wav2txt.references import save_reference
+    from wav2txt.terms import Terms
+
+    wav = silent_wav(1.0)
+    corrected = {
+        "duration": 1.0, "speakers": ["화자1", "화자2"], "roles": {}, "edits": {"1": []},
+        "utterances": [{"speaker": "화자1", "text": "고객센터입니다"}, {"speaker": "화자2", "text": "네네"}],
+        "spans": [{"speaker": "화자1", "start": 0.0, "end": 0.5}, {"speaker": "화자2", "start": 0.5, "end": 1.0}],
+    }
+    folder = save_reference(tmp_path, "job", "통화.wav", None, wav, corrected, {})
+
+    class Pipeline:
+        def run(self, audio, options):
+            assert options.language is None
+            words = (Word("고갱센터입니다", 0.0, 0.5), Word("네네", 0.5, 1.0))
+            return Result([Utterance("화자1", 0.0, 1.0, "고갱센터입니다 네네", words)], list(words), [Turn(0.0, 1.0, "화자1")], 1.0)
+
+    (row,) = ev.evaluate_set(Pipeline(), folder, ["auto"], Terms.parse("고객센터 = 고갱센터"))
+    assert row["cer"] == pytest.approx(1 / 9) and row["cer_terms"] == 0
+    assert row["word_speaker_accuracy"] == 0.5  # 둘째 사람의 말까지 화자1로 적었다
+    # 정답의 시간이 모델이 구한 단어 시간이라 놓친 말과 없는 말은 잴 수 없다
+    assert row["der"] is None and row["missed"] is None and row["false_alarm"] is None and row["confusion"] == 0.5
+    report = ev.render_report([row], {}, "cpu")
+    assert "0.0%" in report and "AMI" not in report and "공개 시험 녹음" not in report
+    (row,) = ev.evaluate_set(Pipeline(), folder, ["auto"])
+    assert row["cer_terms"] is None
+
+
 def test_partial_evaluation_keeps_the_other_results(tmp_path, monkeypatch):
     for name in ("a", "b"):
         (tmp_path / name).mkdir()
@@ -215,7 +254,7 @@ def test_partial_evaluation_keeps_the_other_results(tmp_path, monkeypatch):
         def load(self, progress):
             return {}
 
-    def evaluate_set(pipeline, set_dir, modes):
+    def evaluate_set(pipeline, set_dir, modes, terms):
         return [{"set": set_dir.name, "mode": m, "run": run} for m in modes]
 
     monkeypatch.setattr(ev, "block_network", lambda: None)
