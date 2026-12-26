@@ -41,6 +41,36 @@ def test_model_is_told_who_speaks_in_the_transcript(ollama):
     assert "화자는" not in told("시각이 없는 다른 글\n장소: 본관")  # wav2txt가 만든 대본이 아니면 화자를 알 수 없다
 
 
+def call(agent="상담원", customer="고객", greeting="안녕하세요. 푸른가구 고객센터입니다. 무엇을 도와드릴까요?"):
+    lines = [(agent, greeting), (customer, "의자 색이 다르게 왔어요."), (agent, "확인해 드리겠습니다."), (customer, "네.")]
+    return "".join(f"[00:00:{i:02d} - 00:00:{i:02d}] {who}: {text}\n" for i, (who, text) in enumerate(lines))
+
+
+@pytest.mark.parametrize("transcript, agent, customer", [
+    (call(), "상담원", "고객"),
+    (call("화자2", "박 선생님"), "화자2", "박 선생님"),  # 이름을 바꿨어도 한 말로 안다
+    (call(greeting="네."), "상담원", "고객"),  # 통화 중간부터 녹음되어 사용자가 이름을 정해 주었다
+])
+def test_a_call_to_a_service_desk_is_summarized_as_a_call(ollama, transcript, agent, customer):
+    Summarizer(ollama.url).summarize(transcript)
+    system, user = (m["content"] for m in ollama.chats[0]["messages"])
+    assert [t for t in ("[문의 내용]", "[안내한 내용]", "[남은 약속]") if t in system] == ["[문의 내용]", "[안내한 내용]", "[남은 약속]"]
+    assert "[결정과 할 일]" not in system and "[주요 내용]" not in system
+    assert f"상담원은 '{agent}', 고객은 '{customer}'" in user
+
+
+@pytest.mark.parametrize("transcript", [
+    call("김 대리", "이 과장", greeting="회의를 시작하겠습니다."),
+    call("상담원", "상담원"),  # 한 사람으로 묶였다
+    "시각도 이름도 없는 메모. 고객센터입니다. 무엇을 도와드릴까요?",
+])
+def test_other_talks_are_summarized_as_before(ollama, transcript):
+    Summarizer(ollama.url).summarize(transcript)
+    system, user = (m["content"] for m in ollama.chats[0]["messages"])
+    assert "[주요 내용]" in system and "[결정과 할 일]" in system and "[남은 약속]" not in system
+    assert "상담원은" not in user
+
+
 def test_long_transcript_is_never_cut_silently(ollama):
     # Ollama는 기본으로 넘치는 앞부분을 말없이 잘라 낸다. 자르지 말라고 하고, 필요한 만큼 자리를 달라고 한다
     long = "고객: " + "가" * 50_000

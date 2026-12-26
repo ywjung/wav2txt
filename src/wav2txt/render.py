@@ -10,6 +10,7 @@ from wav2txt.models import Utterance
 
 _LINE_TIME = re.compile(r"^\[\d+:\d\d:\d\d - \d+:\d\d:\d\d\] ", re.M)
 _SPEAKER = re.compile(_LINE_TIME.pattern + r"([^:\n]+): ", re.M)
+_SPOKEN = re.compile(_SPEAKER.pattern + r"(.*)$", re.M)
 _OVERLAP = re.compile(r" \(동시 발화: ([^)\n]+)\)$", re.M)
 
 
@@ -46,6 +47,11 @@ def strip_times(transcript: str) -> str:
 def strip_labels(transcript: str) -> str:
     """시각, 화자 이름, 동시 발화 표시를 빼고 한 말만 남긴다."""
     return _OVERLAP.sub("", strip_times(_SPEAKER.sub("", transcript)))
+
+
+def spoken_lines(transcript: str) -> list[tuple[str, str]]:
+    """대본의 (화자 이름, 한 말)들. render_txt()의 형식이 아닌 줄은 뺀다."""
+    return _SPOKEN.findall(_OVERLAP.sub("", transcript))
 
 
 def speaker_names(transcript: str) -> list[str]:
