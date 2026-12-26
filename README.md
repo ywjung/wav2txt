@@ -501,8 +501,8 @@ ollama pull qwen3.8:27b-mlx
 
 | 할 일 | 명령 |
 |-------|------|
-| 개발(pytest), 번들(pip), 평가(pyarrow) 도구까지 설치하기 | `uv sync --all-groups` |
-| 단위 테스트 (모델 불필요) | `uv run pytest` |
+| 개발(pytest, playwright), 번들(pip), 평가(pyarrow) 도구까지 설치하기 | `uv sync --all-groups` |
+| 단위 테스트와 화면 테스트 (모델 불필요. 화면 테스트는 설치된 Chrome으로 하고, 없으면 건너뜀) | `uv run pytest` |
 | `./models`에 모델 받기 (`models.lock.json`의 버전) | `uv run python scripts/prepare_bundle.py --models-only --output .` |
 | 웹 화면 켜기 | `uv run wav2txt-ui` |
 | 실제 모델로 오프라인 통합 테스트 | `uv run pytest -m integration -o addopts=""` |
