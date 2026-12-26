@@ -73,9 +73,21 @@
   .pill .spinner { margin: 0; }
   header .theme { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; flex: none; }
   header .theme select { width: auto; padding: 4px 26px 4px 9px; font-size: 13px; }
-  header button, header a.hbtn { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
-  header a.hbtn { border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); color: var(--text); text-decoration: none; line-height: 1.5; }
-  header a.hbtn:hover { background: var(--hover-bg); }
+  header > button, header a.hbtn, .recent summary { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
+  header a.hbtn, .recent summary { border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); color: var(--text); text-decoration: none; line-height: 1.5; }
+  header a.hbtn:hover, .recent summary:hover, .recent[open] summary { background: var(--hover-bg); }
+  .recent { position: relative; }
+  .recent summary { display: flex; align-items: center; gap: 4px; list-style: none; cursor: pointer; }
+  .recent summary::-webkit-details-marker { display: none; }
+  .recent-card { position: absolute; right: 0; top: calc(100% + 6px); z-index: 12; width: min(380px, calc(100vw - 24px)); padding: 6px; border-radius: 12px; background: var(--panel); box-shadow: var(--pop); }
+  .recent ul { max-height: min(420px, 60vh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 0; padding: 0; list-style: none; }
+  .recent li button { display: block; width: 100%; padding: 7px 10px; border-color: transparent; background: none; text-align: left; }
+  .recent li button:hover { background: var(--hover-bg); }
+  .recent li button[aria-current="true"] { background: var(--accent-weak); }
+  .recent li :is(b, span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recent li b { font-size: 14px; font-weight: 500; }
+  .recent li span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .recent .hint { margin: 4px 0 0; padding: 8px 10px 6px; border-top: 1px solid var(--line); font-size: 12px; }
   #setupToggle { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; }
   #setupToggle[aria-expanded="true"] .i { display: none; }
 
@@ -170,9 +182,9 @@
   main[data-view="live"]:not(.with-setup) .meter { flex: 1; margin: 0; height: 6px; }
 
   /* ---------- 알림 줄: 화면 맨 위. 바뀐 것이 있을 때만 나온다 ---------- */
-  .status { padding: 9px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+  .status { padding: 9px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
   .status:empty { display: none; }
-  .status.err { color: var(--danger); background: var(--err-bg); border-color: var(--err-line); white-space: pre-wrap; }
+  .status.err { color: var(--danger); background: var(--err-bg); border-color: var(--err-line); }
   .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--spinner-track); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -224,23 +236,28 @@
   .volume input { width: 72px; accent-color: var(--muted); }
   .chip.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
   .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line-strong); background: none; color: var(--text-2); font-size: 12px; white-space: nowrap; }
-  .timeline { --lane: 22px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; max-height: 158px; overflow-y: auto; scrollbar-width: thin; }
-  .legend { display: grid; grid-auto-rows: var(--lane); row-gap: 4px; align-content: start; min-width: 64px; max-width: 168px; }
+  .timeline { --lane: 22px; --gap: 4px; --inset: 3px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; max-height: 226px; overflow-y: auto; scrollbar-width: thin; }
+  .timeline.many { --lane: 18px; --gap: 2px; }  /* 화자 6~7명 */
+  .timeline.crowd { --lane: 15px; --gap: 2px; --inset: 2px; }  /* 8명부터. 12명까지 넘기지 않고 다 보인다 */
+  .crowd .legend :is(button.spk, input.spk-edit) { font-size: 12px; line-height: 1; }
+  .legend { display: grid; grid-auto-rows: var(--lane); row-gap: var(--gap); align-content: start; min-width: 64px; max-width: 168px; }
   .legend button.spk { display: flex; align-items: center; gap: 6px; min-width: 0; height: var(--lane); margin-left: -6px; padding: 0 6px; font-size: 13px; border-color: transparent; background: none; border-radius: 6px; }
   .legend button.spk > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .legend button.spk:hover { background: var(--hover-bg); }
   .legend input.spk-edit { width: 100%; min-width: 110px; height: var(--lane); padding: 0 6px; font-size: 13px; border: 1px solid var(--accent); border-radius: 6px; }
   .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
   .tracks { position: relative; cursor: pointer; user-select: none; touch-action: pan-y; border-radius: 4px; }
-  .track { position: relative; height: var(--lane); margin-bottom: 4px; background: var(--hover-bg); border-radius: 5px; overflow: hidden; }
-  .seg { position: absolute; top: 3px; bottom: 3px; min-width: 2px; border-radius: 3px; }
+  .track { position: relative; height: var(--lane); margin-bottom: var(--gap); background: var(--hover-bg); border-radius: 5px; overflow: hidden; }
+  .seg { position: absolute; top: var(--inset); bottom: var(--inset); min-width: 2px; border-radius: 3px; }
   .playhead { position: absolute; top: 0; bottom: 18px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); pointer-events: none; left: 0; will-change: transform; z-index: 1; }
   .axis { position: sticky; bottom: 0; height: 18px; background: var(--panel); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .axis span { position: absolute; transform: translateX(-50%); }
   .axis span:first-child { transform: none; }
 
   /* ---------- 대본 ---------- */
-  .script { display: flex; flex-direction: column; padding: 10px 6px 6px; }
+  .script { display: flex; flex-direction: column; padding: 10px 6px 6px; position: relative; }
+  #backToNow { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2; padding: 6px 16px; border-radius: 999px; font-size: 13px; background: var(--btn); border-color: var(--btn); color: var(--on-btn); box-shadow: 0 4px 14px rgb(0 0 0 / .25); }
+  #backToNow:hover { background: var(--btn-hover); }
   .script-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 0 8px 8px 10px; }
   .script-head .spacer { flex: 1; }
   .script-head button { padding: 5px 11px; font-size: 13px; }
@@ -409,12 +426,16 @@
     #result { display: flex; flex-direction: column; }  /* 격자 칸 안에서는 sticky가 그 칸을 벗어나지 못한다 */
     .player { position: sticky; top: 0; z-index: 3; }
     .summary { align-self: stretch; }
-    .timeline { max-height: 100px; }
     .transcript, pre.txt { max-height: none; overflow: visible; }  /* 페이지와 함께 넘긴다 */
+    #backToNow { position: fixed; }
     .utt { scroll-margin: calc(var(--player, 150px) + 8px) 0 12px; }
   }
+  @media (max-width: 900px) {
+    header { flex-wrap: wrap; padding: 8px 16px; row-gap: 6px; position: relative; }
+    .recent { position: static; }  /* 단추가 화면 가운데에 있으면 목록이 왼쪽으로 넘친다. 머리줄 너비에 맞춘다 */
+    .recent-card { right: 12px; }
+  }
   @media (max-width: 760px) {
-    header { flex-wrap: wrap; padding: 8px 16px; row-gap: 6px; }
     .term-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
     .term-row .variants { grid-column: 1 / -1; grid-row: 2; }
     .term-row .acts { grid-column: 2; grid-row: 1; }
@@ -424,9 +445,10 @@
   @media (max-width: 600px) {
     main { padding: 12px 12px 20px; }
     header { padding: 8px 12px; }
-    header .offline { display: none; }
+    header .offline, #recentCount { display: none; }
+    header .theme { gap: 0; font-size: 0; }  /* 단추가 두 줄에 들어가게 '테마' 글자를 뺀다. 고르기 칸에 이름이 따로 있다 */
     .player { padding: 10px 12px 8px; }
-    .controls { gap: 6px; }
+    .controls { gap: 6px; flex-wrap: wrap; }
     .volume input { display: none; }
     .stat.first { padding-left: 0; border-left: 0; }
     .utt { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; padding: 6px 8px 8px; }
@@ -450,14 +472,14 @@
   @keyframes pulse { 50% { opacity: .35; } }
   /* 손가락으로 누르는 화면: 자주 누르는 것을 누르기 쉬운 크기로. 소리 크기는 기기의 단추로 바꾼다 */
   @media (pointer: coarse) {
-    header button, header a.hbtn, header .theme select { min-height: 36px; padding-top: 6px; padding-bottom: 6px; }
-    .timeline { --lane: 32px; max-height: 190px; }
-    .track { margin-block: 0 4px; }
-    .seg { top: 8px; bottom: 8px; }
+    header > button, header a.hbtn, .recent summary, header .theme select { min-height: 36px; padding-top: 6px; padding-bottom: 6px; }
+    .timeline { --lane: 32px; --inset: 8px; max-height: 286px; }
+    .timeline.many { --lane: 24px; --inset: 5px; }
+    .timeline.crowd { --lane: 20px; --inset: 4px; }
     .utt :is(.who, .who-pick, .fix), .fixer-foot button, .script-head button, .usage summary { min-height: 36px; }
     .utt .fix { min-width: 36px; }
     .utt .fix .i { opacity: .7; }
-    .switch, .summary button, .summary select { min-height: 36px; }
+    .switch, .summary button, .summary select, #backToNow { min-height: 36px; }
     .term-row .acts button { min-height: 36px; padding: 6px 10px; }
     .volume { display: none; }
     button.info { width: 24px; height: 24px; }
@@ -471,6 +493,13 @@
   <span class="pill offline" tabindex="0" data-tip="외부로 나가는 네트워크 연결을 막고 실행합니다. 녹음과 대본은 이 컴퓨터를 벗어나지 않습니다"><i class="i lock"></i>오프라인 모드</span>
   <span class="spacer"></span>
   <button id="setupToggle" class="hidden" aria-expanded="false" aria-controls="setup"><i class="i plus"></i><span id="setupLabel">새 변환</span></button>
+  <details class="recent hidden" id="recent">
+    <summary>최근 결과<span id="recentCount"></span></summary>
+    <div class="recent-card">
+      <ul id="recentList"></ul>
+      <p class="hint">최근 20개까지이고, 서버를 끄면 사라집니다. 필요한 대본은 TXT로 받아 두세요</p>
+    </div>
+  </details>
   <button id="termsOpen" class="hidden" data-tip="받아쓰기가 자주 틀리는 회사명·업무 용어를 정해진 표기로 고칩니다">용어 사전</button>
   <a class="hbtn" id="helpOpen" href="/help" target="_blank" rel="noopener" data-tip="사용 순서와 화면 설명을 새 탭에서 엽니다">도움말</a>
   <label class="theme">테마
@@ -489,7 +518,7 @@
     <section class="panel source">
       <h2>녹음</h2>
       <label class="drop" id="drop">
-        <input type="file" id="file" accept=".wav,audio/wav,audio/x-wav">
+        <input type="file" id="file" multiple accept=".wav,audio/wav,audio/x-wav">
         <strong id="fileName">파일을 끌어다 놓거나 클릭해서 선택</strong>
         <span id="fileMeta">WAV 파일 (PCM 정수 또는 float)</span>
       </label>
@@ -630,6 +659,7 @@
         </div>
         <div class="transcript" id="transcript"></div>
         <pre class="txt hidden" id="txtPreview" tabindex="0" aria-label="저장될 TXT"></pre>
+        <button class="hidden" id="backToNow">지금 위치로</button>
       </section>
 
     </div>
@@ -701,7 +731,7 @@
     try { t === "system" ? localStorage.removeItem("wav2txt-theme") : localStorage.setItem("wav2txt-theme", t); } catch (_) {}
   });
   const audio = $("audio");
-  const state = { file: null, result: null, resultFile: null, resultUrl: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {}, jobId: null };
+  const state = { files: [], result: null, resultFile: null, resultUrl: null, colors: {}, wordEls: [], uttEls: [], modelReady: false, busy: false, testsets: {}, testsetToken: 0, names: {}, jobId: null };
   // 마이크 녹음 상태 (아래 "마이크 실시간 받아쓰기")
   const live = { recording: false, id: null, ctx: null, stream: null, node: null, rate: 16000, pending: [], sent: 0, started: 0, clock: null, sender: null, lines: 0 };
   // 초기화할 때 되돌릴 옵션 기본값 (페이지를 처음 열었을 때의 값)
@@ -744,53 +774,75 @@
   $("setupToggle").addEventListener("click", () => openSetup(!page.classList.contains("with-setup")));
 
   const updateRun = () => {
-    $("run").disabled = !(state.file && state.modelReady && !state.busy);
+    $("run").disabled = !(state.files.length && state.modelReady && !state.busy);
     $("reset").disabled = state.busy;  // 변환 중에는 결과를 기다려야 하므로 막는다
     $("testset").disabled = state.busy;
     $("useTerms").disabled = $("termsUse").disabled = state.busy;  // 도는 변환·녹음은 시작할 때 고른 대로 끝난다
-    $("rec").disabled = !(state.modelReady && micSupported() && (!state.busy || live.recording));
+    $("rec").disabled = !live.recording && !(state.modelReady && micSupported() && !state.busy);  // 연결이 끊겨도 녹음은 끝낼 수 있다
   };
   const micSupported = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioWorkletNode);
 
   // ---------- 서버 상태 ----------
+  // 준비된 뒤에도 가끔 확인해, 서버가 꺼졌으면 알리고 다시 켜지면 이어 간다
+  let connected = true, modelStatus = "", checkTimer = null;
+  function lostServer() {
+    connected = false; modelStatus = "";
+    const pill = $("modelPill");
+    pill.className = "pill err"; pill.textContent = "서버 연결 안 됨";
+    pill.dataset.tip = "서버가 꺼졌거나 연결이 끊겼습니다. 보고 있는 대본은 그대로 복사하거나 TXT로 받을 수 있습니다";
+    checkLater(1500);
+  }
+  function checkLater(ms) { clearTimeout(checkTimer); checkTimer = setTimeout(pollInfo, ms); }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollInfo(); });
   async function pollInfo() {
-    try {
-      const info = await (await fetch("/api/info")).json();
-      const pill = $("modelPill");
-      const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`);
-      pill.dataset.tip = [`장치 ${info.device}`, ...rev].join("\n");
-      if (info.converter) {  // 서버가 afconvert(macOS)나 ffmpeg로 WAV 외 형식을 바꿀 수 있다
-        $("file").accept = ".wav,.m4a,.mp3,.aac,.flac,.aif,.aiff,.caf,.mp4,audio/*";
-        FILE_PROMPT.meta = "WAV · m4a(음성 메모) · mp3 · flac 등";
-        if (!state.file) $("fileMeta").textContent = FILE_PROMPT.meta;
-      }
-      $("saveReference").classList.toggle("hidden", !info.references);  // wav2txt-ui --references로 켰을 때만
-      if (info.model_status === "ready") {
-        pill.className = "pill ok"; pill.textContent = "모델 준비됨"; state.modelReady = true; updateRun(); return;
-      }
-      if (info.model_status === "error") {
-        pill.className = "pill err"; pill.textContent = "모델 오류";
-        setStatus(escapeHtml(info.model_error || "모델을 불러오지 못했습니다"), true); return;
-      }
-      pill.className = "pill warn"; pill.innerHTML = '<span class="spinner"></span>모델 불러오는 중';
-    } catch (e) {
-      $("modelPill").className = "pill err"; $("modelPill").textContent = "서버 연결 안 됨";
+    let info;
+    try { info = await (await fetch("/api/info")).json(); } catch (_) { lostServer(); return; }
+    checkLater(info.model_status === "loading" ? 1500 : 5000);
+    if (!connected) { connected = true; serverIsBack(); }
+    if (info.model_status !== modelStatus) { modelStatus = info.model_status; showInfo(info); }
+  }
+  function showInfo(info) {
+    const pill = $("modelPill");
+    const rev = Object.values(info.models || {}).map((m) => `${m.repo_id.split("/")[1]}@${m.revision.slice(0, 7)}`);
+    pill.dataset.tip = [`장치 ${info.device}`, ...rev].join("\n");
+    if (info.converter) {  // 서버가 afconvert(macOS)나 ffmpeg로 WAV 외 형식을 바꿀 수 있다
+      $("file").accept = ".wav,.m4a,.mp3,.aac,.flac,.aif,.aiff,.caf,.mp4,audio/*";
+      FILE_PROMPT.meta = "WAV · m4a(음성 메모) · mp3 · flac 등";
+      if (!state.files.length) $("fileMeta").textContent = FILE_PROMPT.meta;
     }
-    setTimeout(pollInfo, 1500);
+    $("saveReference").classList.toggle("hidden", !info.references);  // wav2txt-ui --references로 켰을 때만
+    state.modelReady = info.model_status === "ready"; updateRun();
+    if (state.modelReady) { pill.className = "pill ok"; pill.textContent = "모델 준비됨"; return; }
+    if (info.model_status === "error") {
+      pill.className = "pill err"; pill.textContent = "모델 오류";
+      setStatus(escapeHtml(info.model_error || "모델을 불러오지 못했습니다"), true); return;
+    }
+    pill.className = "pill warn"; pill.innerHTML = '<span class="spinner"></span>모델 불러오는 중';
+  }
+  async function serverIsBack() {
+    try {
+      const kept = await loadRecents(), id = state.result && state.jobId;
+      if (id && !kept.some((job) => job.id === id)) {
+        unsaved.delete(id);
+        setStatus("서버가 다시 켜져 이 대본은 서버에 남아 있지 않습니다. 더 고칠 수 없으니 필요하면 TXT로 받아 두세요", true);
+      } else if (unsaved.size) sendNames("다시 연결되어 바꾼 이름을 저장했습니다");
+    } catch (_) { /* 또 끊겼으면 pollInfo가 다시 알아챈다 */ }
   }
 
   // ---------- 파일 선택 ----------
-  function pickFile(file, fromTestset = false) {
-    if (!file) return;
+  const MAX_FILES = 20;  // 서버가 들고 있는 결과 수와 같다. 더 보내면 먼저 변환한 것이 밀려난다
+  function pickFiles(files, fromTestset = false) {
+    if (!files.length) return;
+    if (files.length > MAX_FILES) { setStatus(`한 번에 ${MAX_FILES}개까지 변환할 수 있습니다. 나눠서 골라 주세요 (고른 파일 ${files.length}개)`, true); return; }
     if (!fromTestset) clearTestset();
-    state.file = file;
-    $("fileName").textContent = file.name;
-    $("fileMeta").textContent = fmtSize(file.size);
+    state.files = [...files];
+    $("fileName").textContent = files.length > 1 ? `${files[0].name} 외 ${files.length - 1}개` : files[0].name;
+    $("fileMeta").textContent = fmtSize(state.files.reduce((sum, f) => sum + f.size, 0));
     $("drop").classList.add("chosen");
     updateRun();
   }
   function clearFile() {
-    state.file = null;
+    state.files = [];
     $("file").value = "";
     $("fileName").textContent = FILE_PROMPT.name;
     $("fileMeta").textContent = FILE_PROMPT.meta;
@@ -798,7 +850,7 @@
     updateRun();
   }
   $("file").addEventListener("change", (e) => {
-    pickFile(e.target.files[0]);
+    pickFiles(e.target.files);
     e.target.value = "";  // 다른 파일을 끌어다 놓은 뒤 같은 파일을 또 골라도 브라우저가 알려 주게
   });
 
@@ -846,7 +898,7 @@
       const blob = await res.blob();
       if (token !== state.testsetToken) return;  // 그사이 다른 것을 골랐다
       testsetLoading = false;
-      pickFile(new File([blob], `${name}.wav`, { type: "audio/wav" }), true);
+      pickFiles([new File([blob], `${name}.wav`, { type: "audio/wav" })], true);
       // 세트의 언어로 맞춘다 (AMI 회의는 영어). 화자 수는 비교할 수 있도록 사용자가 정하게 둔다
       restoreLanguage();
       if (t.language && [...$("language").options].some((o) => o.value === t.language)) {
@@ -875,28 +927,27 @@
     $("speakerMode").dispatchEvent(new Event("change"));
     clearResult();
   }
-  // 지난 결과·상태 문구를 지운다 (초기화, 변환·녹음 시작 때). 파일과 옵션은 그대로 둔다
-  function clearResult() {
+  // 지난 결과·상태 문구를 지운다 (초기화, 녹음 시작 때). 파일과 옵션은 그대로 둔다. 서버에 남은 것은 '최근 결과'에서 다시 연다
+  function clearResult() { dropResult(); remember(null); setView("start"); }
+  function dropResult() {
     setStatus("");
     stopSummary(); Object.assign(summary, { text: "", source: "", note: "", failed: false }); drawSummary(); $("summaryBox").classList.add("hidden");
     audio.pause(); audio.removeAttribute("src"); audio.load();
     if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
     state.resultFile = state.resultUrl = null;
-    remember(null);
     state.result = null; state.jobId = null; draft = null; $("addTerm").classList.add("hidden"); state.colors = {}; state.names = {}; state.wordEls = []; state.uttEls = []; lastUtt = null;
     ["resultTitle", "stats", "timeline", "legend", "transcript", "txtPreview"].forEach((id) => $(id).replaceChildren());
-    setView("start");
   }
-  $("reset").addEventListener("click", resetAll);
+  $("reset").addEventListener("click", async () => { if (await keepDraft()) resetAll(); });
   const drop = $("drop");
   ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
-  drop.addEventListener("drop", (e) => pickFile(e.dataTransfer.files[0]));
+  drop.addEventListener("drop", (e) => pickFiles(e.dataTransfer.files));
   // 칸을 벗어난 곳에 놓은 파일을 브라우저가 열면 페이지가 바뀌어 녹음·결과가 사라진다
   ["dragover", "drop"].forEach((t) => window.addEventListener(t, (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); }));
   // 녹음은 마칠 때까지 이 페이지에서만 끝낼 수 있으므로, 녹음·변환 중에 새로 고치거나 닫으면 브라우저가 먼저 묻는다
   // (변환은 새로 고쳐도 이어지지만 탭을 닫으면 결과를 볼 수 없다. 브라우저는 둘을 구별해 알려 주지 않는다)
-  window.addEventListener("beforeunload", (e) => { if (state.busy || (draft && draft.text !== draft.before)) e.preventDefault(); });
+  window.addEventListener("beforeunload", (e) => { if (state.busy || (draft && draft.text !== draft.before) || (!connected && unsaved.size)) e.preventDefault(); });
 
   $("speakerMode").addEventListener("change", (e) => {
     $("exactRow").classList.toggle("hidden", e.target.value !== "exact");
@@ -926,18 +977,36 @@
   $("run").addEventListener("click", async () => {
     const wrong = speakerCountError();
     if (wrong) { setStatus(wrong, true); return; }
-    const params = optionParams(), file = state.file;
-    $("audio").pause();
+    if (!(await keepDraft())) return;
+    const params = optionParams(), files = state.files, many = files.length > 1;
+    const made = [], failed = [], seen = remembered();
+    let stopped = "";
+    $("audio").pause(); stopSummary();  // 요약 모델과 변환이 메모리를 나눠 쓰지 않게
     setStatus("");
     state.busy = true; updateRun();
-    openProgress(file.name, FILE_STEPS);
     try {
-      const job = await upload(`/api/jobs?${params}`, file);
-      if (job === null) { setStatus("변환을 취소했습니다 (업로드 중)"); return; }
-      clearResult();  // 서버가 받은 뒤에 지난 결과를 지운다. 거절되거나 연결하지 못하면 결과와 바꾼 이름이 그대로 남는다
-      await waitJob(job.id, async () => file);
-    } catch (e) {
-      setStatus(escapeHtml(String(e.message || e)), true);
+      for (const [i, file] of files.entries()) {  // 하나씩 올리고 기다린다. 하나가 실패해도 나머지는 변환한다
+        openProgress(file.name, FILE_STEPS, many ? ` ${i + 1}/${files.length}` : "");
+        try {
+          const sent = await upload(`/api/jobs?${params}`, file);
+          const job = sent && await waitJob(sent.id);
+          if (job?.status === "done") { sounds.set(job.id, file); made.push(job); }
+          else stopped = job ? `${job.elapsed}초` : "업로드 중";
+        } catch (e) {
+          failed.push((many ? `${file.name}: ` : "") + (e.message || e));
+        }
+        if (prog.stopping && i < files.length - 1) stopped ||= "멈춤";  // 끝나는 순간에 눌렀어도 다음 파일로 가지 않는다
+        if (stopped) break;
+      }
+      if (made.length) await showJob(made[0], async () => sounds.get(made[0].id));
+      else if (!remembered().job) remember(seen);  // 하나도 끝나지 않았으면 보던 결과를 그대로 둔다
+      const warnings = made[0]?.result.warnings || [];
+      const notes = [
+        stopped && (many ? `변환을 멈췄습니다 · ${files.length}개 가운데 ${made.length}개를 마쳤습니다` : `변환을 취소했습니다 · ${stopped}`),
+        many && !stopped && (failed.length ? `${files.length}개 가운데 ${made.length}개를 변환했습니다` : `${files.length}개를 모두 변환했습니다`),
+        many && made.length > 1 && "나머지는 위의 '최근 결과'에서 볼 수 있습니다", ...failed, ...warnings,
+      ];
+      setStatus(escapeHtml(notes.filter(Boolean).join("\n")), !!(failed.length || warnings.length));
     } finally {
       state.busy = false; updateRun();
       closeProgress();
@@ -972,9 +1041,9 @@
   const FILE_STEPS = ["업로드", "오디오 읽기", "받아쓰기", "화자 분리"];
   const LIVE_STEPS = ["남은 말 받아쓰기", "화자 분리"];
   const prog = { job: null, abort: null, steps: FILE_STEPS, started: 0, timer: null };
-  function openProgress(name, steps) {
+  function openProgress(name, steps, count = "") {
     Object.assign(prog, { job: null, abort: null, stopping: false, steps, started: performance.now() });
-    $("progTitle").textContent = steps === LIVE_STEPS ? "녹음 마무리 중" : "변환 중";
+    $("progTitle").textContent = steps === LIVE_STEPS ? "녹음 마무리 중" : `변환 중${count}`;
     $("progFile").textContent = name || "";
     $("progSteps").replaceChildren(...steps.map((t) => el("li", null, t)));
     const stop = $("progStop"); stop.disabled = false; stop.textContent = steps === LIVE_STEPS ? "화자 붙이기 중지" : "변환 중지";
@@ -1052,37 +1121,89 @@
     return { res, body: await res.json() };
   });
 
-  // 작업이 끝날 때까지 진행 상황을 보여 준다. 끝나면 "done", 취소되면 "cancelled". getFile은 결과와 함께 재생할 녹음을 준다
-  async function waitJob(id, getFile) {
+  // 작업이 끝나거나(done) 취소될(cancelled) 때까지 진행 상황을 보여 주고 그 작업을 돌려준다
+  async function waitJob(id) {
     prog.job = id;
-    remember({ job: id });
+    remember(null); remember({ job: id }); addRecent(id);  // 기다리다 연결이 끊기거나 탭을 닫아도 최근 결과에서 이어 본다
     if (prog.stopping) fetch(`/api/jobs/${id}/cancel`, { method: "POST" }).catch(() => {});
-    return await pollJob(id, getFile);
-  }
-  async function pollJob(id, getFile) {
     for (;;) {
       const { res, body: job } = await retryJson(`/api/jobs/${id}`);
       if (!res.ok) throw new Error(job.error || res.statusText);
       if (job.lines) addLiveLines(job.lines.slice(live.lines));  // 화자를 붙이지 못함: 녹음을 마칠 때 받아쓴 마지막 말까지 보여 준다
-      else if (["cancelled", "error"].includes(job.status)) remember(null);
-      if (job.status === "cancelled") {
-        setStatus(`변환을 취소했습니다 · ${job.elapsed}초`);
-        return "cancelled";
-      }
-      if (job.status === "done") {
-        const file = await getFile().catch(() => null);  // 녹음을 못 받아도 대본은 보여 준다
-        const warnings = job.result.warnings;
-        setStatus(escapeHtml(warnings.join("\n")), true);
-        state.jobId = id;
-        showResult(job, file);
-        return "done";
-      }
+      else if (["cancelled", "error"].includes(job.status)) { remember(null); writeRecents(readRecents().filter((r) => r.job !== id)); }
       if (job.status === "error") throw new Error(job.error);
+      if (["done", "cancelled"].includes(job.status)) return job;
       setStatus("");  // 끊겼다가 다시 이어졌으면 그 알림을 지운다. 진행은 진행 창이 보여 준다
       showStage(job.stage);
       await new Promise((r) => setTimeout(r, 700));
     }
   }
+  // 끝난 작업을 화면에 띄운다. getFile은 결과와 함께 재생할 녹음을 준다
+  async function showJob(job, getFile, summaryId = null) {
+    const file = await getFile().catch(() => null);  // 녹음을 못 받아도 대본은 보여 준다
+    dropResult();
+    remember(null); remember({ job: job.id, summary: summaryId });
+    setStatus(escapeHtml(job.result.warnings.join("\n")), true);
+    state.jobId = job.id;
+    showResult(job, file);
+    if (job.terms !== termsOn()) await applyTerms();  // 그 뒤로 용어 사전을 켜거나 껐으면 지금 스위치대로 보여 준다
+  }
+
+  // ---------- 최근 결과 ----------
+  // 이 브라우저에서 변환한 작업과 그 요약의 번호만 기억한다(새것부터). 대본·이름·소리는 서버가 메모리에 들고 있다(서버를 끄면 사라진다)
+  const RECENT_KEY = "wav2txt-recent";
+  const sounds = new Map();  // 작업 번호 → 이 화면에서 고른 파일. 서버가 소리를 버린 뒤에도 들을 수 있다
+  let recents = [];  // 저장하지 못하는 브라우저에서도 이 탭에서는 쓸 수 있게
+  function readRecents() { try { recents = JSON.parse(localStorage.getItem(RECENT_KEY)) || recents; } catch (_) {} return recents; }
+  function writeRecents(list) {
+    recents = list.slice(0, MAX_FILES);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(recents)); } catch (_) {}
+    for (const id of sounds.keys()) if (!recents.some((r) => r.job === id)) sounds.delete(id);
+    showRecentCount();
+  }
+  function showRecentCount() {
+    $("recentCount").textContent = `${recents.length}개`;
+    $("recent").classList.toggle("hidden", !recents.length);
+  }
+  const addRecent = (id) => { const list = readRecents(); if (!list.some((r) => r.job === id)) writeRecents([{ job: id }, ...list]); };
+  function rememberSummary(id) {
+    remember({ summary: id });
+    writeRecents(readRecents().map((r) => (r.job === state.jobId ? { ...r, summary: id } : r)));
+  }
+  // 서버에 아직 남아 있는 것만 남기고 돌려준다
+  async function loadRecents() {
+    const asked = readRecents().map((r) => r.job);
+    if (!asked.length) { showRecentCount(); return []; }
+    const { jobs } = await (await fetch(`/api/jobs?ids=${asked}`)).json();
+    writeRecents(readRecents().filter((r) => !asked.includes(r.job) || jobs.some((j) => j.id === r.job)));
+    return jobs;
+  }
+  const recentBox = $("recent");
+  recentBox.addEventListener("toggle", async () => {
+    if (!recentBox.open) return;
+    let jobs = [];
+    try { jobs = await loadRecents(); }
+    catch (_) { setStatus("서버에 연결하지 못해 최근 결과를 불러오지 못했습니다", true); recentBox.open = false; return; }
+    if (!jobs.length) { recentBox.open = false; setStatus("최근 결과가 서버에 남아 있지 않습니다. 서버를 다시 켰거나 그 뒤로 변환을 많이 했습니다"); return; }
+    $("recentList").replaceChildren(...jobs.map((job) => {
+      const item = el("li"), button = el("button"), at = new Date(job.created * 1000), today = at.toDateString() === new Date().toDateString();
+      const when = at.toLocaleString("ko-KR", { ...(today ? {} : { month: "long", day: "numeric" }), hour: "numeric", minute: "2-digit" });
+      const facts = [when, job.duration != null && fmt(job.duration),
+        ["queued", "running"].includes(job.status) ? "변환 중" : job.status === "done" ? `화자 ${job.speakers}명` : "화자 구분 없음", job.fixed && "고침"];
+      button.append(el("b", null, job.filename), el("span", null, facts.filter(Boolean).join(" · ")));
+      button.title = job.filename;
+      button.setAttribute("aria-current", job.id === state.jobId);
+      button.addEventListener("click", async () => {
+        recentBox.open = false;
+        if (state.busy || job.id === state.jobId || !(await keepDraft())) return;
+        await openJob(readRecents().find((r) => r.job === job.id) || { job: job.id });
+        if (state.result) $("resultTitle").focus({ preventScroll: true });
+      });
+      item.append(button);
+      return item;
+    }));
+  });
+  window.addEventListener("storage", (e) => { if (e.key === RECENT_KEY) { readRecents(); showRecentCount(); } });  // 다른 탭에서 변환했다
 
   // ---------- 새로 고침 ----------
   // 이 탭이 보던 작업과 요약의 번호만 기억한다. 대본·이름·소리는 서버가 메모리에 들고 있다(서버를 끄면 사라진다)
@@ -1091,33 +1212,39 @@
   function remember(view) {  // null이면 잊는다
     try { view ? sessionStorage.setItem(VIEW_KEY, JSON.stringify({ ...remembered(), ...view })) : sessionStorage.removeItem(VIEW_KEY); } catch (_) {}
   }
-  async function restoreView() {
-    const view = remembered();
-    if (!view.job) return;
-    let job = {}, done = "", lost = false;
+  // 서버에 남아 있는 작업을 연다: 새로 고친 화면에서 보던 것(view), 최근 결과에서 고른 것
+  async function openJob(view) {
+    let job = {}, done = false, lost = false;
     const loadSound = async () => {
+      const own = sounds.get(view.job);
+      if (own && await own.slice(0, 1).arrayBuffer().then(() => true, () => false)) return own;  // 그사이 지우거나 옮긴 파일은 읽지 못한다
       const res = await fetch(`/api/jobs/${view.job}/recording.wav`);
       lost = !res.ok;
       const file = new File(lost ? [] : [await res.blob()], job.filename, { type: "audio/wav" });  // 소리가 없어도 이름은 TXT에 쓴다
-      if (job.kind === "live" && !lost) pickFile(file);  // 녹음을 마쳤을 때처럼 다시 변환할 수 있게
+      if (job.kind === "live" && !lost) pickFiles([file]);  // 녹음을 마쳤을 때처럼 다시 변환할 수 있게
       return file;
     };
     state.busy = true; updateRun();
-    setStatus('<span class="spinner"></span>보던 결과 불러오는 중');
+    setStatus('<span class="spinner"></span>결과 불러오는 중');
     try {
+      await namesTurn;  // 방금 바꾼 이름이 적힌 뒤에 묻는다
       const { res, body } = await retryJson(`/api/jobs/${view.job}`);
-      if (res.status === 404) { remember(null); setStatus("보던 결과가 서버에 남아 있지 않습니다. 서버를 다시 켰거나 그 뒤로 변환을 많이 했습니다"); return; }
+      if (res.status === 404) { if (!state.result) remember(null); setStatus("보던 결과가 서버에 남아 있지 않습니다. 서버를 다시 켰거나 그 뒤로 변환을 많이 했습니다"); return; }
       if (!res.ok) throw new Error(body.error || res.statusText);
       job = body;
       if (job.status === "queued" || job.status === "running") openProgress(job.filename, job.kind === "live" ? LIVE_STEPS : FILE_STEPS);
-      done = await waitJob(view.job, loadSound);
-      if (done !== "done") return;
-      if (lost) setStatus("보던 대본을 불러왔습니다. 녹음은 서버에 남아 있지 않아 들을 수 없습니다");
+      if (job.kind === "live") { live.lines = 0; $("liveLines").replaceChildren(); }
+      job = await waitJob(view.job);
+      done = job.status === "done";
+      if (!done) { if (job.lines) dropResult(); else setStatus(`변환을 취소했습니다 · ${job.elapsed}초`); return; }
+      await showJob(job, loadSound, view.summary);
+      if (lost) setStatus("대본을 불러왔습니다. 녹음은 서버에 남아 있지 않아 들을 수 없습니다");
       await restoreSummary(view.summary);
     } catch (e) {
+      if (job.kind === "live") dropResult();
       setStatus(escapeHtml(String(e.message || e)), true);
     } finally {
-      if (job.kind === "live" && done !== "done") {  // 화자를 붙이지 못한 녹음: 받아쓴 줄이 결과다
+      if (job.kind === "live" && !done) {  // 화자를 붙이지 못한 녹음: 받아쓴 줄이 결과다
         $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음";
         setView("live"); openSetup(true);
         await loadSound().catch(() => {});
@@ -1165,6 +1292,7 @@
     if (state.busy) return;
     const wrong = speakerCountError();
     if (wrong) { setStatus(wrong, true); return; }
+    if (!(await keepDraft())) return;
     restoreLanguage();  // 시험 녹음의 언어로 내 말을 받아쓰지 않게
     const params = optionParams();
     // live.recording은 준비가 끝난 뒤에 켠다. 먼저 켜면 권한을 묻는 동안 버튼을 또 눌렀을 때 아직 없는 녹음을 끝내려 한다
@@ -1287,12 +1415,15 @@
         const d = new Date(), two = (x) => String(x).padStart(2, "0");
         const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
         const file = new File([wav], `마이크-${stamp}.wav`, { type: "audio/wav" });
-        pickFile(file);
+        pickFiles([file]);
         return file;
       };
       let done = false;
-      try { done = (await waitJob(job.id, loadRecording)) === "done"; }
-      finally { if (!done) await loadRecording().catch(() => {}); }  // 취소·실패해도 녹음은 받아 둔다
+      try {
+        const ended = await waitJob(job.id);
+        done = ended.status === "done";
+        if (done) await showJob(ended, loadRecording); else setStatus(`변환을 취소했습니다 · ${ended.elapsed}초`);
+      } finally { if (!done) await loadRecording().catch(() => {}); }  // 취소·실패해도 녹음은 받아 둔다
       if (!done) { $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음"; openSetup(true); }  // 화자 붙이기만 취소: 받아쓴 줄은 그대로 보여 준다
     } catch (e) {
       $("liveTitle").textContent = "녹음 마침 · 화자 구분 없음"; openSetup(true);
@@ -1315,7 +1446,7 @@
     // 결과의 녹음을 따로 들고 있는다. 결과를 보면서 다음 파일을 골라도 재생과 TXT 이름은 이 녹음 그대로다
     state.resultFile = file;
     state.resultUrl = file?.size ? URL.createObjectURL(file) : null;
-    state.names = { ...job.names }; draft = null;
+    state.names = { ...(unsaved.get(job.id) || job.names) }; draft = null;
     showTxt(false);
     setView("result");
     $("resultTitle").textContent = $("resultTitle").title = file?.name || job.filename;
@@ -1364,12 +1495,14 @@
     $("transcript").classList.toggle("hidden", on);
     $("showTxt").setAttribute("aria-pressed", on);
     $("showLines").setAttribute("aria-pressed", !on);
+    setAway(false);
   }
   $("showTxt").addEventListener("click", () => showTxt(true));
-  $("showLines").addEventListener("click", () => showTxt(false));
-  const usage = $("usage");
-  document.addEventListener("pointerdown", (e) => { if (!usage.contains(e.target)) usage.open = false; });
-  usage.addEventListener("keydown", (e) => { if (e.key === "Escape" && usage.open) { usage.open = false; usage.firstElementChild.focus(); } });
+  $("showLines").addEventListener("click", () => { showTxt(false); followAgain(); });
+  for (const card of [$("usage"), recentBox]) {  // 누르면 펼쳐지는 칸: 바깥을 누르거나 Esc로 닫는다
+    document.addEventListener("pointerdown", (e) => { if (!card.contains(e.target)) card.open = false; });
+    card.addEventListener("keydown", (e) => { if (e.key === "Escape" && card.open) { card.open = false; card.firstElementChild.focus(); } });
+  }
 
   // ---------- 화자 이름 ----------
   // 마우스를 누르고 떼는 사이에 화면을 다시 그리면 누른 단추가 사라져 클릭이 먹지 않는다. 눌려 있으면 뗀 뒤에 한다
@@ -1396,6 +1529,8 @@
   function renderSpeakers() {
     const r = state.result; if (!r) return;
     refreshColors(r);
+    $("legend").parentElement.classList.toggle("many", r.speakers.length > 5 && r.speakers.length < 8);
+    $("legend").parentElement.classList.toggle("crowd", r.speakers.length >= 8);
     drawLegend(r);
     $("rolesHint").classList.toggle("hidden", !r.speakers.some((s) => r.roles[s] && nameOf(s) === r.roles[s]));
     drawTimeline(r);
@@ -1445,9 +1580,22 @@
   }
   // 정한 이름은 서버의 작업에도 적어 둔다(새로 고침 대비). 잇달아 바꿔도 순서가 뒤집히지 않게 하나씩 보낸다
   let namesTurn = Promise.resolve();
-  function saveNames() {
-    const url = `/api/jobs/${state.jobId}/names`, body = JSON.stringify(state.names);
-    namesTurn = namesTurn.then(() => fetch(url, { method: "POST", body, keepalive: true })).catch(() => {}); // 못 적어도 지금 화면의 이름은 그대로다
+  const unsaved = new Map();  // 작업 번호 → 아직 서버에 적지 못한 이름들. 연결이 끊겼으면 다시 이어졌을 때 보낸다
+  function saveNames() { unsaved.set(state.jobId, { ...state.names }); sendNames(); }
+  function sendNames(saved = "") {
+    namesTurn = namesTurn.then(async () => {
+      for (const [id, names] of [...unsaved]) {
+        let res;
+        try { res = await fetch(`/api/jobs/${id}/names`, { method: "POST", body: JSON.stringify(names), keepalive: true }); }
+        catch (_) {
+          setStatus("서버에 연결하지 못해 바꾼 이름을 저장하지 못했습니다. 다시 연결되면 저장합니다", true);
+          lostServer(); return;
+        }
+        if (unsaved.get(id) === names) unsaved.delete(id);  // 보내는 사이에 또 바꿨으면 다음 차례가 보낸다
+        if (!res.ok) { setStatus("이 대본은 서버에 남아 있지 않아 바꾼 이름을 저장하지 못했습니다. 지금 화면과 TXT에는 바꾼 이름으로 나옵니다", true); return; }
+      }
+      if (saved) setStatus(saved);
+    });
   }
   const hms = (sec) => {
     const t = Math.max(0, Math.floor(sec));
@@ -1647,6 +1795,13 @@
     return true;
   }
 
+  // 적던 줄이 있으면 저장하고 넘어간다. 저장하지 못했으면 그 줄을 보여 주고 false
+  async function keepDraft() {
+    if (!draft || await closeFixer(true)) return true;
+    $("transcript").querySelector(".fixer")?.scrollIntoView({ block: "center" });
+    return false;
+  }
+
   // 정확도를 재려고(scripts/evaluate.py) 듣고 고친 대본을 녹음과 함께 저장한다
   $("saveReference").addEventListener("click", async () => {
     if (draft && !(await closeFixer(true))) return;  // 적던 줄까지 넣는다
@@ -1669,8 +1824,43 @@
     const a = $("audio");
     a.currentTime = Math.max(0, t);
     if (play && state.resultUrl) a.play();
-    sync();
+    followAgain();
   }
+  // 재생하는 동안 사용자가 대본을 넘겨 지금 줄이 보이지 않게 되면(away) 따라가기를 멈춘다. 지금 줄이 다시 보이거나,
+  // '지금 위치로'를 누르거나, 재생 위치를 옮기거나, 다시 재생하면 따라간다
+  const transcript = $("transcript");
+  let away = false;
+  let scrollingUntil = 0;  // 이때까지의 넘김은 화면이 스스로 한 것이다. 부드럽게 넘어가는 동안은 조금씩 늘어난다
+  const scroller = () => (getComputedStyle(transcript).overflowY === "visible" ? document : transcript);  // 좁은 창에서는 페이지가 넘어간다
+  const following = () => state.result && !audio.paused && $("follow").checked && !transcript.classList.contains("hidden");
+  function setAway(on) { away = on; $("backToNow").classList.toggle("hidden", !on); }
+  function inSight(line) {
+    const at = line.getBoundingClientRect(), box = transcript.getBoundingClientRect();
+    return at.bottom > Math.max(box.top, playerBox.getBoundingClientRect().bottom) && at.top < Math.min(box.bottom, innerHeight);
+  }
+  function bring(line) {
+    if (!inSight(line)) scrollingUntil = performance.now() + 1000;
+    line.scrollIntoView({ block: "nearest", behavior: calm.matches ? "auto" : "smooth" });
+  }
+  // 지금 말하는 줄. 말이 없는 동안에는 바로 앞에 나온 줄
+  const lineNow = () => currentUtt() || state.uttEls.findLast((u) => u.start <= audio.currentTime) || state.uttEls[0];
+  function followAgain() {
+    setAway(false);
+    sync();
+    if (following() && !draft && lineNow()) bring(lineNow().el);
+  }
+  document.addEventListener("scroll", (e) => {
+    if (!following() || e.target !== scroller()) return;
+    const now = performance.now();
+    if (now < scrollingUntil) { scrollingUntil = now + 250; return; }
+    const line = lineNow();
+    if (line) setAway(!inSight(line.el));
+  }, { capture: true, passive: true });
+  ["wheel", "touchmove", "pointerdown", "keydown"].forEach((t) => window.addEventListener(t, (e) => {
+    if (scroller() === document || transcript.contains(e.target)) scrollingUntil = 0;  // 스스로 넘기는 중에 사용자가 끼어들었다
+  }, { capture: true, passive: true }));
+  $("backToNow").addEventListener("click", followAgain);
+  $("follow").addEventListener("change", followAgain);
   // 재생 중 매 프레임 불린다. 너비를 매번 재거나 left를 쓰면 긴 대본 전체의 배치를 다시 계산하므로, 너비는 바뀔 때만 재고(ResizeObserver)
   // 바늘은 반 픽셀 단위로, 시각은 초가 바뀔 때만 고친다
   let trackWidth = 0;
@@ -1724,14 +1914,17 @@
       if (cur) cur.el.classList.add("current");
       state.markedUtt = cur;
     }
-    if (cur && cur !== lastUtt && $("follow").checked && !draft) cur.el.scrollIntoView({ block: "nearest", behavior: calm.matches ? "auto" : "smooth" });
+    if (cur && cur !== lastUtt && $("follow").checked && !draft) {
+      if (away && inSight(cur.el)) setAway(false);
+      if (!away) bring(cur.el);
+    }
     lastUtt = cur;
   }
   let raf = null;
   const loop = () => { sync(); raf = requestAnimationFrame(loop); };
   const showPlaying = (on) => { $("play").setAttribute("aria-label", on ? "일시정지" : "재생"); $("play").firstElementChild.className = on ? "i pause" : "i play"; };
-  audio.addEventListener("play", () => { cancelAnimationFrame(raf); showPlaying(true); loop(); });
-  audio.addEventListener("pause", () => { cancelAnimationFrame(raf); showPlaying(false); sync(); });
+  audio.addEventListener("play", () => { cancelAnimationFrame(raf); showPlaying(true); followAgain(); loop(); });
+  audio.addEventListener("pause", () => { cancelAnimationFrame(raf); showPlaying(false); setAway(false); sync(); });
   audio.addEventListener("seeked", sync);
   const togglePlay = () => { if (state.resultUrl) audio.paused ? audio.play() : audio.pause(); };
   $("play").addEventListener("click", togglePlay);
@@ -2205,7 +2398,7 @@
       if (!res.ok) throw new Error(body.error || res.statusText);
       return body;
     };
-    remember({ summary: null });
+    rememberSummary(null);
     Object.assign(summary, { id: null, running: true, text: "", unheard: [], source, note: "", failed: false });
     drawSummary();
     try {
@@ -2227,7 +2420,7 @@
       if (!mine()) return;
       Object.assign(summary, { text: "", note: e.message || String(e), failed: true });  // 쓰다 만 글을 온전한 요약처럼 두지 않는다
     }
-    if (summary.text) remember({ summary: summary.id });
+    if (summary.text) rememberSummary(summary.id);
     Object.assign(summary, { id: null, running: false });
     drawSummary();
   }
@@ -2310,7 +2503,8 @@
   loadTestsets();
   initTerms();
   loadSummaryModels();
-  restoreView();
+  loadRecents().catch(() => {});  // 서버 연결 상태는 pollInfo가 알린다
+  if (remembered().job) openJob(remembered());
 })();
 </script>
 </body>

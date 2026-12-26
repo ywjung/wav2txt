@@ -117,6 +117,14 @@ class Job:
             "lines": self.lines if self.status in ("cancelled", "error") else None,
         }
 
+    def to_item(self) -> dict[str, Any]:
+        """최근 결과 목록의 한 줄. 대본은 넣지 않는다(3시간 녹음이면 몇 MB다)."""
+        result = self.result or {}
+        return {
+            "id": self.id, "filename": self.filename, "status": self.status, "created": self.created,
+            "duration": result.get("duration"), "speakers": len(result.get("speakers", ())), "fixed": bool(self.names or self.edits),
+        }
+
 
 @dataclass
 class SummaryJob:
@@ -531,6 +539,10 @@ class App:
                 self.file_audio_kept.pop(old, None)
         return job
 
+    def recent_jobs(self, ids: list[str]) -> list[dict[str, Any]]:
+        """이 번호들 가운데 아직 들고 있는 작업. 네트워크에 연 서버에서 남의 작업이 보이지 않게, 번호를 모르면 알려 주지 않는다."""
+        return [job.to_item() for job in map(self.jobs.get, ids) if job is not None]
+
     def cancel_job(self, job_id: str) -> Job | None:
         """작업을 취소한다. 기다리던 작업은 바로, 도는 작업은 다음 진행 알림 지점(받아쓰기 10분 구간·화자 분리 묶음)에서 멈춘다."""
         job = self.jobs.get(job_id)
@@ -703,10 +715,11 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
         server_version = "wav2txt-ui"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # 진행 상황 조회(GET /api/jobs/<id>, /api/summary/<id>)와 마이크 소리(POST /api/live/<id>/audio) 로그는 너무 많아 생략한다.
+            # 화면이 되풀이해 묻는 것(GET /api/info, /api/jobs, /api/jobs/<id>, /api/summary/<id>)과 마이크 소리(POST /api/live/<id>/audio)
+            # 로그는 너무 많아 생략한다.
             # send_error()는 args에 HTTPStatus를 넘기므로 문자열로 바꿔서 확인한다.
             line = str(args[0]) if args else ""
-            if "/api/jobs/" in line or "/api/summary/" in line or ("/api/live/" in line and "/audio" in line):
+            if any(often in line for often in ("/api/info", "/api/jobs/", "GET /api/jobs?", "/api/summary/")) or ("/api/live/" in line and "/audio" in line):
                 return
             sys.stderr.write(f"[ui] {format % args}\n")
 
@@ -784,6 +797,9 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 self._json(HTTPStatus.OK, app.summary_state())
             elif path.startswith("/api/summary/"):
                 self._summary_json(HTTPStatus.OK, app.summaries.get(path.rsplit("/", 1)[-1]))
+            elif path == "/api/jobs":
+                ids = parse_qs(urlparse(self.path).query).get("ids", [""])[0].split(",")
+                self._json(HTTPStatus.OK, {"jobs": app.recent_jobs(ids[:MAX_JOBS_KEPT])})
             elif path == "/api/testsets":
                 self._json(HTTPStatus.OK, {"testsets": list_testsets(app.testsets_dir)})
             elif path.startswith("/api/testsets/") and path.endswith("/audio.wav"):

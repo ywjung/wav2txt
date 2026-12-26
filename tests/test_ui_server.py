@@ -577,6 +577,29 @@ def test_typed_names_are_kept_with_the_job(server):
     assert request(url, data=b"{}", headers={"Origin": "http://evil.example"})[0] == 403
 
 
+def test_recent_jobs_are_told_only_to_those_who_know_their_ids(server):
+    # 네트워크에 연 서버에서 남의 작업이 보이지 않게, 번호를 아는 작업만 답한다
+    base, _ = server
+    first, second = convert(base, 1.0), convert(base, 2.0)
+    request(f"{base}/api/jobs/{first['id']}/names", data=json.dumps({"화자1": "박 선생님"}).encode())
+    status, body = request(f"{base}/api/jobs?ids={second['id']},nope,{first['id']}")
+    jobs = json.loads(body)["jobs"]
+    assert status == 200 and [j["id"] for j in jobs] == [second["id"], first["id"]]
+    assert [j["fixed"] for j in jobs] == [False, True]
+    assert jobs[0]["duration"] == 2.0 and jobs[0]["speakers"] == len(second["result"]["speakers"])
+    assert abs(jobs[0]["created"] - time.time()) < 60 and "result" not in jobs[0]
+    for query in ("", "?ids=", "?ids=nope"):
+        assert json.loads(request(f"{base}/api/jobs{query}")[1]) == {"jobs": []}
+
+
+def test_regular_checks_do_not_fill_the_log(server, capfd):
+    base, _ = server
+    for path in ("/api/info", "/api/jobs?ids=nope", "/api/terms"):
+        request(base + path)
+    log = capfd.readouterr().err
+    assert "/api/terms" in log and "/api/info" not in log and "/api/jobs" not in log
+
+
 def fix(base, job_id, line, parts, **kwargs):
     status, body = request(f"{base}/api/jobs/{job_id}/lines", data=json.dumps({"line": line, "parts": parts}).encode(), **kwargs)
     return status, json.loads(body)

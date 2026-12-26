@@ -112,7 +112,7 @@ def ui(browser, tmp_path, ollama):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(f"http://127.0.0.1:{httpd.server_port}/")
-    yield SimpleNamespace(page=page, app=app, pipeline=pipeline, terms=terms, ollama=ollama)
+    yield SimpleNamespace(page=page, app=app, pipeline=pipeline, terms=terms, ollama=ollama, context=context)
     context.close()
     httpd.shutdown()
     httpd.server_close()
@@ -125,8 +125,8 @@ def open_setup(page):
         page.click("#setupToggle")
 
 
-def convert(page, name="통화.wav"):
-    page.set_input_files("#file", {"name": name, "mimeType": "audio/wav", "buffer": wav()})
+def convert(page, name="통화.wav", seconds=12.0):
+    page.set_input_files("#file", {"name": name, "mimeType": "audio/wav", "buffer": wav(seconds)})
     open_setup(page)
     page.click("#run")
     expect(page.locator("#result")).to_be_visible()
@@ -363,6 +363,297 @@ def test_a_recording_that_is_gone_cannot_be_played(ui):
     ui.page.reload()
     shows_names(ui.page, "상담원", "고객")
     expect(ui.page.locator("#play")).to_be_disabled()
+
+
+def long_call(ui, lines=60):
+    """한 화면에 다 들어가지 않는 대본을 띄운다. 0.4초마다 다음 줄로 넘어간다."""
+    ui.pipeline.rows = [(f"화자{i % 2 + 1}", f"{i}번째 줄입니다.") for i in range(lines)]
+    convert(ui.page, seconds=lines * 2)
+    ui.page.evaluate("audio.playbackRate = 5")
+
+
+def play_until(page, i):
+    page.wait_for_function("i => [...document.querySelectorAll('#transcript .utt')].findIndex(u => u.matches('.current')) >= i", arg=i)
+
+
+@pytest.mark.parametrize("width", [1440, 375])
+def test_looking_elsewhere_while_playing_is_not_pulled_back(ui, width):
+    ui.page.set_viewport_size({"width": width, "height": 800})
+    long_call(ui)
+    ui.page.click("#play")
+    play_until(ui.page, 1)
+    back = ui.page.get_by_role("button", name="지금 위치로")
+    expect(back).to_be_hidden()
+    ui.page.evaluate("document.querySelectorAll('#transcript .utt')[50].scrollIntoView({ block: 'center' })")
+    expect(back).to_be_in_viewport(ratio=1)
+    play_until(ui.page, 3)
+    ui.page.wait_for_timeout(300)
+    expect(row(ui.page, 50)).to_be_in_viewport(ratio=1)
+    back.click()
+    expect(back).to_be_hidden()
+    expect(ui.page.locator("#transcript .utt.current")).to_be_in_viewport()
+    play_until(ui.page, 8)
+    expect(back).to_be_hidden()  # 다시 따라간다. 스스로 넘긴 것을 사용자가 넘긴 것으로 보지 않는다
+
+
+def test_following_goes_on_when_the_playback_is_moved(ui):
+    long_call(ui)
+    ui.page.click("#play")
+    play_until(ui.page, 1)
+    ui.page.evaluate("document.querySelectorAll('#transcript .utt')[50].scrollIntoView({ block: 'center' })")
+    back = ui.page.get_by_role("button", name="지금 위치로")
+    expect(back).to_be_visible()
+    row(ui.page, 50).locator(".time").click()
+    expect(back).to_be_hidden()
+    play_until(ui.page, 51)
+    expect(ui.page.locator("#transcript .utt.current")).to_be_in_viewport()
+
+
+@pytest.mark.parametrize(("width", "speakers"), [(375, 5), (820, 8), (1280, 8), (1280, 12)])
+def test_every_speaker_is_on_the_timeline(ui, width, speakers):
+    ui.page.set_viewport_size({"width": width, "height": 800})
+    ui.pipeline.rows = [(f"화자{i + 1}", "안녕하세요.") for i in range(speakers)]
+    convert(ui.page)
+    expect(ui.page.locator("#legend .spk")).to_have_count(speakers)
+    assert ui.page.evaluate("(e => e.scrollHeight - e.clientHeight)(document.querySelector('.timeline'))") == 0
+    boxes = ui.page.locator("#legend .spk").evaluate_all("els => els.map(e => [e.getBoundingClientRect().top, e.getBoundingClientRect().bottom])")
+    assert all(low <= top for (_, low), (top, _) in zip(boxes, boxes[1:]))  # 이름끼리 겹치지 않는다
+
+
+@pytest.mark.parametrize("width", [320, 375, 768, 820, 1100])
+def test_the_page_never_needs_sideways_scrolling(ui, width):
+    ui.page.set_viewport_size({"width": width, "height": 800})
+    convert(ui.page, "아주 긴 이름의 2026년 12월 26일 오후 정기 회의 녹음 파일 최종본(수정).wav")
+    ui.page.locator("#recent summary").click()
+    expect(ui.page.locator("#recentList button")).to_be_in_viewport(ratio=1)
+    assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
+
+
+# ---------------------------------------------------------------- 최근 결과와 여러 파일
+
+
+def recent(page):
+    """최근 결과 목록을 연다."""
+    page.locator("#recent summary").click()
+    return page.locator("#recentList button")
+
+
+def pick(page, *names, broken=()):
+    page.set_input_files("#file", [
+        {"name": n, "mimeType": "audio/wav", "buffer": b"not a sound" if n in broken else wav()} for n in names
+    ])
+
+
+def test_an_earlier_result_can_be_opened_again_with_its_fixes(ui):
+    convert(ui.page, "첫째.wav")
+    rename(ui.page, "고객", "박 선생님")
+    retype(ui.page, 3, "박하늘입니다.")
+    shows_line(ui.page, 3, "박 선생님", "박하늘입니다.")
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryFoot")).to_be_visible()
+    ui.pipeline.rows = CALL[1:4]
+    convert(ui.page, "둘째.wav")
+    expect(ui.page.locator("#resultTitle")).to_have_text("둘째.wav")
+    items = recent(ui.page)
+    expect(items).to_have_count(2)
+    expect(items.nth(0)).to_have_attribute("aria-current", "true")
+    expect(items.nth(1)).to_contain_text("첫째.wav")
+    expect(items.nth(1)).to_contain_text("고침")
+    items.nth(1).click()
+    expect(ui.page.locator("#resultTitle")).to_have_text("첫째.wav")
+    expect(ui.page.locator("#recentList")).to_be_hidden()
+    shows_names(ui.page, "상담원", "박 선생님")
+    shows_line(ui.page, 3, "박 선생님", "박하늘입니다.")
+    expect(ui.page.locator("#summaryText")).to_contain_text("납품은 금요일")
+    ui.page.wait_for_function("audio.duration === 12")
+    ui.page.reload()  # 새로 고치면 마지막에 보던 것이 나온다
+    expect(ui.page.locator("#resultTitle")).to_have_text("첫째.wav")
+    expect(ui.page.locator("#summaryText")).to_contain_text("납품은 금요일")
+
+
+def test_results_are_still_there_after_the_tab_was_closed(ui):
+    convert(ui.page, "3월 통화.wav")
+    rename(ui.page, "고객", "박 선생님")
+    shows_names(ui.page, "상담원", "박 선생님")
+    url = ui.page.url
+    ui.page.close()
+    page = ui.context.new_page()
+    page.goto(url)
+    expect(page.locator("#empty")).to_be_visible()  # 새 탭은 처음 화면에서 시작한다
+    recent(page).first.click()
+    shows_names(page, "상담원", "박 선생님")
+    page.wait_for_function("document.getElementById('audio').duration === 12")
+
+
+def test_a_conversion_goes_on_after_its_tab_was_closed(ui):
+    ui.pipeline.gate = threading.Event()
+    pick(ui.page, "통화.wav")
+    ui.page.click("#run")
+    expect(ui.page.locator("#progStage")).to_contain_text("화자 분리 중")
+    url = ui.page.url
+    ui.page.close()
+    page = ui.context.new_page()
+    page.goto(url)
+    expect(recent(page).first).to_contain_text("변환 중")
+    page.locator("#recentList button").first.click()
+    expect(page.locator("#progStage")).to_contain_text("화자 분리 중")
+    ui.pipeline.gate.set()
+    shows_names(page, "상담원", "고객")
+
+
+def test_a_recording_without_speakers_can_be_opened_again(ui):
+    record(ui.page)
+    ui.pipeline.gate = threading.Event()
+    ui.page.get_by_role("button", name="녹음 끝내기").click()
+    expect(ui.page.locator("#progStage")).to_contain_text("화자 분리 중")
+    ui.page.click("#progStop")
+    expect(ui.page.locator("#liveTitle")).to_contain_text("화자 구분 없음")
+    said = ui.page.locator("#liveLines .utt").count()
+    ui.pipeline.gate = None
+    convert(ui.page, "둘째.wav")
+    item = recent(ui.page).nth(1)
+    expect(item).to_contain_text("화자 구분 없음")
+    item.click()
+    expect(ui.page.locator("#liveLines .utt")).to_have_count(said)
+    expect(ui.page.locator("#result")).to_be_hidden()
+    recent(ui.page).first.click()
+    expect(ui.page.locator("#resultTitle")).to_have_text("둘째.wav")
+
+
+def test_half_typed_words_are_saved_before_the_next_conversion(ui):
+    convert(ui.page, "첫째.wav")
+    retype(ui.page, 3, "박하늘입니다.", key=None)
+    convert(ui.page, "둘째.wav")
+    expect(ui.page.locator("#resultTitle")).to_have_text("둘째.wav")
+    recent(ui.page).nth(1).click()
+    shows_line(ui.page, 3, "고객", "박하늘입니다.")
+
+
+def test_a_failed_conversion_leaves_the_result_on_the_screen(ui):
+    convert(ui.page, "첫째.wav")
+    open_setup(ui.page)
+    pick(ui.page, "깨진.wav", broken=["깨진.wav"])
+    ui.page.click("#run")
+    expect(ui.page.locator("#status.err")).not_to_have_text("")
+    expect(ui.page.locator("#resultTitle")).to_have_text("첫째.wav")
+    ui.page.reload()
+    expect(ui.page.locator("#resultTitle")).to_have_text("첫째.wav")
+
+
+def test_the_dictionary_switch_holds_for_an_earlier_result(ui):
+    convert(ui.page, "첫째.wav")
+    shows_line(ui.page, 1, "고객", "의자색이 다르게 왔어요.")
+    open_setup(ui.page)
+    ui.page.uncheck("#useTerms")
+    shows_line(ui.page, 1, "고객", "의자 색이 다르게 왔어요.")
+    convert(ui.page, "둘째.wav")
+    expect(ui.page.locator("#resultTitle")).to_have_text("둘째.wav")
+    open_setup(ui.page)
+    ui.page.check("#useTerms")
+    shows_line(ui.page, 1, "고객", "의자색이 다르게 왔어요.")
+    recent(ui.page).nth(1).click()
+    expect(ui.page.locator("#resultTitle")).to_have_text("첫째.wav")
+    shows_line(ui.page, 1, "고객", "의자색이 다르게 왔어요.")
+
+
+def test_the_recent_list_forgets_what_the_server_forgot(ui):
+    expect(ui.page.locator("#recent")).to_be_hidden()  # 변환한 것이 없으면 단추도 없다
+    convert(ui.page, "첫째.wav")
+    convert(ui.page, "둘째.wav")
+    ui.app.jobs.popitem(last=False)
+    expect(recent(ui.page)).to_have_count(1)
+    ui.page.keyboard.press("Escape")
+    expect(ui.page.locator("#recentList")).to_be_hidden()
+    ui.app.jobs.clear()
+    ui.page.reload()
+    expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
+    expect(ui.page.locator("#recent")).to_be_hidden()
+
+
+def test_several_files_are_converted_one_after_another(ui):
+    pick(ui.page, "가.wav", "나.wav", "다.wav", broken=["나.wav"])
+    expect(ui.page.locator("#fileName")).to_have_text("가.wav 외 2개")
+    ui.page.click("#run")
+    expect(ui.page.locator("#progress")).to_be_hidden(timeout=15000)
+    expect(ui.page.locator("#resultTitle")).to_have_text("가.wav")
+    expect(ui.page.locator("#status")).to_contain_text("3개 가운데 2개를 변환했습니다")
+    expect(ui.page.locator("#status")).to_contain_text("나.wav")
+    items = recent(ui.page)
+    expect(items).to_have_count(2)
+    expect(items.nth(0)).to_contain_text("다.wav")
+    items.nth(0).click()
+    expect(ui.page.locator("#resultTitle")).to_have_text("다.wav")
+
+
+def test_stopping_several_files_keeps_the_finished_ones(ui):
+    pick(ui.page, "가.wav", "나.wav", "다.wav")
+    ui.pipeline.gate = gate = threading.Event()
+    ui.page.click("#run")
+    expect(ui.page.locator("#progTitle")).to_contain_text("1/3")
+    expect(ui.page.locator("#progStage")).to_contain_text("화자 분리 중")
+    ui.pipeline.gate = threading.Event()  # 둘째 파일은 멈춰 둔다
+    gate.set()
+    expect(ui.page.locator("#progTitle")).to_contain_text("2/3")
+    expect(ui.page.locator("#progStage")).to_contain_text("화자 분리 중")
+    ui.page.click("#progStop")
+    expect(ui.page.locator("#progress")).to_be_hidden()
+    expect(ui.page.locator("#resultTitle")).to_have_text("가.wav")
+    expect(ui.page.locator("#status")).to_contain_text("멈췄습니다")
+    assert len(ui.app.jobs) == 2  # 셋째 파일은 보내지 않았다
+
+
+def test_too_many_files_at_once_are_refused(ui):
+    pick(ui.page, *(f"{i}.wav" for i in range(21)))
+    expect(ui.page.locator("#status.err")).to_contain_text("20개")
+    expect(ui.page.locator("#run")).to_be_disabled()
+
+
+# ---------------------------------------------------------------- 서버 연결
+
+
+def look_again(page):
+    """탭으로 돌아온 것처럼 해서 서버 상태를 바로 확인하게 한다 (보통은 5초마다)."""
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def test_a_lost_server_is_shown_and_names_are_saved_when_it_is_back(ui):
+    convert(ui.page)
+    ui.page.route("**/api/**", lambda route: route.abort())
+    rename(ui.page, "고객", "박 선생님")
+    expect(ui.page.locator("#modelPill")).to_have_text("서버 연결 안 됨")
+    expect(ui.page.locator("#status.err")).to_contain_text("바꾼 이름을 저장하지 못했습니다")
+    shows_names(ui.page, "상담원", "박 선생님")
+    ui.page.unroute("**/api/**")
+    expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
+    expect(ui.page.locator("#status")).to_contain_text("바꾼 이름을 저장했습니다")
+    assert [job.names for job in ui.app.jobs.values()] == [{"화자2": "박 선생님"}]
+
+
+def test_a_lost_server_is_noticed_without_doing_anything(ui):
+    expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
+    ui.page.route("**/api/**", lambda route: route.abort())
+    expect(ui.page.locator("#modelPill")).to_have_text("서버 연결 안 됨", timeout=9000)
+
+
+def test_a_restarted_server_says_the_transcript_is_only_on_the_screen(ui):
+    convert(ui.page)
+    ui.page.route("**/api/**", lambda route: route.abort())
+    look_again(ui.page)
+    expect(ui.page.locator("#modelPill")).to_have_text("서버 연결 안 됨")
+    ui.app.jobs.clear()
+    ui.page.unroute("**/api/**")
+    expect(ui.page.locator("#status.err")).to_contain_text("서버에 남아 있지 않습니다")
+    expect(ui.page.locator("#transcript")).to_contain_text("박하늘이요.")
+
+
+def test_a_recording_can_be_ended_while_the_server_is_away(ui):
+    record(ui.page)
+    ui.page.route("**/api/**", lambda route: route.abort())
+    expect(ui.page.locator("#modelPill")).to_have_text("서버 연결 안 됨", timeout=9000)
+    expect(ui.page.get_by_role("button", name="녹음 끝내기")).to_be_enabled()
+    ui.page.unroute("**/api/**")
+    ui.page.get_by_role("button", name="녹음 끝내기").click()
+    shows_names(ui.page, "상담원", "고객")
 
 
 # ---------------------------------------------------------------- 마이크
