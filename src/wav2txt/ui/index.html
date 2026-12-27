@@ -647,6 +647,7 @@
         <div class="controls">
           <button class="primary icon" id="play" aria-label="재생"><i class="i play"></i></button>
           <span class="clock"><b id="now">00:00</b> / <span id="length">00:00</span></span>
+          <button type="button" class="chip warn hidden" id="noSound" data-tip="이 브라우저가 열지 못하는 소리입니다. WAV나 MP3로 바꿔 변환하면 들을 수 있습니다. 대본은 그대로 쓸 수 있습니다">재생할 수 없음</button>
           <button type="button" class="chip hidden" id="rolesHint" data-tip="고객센터 통화로 보여 상담원과 고객으로 표시했습니다. 틀렸으면 아래 이름을 눌러 바꾸세요. 지우면 원래 이름으로 돌아갑니다">이름 자동 추정</button>
           <span class="spacer"></span>
           <button class="plain icon hidden" id="saveSound" aria-label="녹음 저장" data-tip="마이크로 녹음한 소리를 WAV로 저장합니다"><i class="i save"></i></button>
@@ -1584,6 +1585,7 @@
     $("length").textContent = fmt(r.duration);
     $("transcript").classList.toggle("long", r.duration >= 3600);
     $("play").disabled = !state.resultUrl;
+    $("noSound").classList.add("hidden");
     $("saveSound").classList.toggle("hidden", job.kind !== "live" || !state.resultUrl);
     if (state.resultUrl) $("audio").src = state.resultUrl;
     drawStats(r, job.options);
@@ -2063,7 +2065,7 @@
   function seek(t, play = false) {
     const a = $("audio");
     a.currentTime = Math.max(0, t);
-    if (play && state.resultUrl) a.play();
+    if (play && state.resultUrl) startPlaying();
     followAgain();
   }
   // 재생하는 동안 사용자가 대본을 넘겨 지금 줄이 보이지 않게 되면(away) 따라가기를 멈춘다. 지금 줄이 다시 보이거나,
@@ -2166,7 +2168,17 @@
   audio.addEventListener("play", () => { cancelAnimationFrame(raf); showPlaying(true); followAgain(); loop(); });
   audio.addEventListener("pause", () => { cancelAnimationFrame(raf); showPlaying(false); setAway(false); sync(); });
   audio.addEventListener("seeked", sync);
-  const togglePlay = () => { if (state.resultUrl) audio.paused ? audio.play() : audio.pause(); };
+  // 브라우저가 열지 못하는 소리(amr, aiff 등)나 듣다가 만난 깨진 곳. 대본은 그대로 두고 재생만 막는다
+  audio.addEventListener("error", () => {
+    audio.pause();  // 열기 전에 재생을 눌렀으면 재생 중으로 남아 있다
+    $("play").disabled = true;
+    $("noSound").classList.remove("hidden");
+  });
+  // 열지 못한 것은 위에서 알렸고, AbortError는 시작하자마자 멈추거나 다른 결과를 연 것이다
+  function startPlaying() {
+    audio.play().catch((e) => { if (!["NotSupportedError", "AbortError"].includes(e.name)) throw e; });
+  }
+  const togglePlay = () => { if (state.resultUrl) audio.paused ? startPlaying() : audio.pause(); };
   $("play").addEventListener("click", togglePlay);
 
   // 타임라인: 누르거나 끌면 그 시각으로 간다. 키보드로는 화살표 5초, PageUp·PageDown 30초

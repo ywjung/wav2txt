@@ -141,8 +141,8 @@ def open_setup(page):
         page.click("#setupToggle")
 
 
-def convert(page, name="통화.wav", seconds=12.0):
-    page.set_input_files("#file", {"name": name, "mimeType": "audio/wav", "buffer": wav(seconds)})
+def convert(page, name="통화.wav", seconds=12.0, sound=None):
+    page.set_input_files("#file", {"name": name, "mimeType": "audio/wav", "buffer": sound or wav(seconds)})
     open_setup(page)
     page.click("#run")
     expect(page.locator("#result")).to_be_visible()
@@ -484,6 +484,42 @@ def test_a_recording_that_is_gone_cannot_be_played(ui):
     expect(ui.page.locator("#play")).to_be_disabled()
 
 
+@pytest.mark.parametrize("width", [1440, 375])
+def test_a_sound_the_browser_cannot_open_says_so(ui, width):
+    """amr이나 aiff처럼 변환은 되지만 브라우저가 열지 못하는 녹음. 대본은 그대로 쓴다."""
+    ui.page.set_viewport_size({"width": width, "height": 800})
+    convert(ui.page, name="통화.amr", sound=b"#!AMR\n" + bytes(4000))
+    notice = ui.page.get_by_role("button", name="재생할 수 없음")
+    expect(notice).to_be_in_viewport(ratio=WHOLE)
+    expect(ui.page.locator("#play")).to_be_disabled()
+    notice.click()
+    expect(ui.page.locator("#tip")).to_contain_text("WAV")
+    row(ui.page, 1).locator(".time").click()  # 대본을 눌러도 재생하려다 오류를 내지 않는다
+    expect(ui.page.locator("#play")).to_have_attribute("aria-label", "재생")
+    assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
+    convert(ui.page)  # 다음 녹음은 들을 수 있다
+    expect(notice).to_be_hidden()
+    expect(ui.page.locator("#play")).to_be_enabled()
+
+
+def test_the_play_button_does_not_stay_on_when_the_sound_breaks_off(ui):
+    """누른 뒤에야 열지 못하는 것을 알았거나, 듣는 중에 깨진 곳을 만났을 때."""
+    convert(ui.page)
+    ui.page.click("#play")
+    expect(ui.page.locator("#play")).to_have_attribute("aria-label", "일시정지")
+    ui.page.evaluate("audio.src = URL.createObjectURL(new Blob(['x'])); audio.play().catch(() => {})")
+    expect(ui.page.get_by_role("button", name="재생할 수 없음")).to_be_visible()
+    expect(ui.page.locator("#play")).to_have_attribute("aria-label", "재생")
+
+
+def test_stopping_right_after_starting_is_not_an_error(ui):
+    convert(ui.page)
+    ui.page.evaluate("for (let i = 0; i < 2; i++) document.getElementById('play').click()")
+    ui.page.wait_for_timeout(300)
+    expect(ui.page.get_by_role("button", name="재생할 수 없음")).to_be_hidden()
+    expect(ui.page.locator("#play")).to_be_enabled()
+
+
 def long_call(ui, lines=60):
     """한 화면에 다 들어가지 않는 대본을 띄운다. 0.4초마다 다음 줄로 넘어간다."""
     ui.pipeline.rows = [(f"화자{i % 2 + 1}", f"{i}번째 줄입니다.") for i in range(lines)]
@@ -492,7 +528,11 @@ def long_call(ui, lines=60):
 
 
 def play_until(page, i):
-    page.wait_for_function("i => [...document.querySelectorAll('#transcript .utt')].findIndex(u => u.matches('.current')) >= i", arg=i)
+    try:
+        page.wait_for_function("i => [...document.querySelectorAll('#transcript .utt')].findIndex(u => u.matches('.current')) >= i", arg=i)
+    except sync_api.TimeoutError:  # 재생이 시작되지 않는 일이 가끔 있다(Linux의 WebKit). 까닭을 남긴다
+        pytest.fail("재생이 나아가지 않습니다: " + page.evaluate(
+            "JSON.stringify({ code: audio.error?.code, message: audio.error?.message, ready: audio.readyState, network: audio.networkState, paused: audio.paused, at: audio.currentTime })"))
 
 
 @pytest.mark.parametrize("width", [1440, 375])
