@@ -6,7 +6,9 @@ import shlex
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 from urllib.parse import quote
 from http.server import ThreadingHTTPServer
@@ -1542,3 +1544,77 @@ def test_lost_words_are_still_reported_after_splitting_again(start_kept):
     split_again(base, job["id"])
     result = wait_job(base, job["id"])["result"]
     assert result["speakers"] == ["화자1"] and result["warnings"] == ["받아쓰기에 실패한 조각 1개"]
+
+
+# ---------------------------------------------------------------- 여러 결과를 한꺼번에
+
+
+def convert_as(base, filename):
+    headers = {"X-Filename": urllib.parse.quote(filename)}
+    job = json.loads(request(base + "/api/jobs", data=wav_bytes(1.0), headers=headers)[1])
+    return wait_job(base, job["id"])["id"]
+
+
+def unzip(base, ids):
+    status, body = request(f"{base}/api/jobs.zip?ids={','.join(ids)}")
+    if status != 200:
+        return status, json.loads(body)
+    with zipfile.ZipFile(io.BytesIO(body)) as z:
+        assert z.testzip() is None
+        return status, {name: z.read(name).decode("utf-8") for name in z.namelist()}
+
+
+def test_transcripts_and_summaries_come_in_one_zip(start_kept):
+    base = start_kept()
+    first, second = convert_as(base, "3월 3일 문의.wav"), convert_as(base, "주간 회의.m4a")
+    request(f"{base}/api/jobs/{first}/names", data=json.dumps({"화자1": "박하늘"}).encode())
+    fix(base, first, 1, [{"speaker": "화자2", "text": "네, 맞아요."}])
+    summary = start_summary(base, query=f"?job={second}")[1]
+    text = wait_summary(base, summary["id"])["text"]
+    base = start_kept()  # 디스크에만 남은 것도 받는다
+    status, files = unzip(base, [first, second, "0123456789ab", "nope"])
+    assert status == 200 and list(files) == ["3월 3일 문의.txt", "주간 회의.txt", "주간 회의.요약.txt"]
+    assert "] 박하늘: 안녕하세요" in files["3월 3일 문의.txt"] and "] 화자2: 네, 맞아요." in files["3월 3일 문의.txt"]
+    assert files["주간 회의.txt"] == get_job(base, second)["result"]["txt"] and files["주간 회의.요약.txt"] == text + "\n"
+
+
+def test_files_in_the_zip_never_replace_each_other_or_leave_the_folder(start_kept):
+    base = start_kept()
+    ids = [convert_as(base, name) for name in ("회의.wav", "회의.mp3", "회의 (2).wav", "../../몰래.wav", 'a:b?"c.wav', "가.wav", ".wav")]
+    names = list(unzip(base, ids)[1])
+    assert len(set(names)) == len(ids) and names[:3] == ["회의.txt", "회의 (2).txt", "회의 (2) (2).txt"]
+    assert not any(set(name) & set('/\\:*?"<>|') for name in names) and "가.txt" in names
+    assert all(name.removesuffix(".txt").strip(" .") for name in names)
+
+
+def test_a_zip_of_nothing_says_so(start_kept):
+    status, body = unzip(start_kept(), ["0123456789ab"])
+    assert status == 404 and "받을 대본이 없습니다" in body["error"]
+
+
+def test_a_result_can_be_summarized_without_sending_its_transcript(start_kept, ollama):
+    base = start_kept()
+    job = convert_as(base, "회의.wav")
+    request(f"{base}/api/jobs/{job}/names", data=json.dumps({"화자1": "박하늘"}).encode())
+    base = start_kept()
+    made = wait_summary(base, start_summary(base, text="", query=f"?job={job}")[1]["id"])
+    assert made["status"] == "done" and "] 박하늘: 안녕하세요" in made["source"]
+    kept = get_job(base, job)["summary"]
+    assert kept["text"] == made["text"] and kept["source"] == made["source"] == unzip(base, [job])[1]["회의.txt"]
+    status, refused = start_summary(base, text="", query="?job=0123456789ab")
+    assert status == 400 and "남아 있지 않습니다" in refused["error"]
+
+
+def test_looking_through_old_results_does_not_push_out_the_open_one(start_kept, monkeypatch):
+    from wav2txt.ui import server as module
+
+    base = start_kept()
+    old = [convert_as(base, f"{i}.wav") for i in range(4)]
+    base = start_kept()
+    monkeypatch.setattr(module, "MAX_JOBS_KEPT", 2)
+    opened = convert_as(base, "지금.wav")
+    assert unzip(base, old)[0] == 200
+    for job in old:
+        wait_summary(base, start_summary(base, text="", query=f"?job={job}")[1]["id"])
+    assert request(f"{base}/api/jobs/{opened}/recording.wav")[0] == 200  # 보고 있는 결과의 소리가 남아 있다
+    assert all(get_job(base, job)["summary"] for job in old)

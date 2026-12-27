@@ -15,14 +15,17 @@ import errno
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 import webbrowser
+import zipfile
 from collections import Counter, OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -39,11 +42,13 @@ import numpy as np
 from wav2txt.audio import SAMPLE_RATE
 from wav2txt.edits import Part, edit_line, read_parts
 from wav2txt.kept import KEEP_DAYS, ResultStore, resolve_results_dir, result_from_record, result_to_record
+from wav2txt.models import Utterance
 from wav2txt.number_check import unheard_numbers
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 from wav2txt.pipeline import UNKNOWN_SPEAKER, WITHOUT_SPEAKERS, JobCancelled
 from wav2txt.references import DEFAULT_DIR, ReferenceExists, save_reference
-from wav2txt.summary import Summarizer, SummaryCancelled, SummaryError, add_summary_options
+from wav2txt.render import render_txt, replace_names
+from wav2txt.summary import SUMMARY_SUFFIX, Summarizer, SummaryCancelled, SummaryError, add_summary_options
 
 MAX_UPLOAD_BYTES = 4 * 1024**3  # 4 GiB: WAV 파일 형식의 최대 크기 (44.1kHz 스테레오 16비트로 약 6시간)
 UPLOAD_READ_BYTES = 8 * 1024**2  # 올린 파일을 이만큼씩 받아 임시 파일에 쓴다(메모리에 통째로 두지 않음)
@@ -212,6 +217,21 @@ def wants_terms(query: dict[str, list[str]], default: bool = True) -> bool:
     if value not in (None, "on", "off"):
         raise ValueError("terms는 on 또는 off여야 합니다")
     return default if value is None else value == "on"
+
+
+def named_txt(result: Mapping[str, Any], names: Mapping[str, str]) -> str:
+    """화면에 보이는 이름으로 만든 TXT. 화면(index.html의 currentTxt)이 만드는 것과 같아야 요약이 지금 대본의 것인지 견줄 수 있다."""
+    shown = {s: names.get(s) or result["roles"].get(s) or s for s in result["speakers"]}
+    if all(speaker == name for speaker, name in shown.items()):
+        return result["txt"]
+    lines = [Utterance(u["speaker"], u["start"], u["end"], u["text"], (), tuple(u["overlap"])) for u in result["utterances"] if u["text"]]
+    return render_txt(replace_names(lines, shown))
+
+
+def _file_stem(filename: str) -> str:
+    """녹음 파일 이름에서 확장자를 뺀, 어느 컴퓨터에서나 풀 수 있는 이름."""
+    stem = Path(unicodedata.normalize("NFC", filename).replace("\\", "/")).stem  # 맥이 풀어 적은 한글은 윈도에서 자모로 보인다
+    return re.sub(r'[/:*?"<>|\x00-\x1f]', "_", stem)[:70].strip(" .") or "대본"
 
 
 def carry_names(names: Mapping[str, str], before: Any, after: Any) -> dict[str, str]:
@@ -404,6 +424,35 @@ class App:
             return job
         except (KeyError, TypeError, ValueError, AttributeError, IndexError):  # 사람이 고쳤거나 망가진 파일
             return None
+
+    def _peek(self, job_id: str) -> Job | None:
+        """job()과 같지만 메모리에 올리지 않는다. 지난 결과를 여럿 훑을 때 보고 있는 결과와 그 소리가 밀려나지 않게."""
+        with self._jobs_lock:
+            return self.jobs.get(job_id) or self._read_kept(job_id)
+
+    def transcripts_zip(self, ids: Sequence[str]) -> bytes | None:
+        """이 작업들의 대본과 요약을 담은 ZIP. 받을 대본이 하나도 없으면 None."""
+        packed, used = io.BytesIO(), set()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+            for job_id in ids:
+                with self._result_lock:
+                    job = self._peek(job_id)
+                    if job is None or job.pending or job.result is None:
+                        continue
+                    files = {".txt": named_txt(job.result, job.names)}
+                    if job.summary is not None:
+                        files[SUMMARY_SUFFIX] = job.summary["text"] + "\n"
+                stem = first = _file_stem(job.filename)
+                n = 1
+                while stem.casefold() in used:  # 이름이 같은 녹음. 맥과 윈도는 대소문자도 가리지 않는다
+                    n += 1
+                    stem = f"{first} ({n})"
+                used.add(stem.casefold())
+                for suffix, text in files.items():
+                    entry = zipfile.ZipInfo(stem + suffix, time.localtime(job.created)[:6])
+                    entry.external_attr, entry.compress_type = 0o644 << 16, zipfile.ZIP_DEFLATED
+                    z.writestr(entry, text.encode("utf-8"))
+        return packed.getvalue() if used else None
 
     def _keep(self, job: Job, status: str | None = None) -> None:
         """작업을 디스크에 남긴다(소리는 빼고). _result_lock을 잡고 부른다. 남기지 못해도 대본은 화면에서 볼 수 있다."""
@@ -618,10 +667,16 @@ class App:
     def start_summary(self, transcript: str, model: str | None, of: str | None = None) -> SummaryJob:
         """대본을 요약하기 시작한다. 화면이 보고 있는 대본(바꾼 화자 이름과 고친 용어가 든 TXT)을 그대로 받는다.
 
-        of는 그 대본의 작업 번호다. 다 만든 요약을 그 작업에 적어 둔다.
+        of는 그 대본의 작업 번호다. 다 만든 요약을 그 작업에 적어 둔다. 대본 없이 번호만 오면 그 작업의 대본을 쓴다.
         """
         if self.summarizer is None:
             raise ValueError("요약을 쓰지 않는 서버입니다")
+        if of and not transcript:
+            with self._result_lock:
+                job = self._peek(of)
+                if job is None or job.pending or job.result is None:
+                    raise ValueError("이 대본은 서버에 남아 있지 않습니다")
+                transcript = named_txt(job.result, job.names)
         if not transcript.strip():
             raise ValueError("요약할 말이 없습니다")
         with self._jobs_lock:
@@ -645,7 +700,7 @@ class App:
             job.text = text = self.summarizer.summarize(transcript, job.model, on_text=show, cancel=job.cancel)
             job.unheard = [(_utf16_len(text[:start]), _utf16_len(text[:end])) for start, end in unheard_numbers(text, transcript)]
             with self._result_lock:
-                made_from = self.job(job.of) if job.of else None  # 그사이 지운 결과면 되살리지 않는다
+                made_from = self._peek(job.of) if job.of else None  # 그사이 지운 결과면 되살리지 않는다
                 if made_from is not None:
                     made_from.summary = {"model": job.model, "text": text, "unheard": job.unheard, "source": transcript}
                     self._keep(made_from)
@@ -974,6 +1029,13 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 self._json(HTTPStatus.OK, app.summary_state())
             elif path.startswith("/api/summary/"):
                 self._summary_json(HTTPStatus.OK, app.summaries.get(path.rsplit("/", 1)[-1]))
+            elif path == "/api/jobs.zip":
+                ids = parse_qs(urlparse(self.path).query).get("ids", [""])[0].split(",")
+                packed = app.transcripts_zip(ids[:MAX_JOBS_LISTED])
+                if packed is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "받을 대본이 없습니다"})
+                else:
+                    self._send(HTTPStatus.OK, packed, "application/zip")
             elif path == "/api/jobs":
                 ids = parse_qs(urlparse(self.path).query).get("ids", [""])[0].split(",")
                 self._json(HTTPStatus.OK, {"jobs": app.recent_jobs(ids[:MAX_JOBS_LISTED])})

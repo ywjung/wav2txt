@@ -6,6 +6,7 @@
 import io
 import threading
 import time
+import zipfile
 from dataclasses import replace
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
@@ -1292,3 +1293,75 @@ def test_nothing_is_offered_without_a_dictionary(ui):
     retype(ui.page, 3, "박하얀이요.")
     expect(row(ui.page, 3).locator(".text")).to_have_text("박하얀이요.")
     expect(offered(ui.page)).to_have_count(0)
+
+
+# ---------------------------------------------------------------- 여러 결과를 한꺼번에
+
+
+def test_all_recent_transcripts_come_in_one_zip(ui):
+    convert(ui.page, "첫 통화.wav")
+    rename(ui.page, "고객", "박 선생님")
+    convert(ui.page, "주간 회의.wav")
+    expect(recent(ui.page)).to_have_count(2)
+    with ui.page.expect_download() as got:
+        ui.page.get_by_role("button", name="모두 받기").click()
+    assert got.value.suggested_filename.startswith("wav2txt-") and got.value.suggested_filename.endswith(".zip")
+    with zipfile.ZipFile(got.value.path()) as z:
+        assert sorted(z.namelist()) == ["주간 회의.txt", "첫 통화.txt"]
+        assert "] 박 선생님: 의자색이 다르게 왔어요." in z.read("첫 통화.txt").decode("utf-8")
+
+
+def test_every_result_without_a_summary_is_summarized_in_turn(ui):
+    for name in ("첫 통화.wav", "둘째 통화.wav", "셋째 통화.wav"):
+        convert(ui.page, name)
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryFoot")).to_be_visible()
+    recent(ui.page).nth(2).click()
+    expect(ui.page.locator("#resultTitle")).to_have_text("첫 통화.wav")
+    rename(ui.page, "고객", "박 선생님")
+    asked = len(ui.ollama.chats)
+    expect(recent(ui.page)).to_have_count(3)
+    ui.page.get_by_role("button", name="모두 요약").click()
+    expect(ui.page.locator("#status")).to_contain_text("2건을 요약했습니다")
+    assert len(ui.ollama.chats) == asked + 2  # 이미 요약한 것은 다시 하지 않는다
+    expect(ui.page.locator("#recentList li", has_text="요약")).to_have_count(3)
+    # 보고 있던 결과에도 바로 나오고, 화면이 만든 대본과 같아 '대본이 바뀌었다'고 하지 않는다
+    expect(ui.page.locator("#summaryText")).to_contain_text("금요일")
+    expect(ui.page.locator("#summaryNote")).not_to_contain_text("바뀌었습니다")
+    ui.page.get_by_role("button", name="모두 요약").click()
+    expect(ui.page.locator("#status")).to_contain_text("모두 요약되어 있습니다")
+
+
+def test_summarizing_everything_can_be_stopped_and_goes_on_later(ui):
+    convert(ui.page, "첫 통화.wav")
+    convert(ui.page, "둘째 통화.wav")
+    ui.ollama.gate = threading.Event()
+    expect(recent(ui.page)).to_have_count(2)
+    ui.page.get_by_role("button", name="모두 요약").click()
+    expect(ui.page.locator("#recentCount")).to_contain_text("요약 1/2")
+    ui.page.get_by_role("button", name="모두 요약 멈추기").click()
+    expect(ui.page.locator("#recentCount")).not_to_contain_text("요약")
+    assert ui.ollama.hung_up.wait(5)
+    ui.ollama.gate = None
+    ui.page.get_by_role("button", name="모두 요약").click()
+    expect(ui.page.locator("#status")).to_contain_text("2건을 요약했습니다")
+
+
+def test_a_summary_that_fails_does_not_stop_the_others(ui):
+    convert(ui.page, "첫 통화.wav")
+    convert(ui.page, "둘째 통화.wav")
+    ui.ollama.refusal = (500, "메모리가 모자랍니다")
+    expect(recent(ui.page)).to_have_count(2)
+    ui.page.get_by_role("button", name="모두 요약").click()
+    expect(ui.page.locator("#status.err")).to_contain_text("2건은 요약하지 못했습니다")
+    expect(ui.page.locator("#status.err")).to_contain_text("메모리가 모자랍니다")
+    assert len(ui.ollama.chats) >= 2
+
+
+def test_without_a_summarizer_there_is_only_the_download(ui):
+    ui.app.summarizer = None
+    ui.page.reload()
+    convert(ui.page)
+    expect(recent(ui.page)).to_have_count(1)
+    expect(ui.page.get_by_role("button", name="모두 받기")).to_be_visible()
+    expect(ui.page.get_by_role("button", name="모두 요약")).to_be_hidden()

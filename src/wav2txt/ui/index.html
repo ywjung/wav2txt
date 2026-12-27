@@ -91,7 +91,9 @@
   .recent li :is(b, span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .recent li b { font-size: 14px; font-weight: 500; }
   .recent li span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .recent .hint { margin: 4px 0 0; padding: 8px 10px 6px; border-top: 1px solid var(--line); font-size: 12px; }
+  .recent-all { display: flex; gap: 6px; margin-top: 4px; padding: 8px 6px 2px; border-top: 1px solid var(--line); }
+  .recent-all button { flex: 1; padding: 6px 10px; font-size: 13px; }
+  .recent .hint { margin: 0; padding: 8px 10px 6px; font-size: 12px; }
   #setupToggle { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; }
   #setupToggle[aria-expanded="true"] .i { display: none; }
 
@@ -523,6 +525,10 @@
     <summary>최근 결과<span id="recentCount"></span></summary>
     <div class="recent-card">
       <ul id="recentList"></ul>
+      <div class="recent-all">
+        <button id="allDownload" data-tip="여기 있는 대본과 요약을 ZIP 파일 하나로 받습니다">모두 받기</button>
+        <button id="allSummary" data-tip="아직 요약하지 않은 대본을 하나씩 요약합니다">모두 요약</button>
+      </div>
       <p class="hint" id="recentHint"></p>
     </div>
   </details>
@@ -1220,7 +1226,7 @@
     showRecentCount();
   }
   function showRecentCount() {
-    $("recentCount").textContent = `${recents.length}개`;
+    $("recentCount").textContent = `${recents.length}개${batch.running ? ` · 요약 ${batch.at}/${batch.total}` : ""}`;
     $("recent").classList.toggle("hidden", !recents.length);
   }
   const addRecent = (id) => { const list = readRecents(); if (!list.some((r) => r.job === id)) writeRecents([{ job: id }, ...list]); };
@@ -1234,8 +1240,8 @@
     return jobs;
   }
   const recentBox = $("recent");
-  recentBox.addEventListener("toggle", async () => {
-    if (!recentBox.open) return;
+  recentBox.addEventListener("toggle", () => { if (recentBox.open) drawRecents(); });
+  async function drawRecents() {
     let jobs = [];
     try { jobs = await loadRecents(); }
     catch (_) { setStatus("서버에 연결하지 못해 최근 결과를 불러오지 못했습니다", true); recentBox.open = false; return; }
@@ -1244,7 +1250,7 @@
       const item = el("li"), button = el("button", "open"), at = new Date(job.created * 1000), today = at.toDateString() === new Date().toDateString();
       const when = at.toLocaleString("ko-KR", { ...(today ? {} : { month: "long", day: "numeric" }), hour: "numeric", minute: "2-digit" });
       const facts = [when, job.duration != null && fmt(job.duration),
-        ["queued", "running"].includes(job.status) ? "변환 중" : job.status === "done" ? `화자 ${job.speakers}명` : "화자 구분 없음", job.fixed && "고침"];
+        ["queued", "running"].includes(job.status) ? "변환 중" : job.status === "done" ? `화자 ${job.speakers}명` : "화자 구분 없음", job.fixed && "고침", job.summary && "요약"];
       button.append(el("b", null, job.filename), el("span", null, facts.filter(Boolean).join(" · ")));
       button.title = job.filename;
       button.setAttribute("aria-current", job.id === state.jobId);
@@ -1261,7 +1267,64 @@
       item.append(button, del);
       return item;
     }));
+    $("allSummary").classList.toggle("hidden", !summary.available);
+  }
+  // ---------- 여러 결과를 한꺼번에 ----------
+  $("allDownload").addEventListener("click", async () => {
+    if (!(await keepDraft())) return;  // 고치던 줄까지 담기게
+    await namesTurn;
+    try {
+      const res = await fetch(`/api/jobs.zip?ids=${readRecents().map((r) => r.job)}`);
+      if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+      const url = URL.createObjectURL(await res.blob());
+      saveFile(url, `wav2txt-${new Date().toLocaleDateString("sv-SE")}.zip`); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { setStatus(escapeHtml(e instanceof TypeError ? "서버에 연결하지 못해 받지 못했습니다" : e.message), true); }
   });
+  const batch = { running: false, id: null, at: 0, total: 0 };  // '모두 요약'이 지금 하는 요약과 몇 번째인지
+  function showBatch() {
+    $("allSummary").textContent = batch.running ? "모두 요약 멈추기" : "모두 요약";
+    showRecentCount();
+  }
+  $("allSummary").addEventListener("click", async () => {
+    if (batch.running) { batch.running = false; if (batch.id) cancelSummary(batch.id); showBatch(); return; }
+    if (!(await keepDraft())) return;
+    await namesTurn;
+    let jobs;
+    try { jobs = await loadRecents(); } catch (_) { setStatus("서버에 연결하지 못해 요약하지 못했습니다", true); return; }
+    jobs = jobs.filter((job) => !job.summary && job.duration != null && !["queued", "running"].includes(job.status));
+    if (!jobs.length) { setStatus("최근 결과가 모두 요약되어 있습니다"); return; }
+    const failed = [], mine = Object.assign(batch, { running: true, id: null, at: 0, total: jobs.length, turn: {} }).turn;
+    let done = 0;
+    for (const job of jobs) {
+      batch.at++; showBatch();
+      try {
+        const made = await summarizeKept(job.id, mine);
+        if (batch.turn !== mine || !batch.running) return;  // 멈췄다. 다 만든 것은 서버에 남아 있다
+        done++;
+        if (job.id === state.jobId && !summary.running) restoreSummary(made);
+      } catch (e) {
+        if (batch.turn !== mine || !batch.running) return;
+        failed.push(`${job.filename}: ${e.message || e}`);
+      }
+    }
+    batch.running = false; showBatch();
+    if (recentBox.open) drawRecents();
+    if (failed.length) setStatus(escapeHtml(`${done ? `${done}건을 요약했고, ` : ""}${failed.length}건은 요약하지 못했습니다\n${failed.join("\n")}`), true);
+    else setStatus(`${done}건을 요약했습니다`);
+  });
+  // 서버에 남은 대본 하나를 요약해, 다 만든 요약을 돌려준다
+  async function summarizeKept(id, mine) {
+    let job = await askSummary(`/api/summary?${new URLSearchParams({ model: $("summaryModel").value, job: id })}`, { method: "POST" });
+    batch.id = job.id;
+    if (batch.turn !== mine || !batch.running) { cancelSummary(job.id); return null; }  // 시작하자마자 멈췄다
+    while (job.status === "running") {
+      await new Promise((r) => setTimeout(r, 500));
+      if (batch.turn !== mine || !batch.running) return null;
+      job = await askSummary(`/api/summary/${job.id}`);
+    }
+    if (job.status !== "done") throw new Error(job.error || "요약이 멈췄습니다");
+    return job;
+  }
   async function deleteJob(job, item) {
     if (!confirm(`'${job.filename}'의 대본과 요약을 지울까요?\n지우면 되돌릴 수 없습니다.`)) return;
     try {
@@ -2575,25 +2638,25 @@
     $("summaryFoot").classList.toggle("hidden", !text || running);
   }
 
+  async function askSummary(url, options) {
+    const res = await fetch(url, options).catch(() => { throw new Error("서버에 연결하지 못했습니다"); });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    return body;
+  }
   async function runSummary() {
     const turn = ++summary.turn, source = currentTxt(), model = $("summaryModel").value;
     const mine = () => turn === summary.turn;
-    const ask = async (url, options) => {
-      const res = await fetch(url, options).catch(() => { throw new Error("서버에 연결하지 못했습니다"); });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error || res.statusText);
-      return body;
-    };
     Object.assign(summary, { id: null, running: true, text: "", unheard: [], source, note: "", failed: false });
     drawSummary();
     try {
-      let job = await ask(`/api/summary?${new URLSearchParams({ model, job: state.jobId })}`, { method: "POST", body: source });
+      let job = await askSummary(`/api/summary?${new URLSearchParams({ model, job: state.jobId })}`, { method: "POST", body: source });
       if (!mine()) { cancelSummary(job.id); return; }  // 시작하자마자 멈췄다
       summary.id = job.id;
       while (job.status === "running") {
         await new Promise((r) => setTimeout(r, 500));
         if (!mine()) return;
-        job = await ask(`/api/summary/${job.id}`);
+        job = await askSummary(`/api/summary/${job.id}`);
         if (!mine()) return;
         Object.assign(summary, { text: job.text, unheard: job.unheard });
         if (job.status === "running") { drawSummary(); $("summaryClock").textContent = ` · ${fmt(job.elapsed)}`; }
