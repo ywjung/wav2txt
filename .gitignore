@@ -33,6 +33,9 @@ samples/
 # 업무 용어 교정 사전: 사람 이름 같은 내부 표기가 들어갈 수 있다 (예시는 examples/ 에 있음)
 /terms.txt
 
+# 화면에서 변환한 결과: 통화 대본과 요약이 들어 있다 (wav2txt-ui --results)
+/results/
+
 # 이 컴퓨터에서만 쓰는 설정
 .claude/settings.local.json
 .claude/*.lock

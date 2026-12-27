@@ -799,7 +799,7 @@ def test_failed_job_has_its_reason_when_the_status_changes():
             if name == "status" and value == "error":
                 seen.append(self.error)  # 화면은 상태가 바뀐 순간에 물어볼 수 있다
 
-    App._finish(Watched(id="1", filename="a", options={}), lambda: 1 / 0)
+    App(FakePipeline(), {})._finish(Watched(id="1", filename="a", options={}), lambda: 1 / 0)
     assert seen == ["ZeroDivisionError: division by zero"]
 
 
@@ -1207,3 +1207,213 @@ def test_wrong_ollama_address_stops_the_server_before_loading(monkeypatch, capsy
     monkeypatch.setattr(ui, "find_models", lambda *a: object())
     assert ui.main(["--ollama-url", "http://192.168.0.5:11434", "--no-browser", "--model-dir", str(tmp_path)]) == 2
     assert "이 컴퓨터(127.0.0.1)의 Ollama만" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- 서버를 꺼도 남는 결과
+
+
+@pytest.fixture
+def start_kept(tmp_path, ollama):
+    """같은 결과 폴더를 쓰는 서버를 켠다. 다시 부르면 껐다 켠 서버다(메모리에 있던 것은 모두 없다)."""
+    from wav2txt.kept import ResultStore
+    from wav2txt.summary import Summarizer
+
+    running = []
+
+    def stop():
+        while running:
+            httpd = running.pop()
+            httpd.shutdown()
+            httpd.server_close()
+
+    def start(pipeline=None):
+        stop()
+        app = App(pipeline or FakePipeline(), {}, summarizer=Summarizer(ollama.url), results=ResultStore(tmp_path / "results"))
+        app.preload()
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        running.append(httpd)
+        return f"http://127.0.0.1:{httpd.server_port}"
+
+    yield start
+    stop()
+
+
+def get_job(base, job_id):
+    status, body = request(f"{base}/api/jobs/{job_id}")
+    return json.loads(body) if status == 200 else status
+
+
+def test_a_result_outlives_the_server_with_its_fixes(start_kept, tmp_path):
+    base = start_kept()
+    job = convert(base)
+    request(f"{base}/api/jobs/{job['id']}/names", data=json.dumps({"화자1": "박하늘"}).encode())
+    fix(base, job["id"], 1, [{"speaker": "화자2", "text": "네, 맞아요."}])
+    request(f"{base}/api/jobs/{job['id']}/terms?terms=off", data=b"")
+    before = get_job(base, job["id"])
+    base = start_kept()
+    after = get_job(base, job["id"])
+    assert after == before and after["names"] == {"화자1": "박하늘"} and after["terms"] is False
+    assert after["result"]["edits"] == {"1": [{"speaker": "화자2", "text": "네, 맞아요."}]}
+    # 다시 연 결과도 이어서 고칠 수 있고, 그것도 남는다
+    assert fix(base, job["id"], 1, None)[0] == 200
+    assert get_job(start_kept(), job["id"])["result"]["edits"] == {}
+
+
+def test_the_sound_is_never_written_to_disk(start_kept, tmp_path):
+    base = start_kept()
+    job = convert(base)
+    assert [f.name for f in (tmp_path / "results").iterdir()] == [f"{job['id']}.json"]
+    assert (tmp_path / "results" / f"{job['id']}.json").stat().st_size < 5000
+    assert request(f"{base}/api/jobs/{job['id']}/recording.wav")[0] == 200
+    assert request(f"{start_kept()}/api/jobs/{job['id']}/recording.wav")[0] == 404
+
+
+def test_the_recent_list_shows_results_from_before_the_restart(start_kept):
+    base = start_kept()
+    first, second = convert(base), convert(base)
+    before = json.loads(request(f"{base}/api/jobs?ids={second['id']},{first['id']}")[1])
+    base = start_kept()
+    assert json.loads(request(f"{base}/api/jobs?ids={second['id']},nope,{first['id']}")[1]) == before
+    assert json.loads(request(f"{base}/api/jobs")[1]) == {"jobs": []}  # 번호를 모르면 알려 주지 않는다
+
+
+def test_results_pushed_out_of_memory_are_read_back(start_kept, monkeypatch):
+    monkeypatch.setattr("wav2txt.ui.server.MAX_JOBS_KEPT", 2)
+    base = start_kept()
+    jobs = [convert(base) for _ in range(4)]
+    assert [get_job(base, j["id"])["result"] for j in jobs] == [j["result"] for j in jobs]
+
+
+def test_the_summary_is_kept_with_its_result(start_kept, ollama):
+    base = start_kept()
+    job = convert(base)
+    assert job["summary"] is None
+    started = start_summary(base, query=f"?job={job['id']}")[1]
+    done = wait_summary(base, started["id"])
+    kept = get_job(base, job["id"])["summary"]
+    assert kept == {"model": done["model"], "text": done["text"], "unheard": done["unheard"], "source": TRANSCRIPT}
+    base = start_kept()
+    assert get_job(base, job["id"])["summary"] == kept
+    assert json.loads(request(f"{base}/api/jobs?ids={job['id']}")[1])["jobs"][0]["summary"] is True
+    # 다시 요약하다 멈추면 전에 만든 것이 그대로 있다
+    ollama.gate = threading.Event()
+    again = start_summary(base, query=f"?job={job['id']}")[1]["id"]
+    request(f"{base}/api/summary/{again}/cancel", data=b"")
+    wait_summary(base, again)
+    assert get_job(base, job["id"])["summary"] == kept
+
+
+def test_a_deleted_result_is_gone_for_good(start_kept, tmp_path, ollama):
+    base = start_kept()
+    job, other = convert(base), convert(base)
+    ollama.gate = threading.Event()
+    summary = start_summary(base, query=f"?job={job['id']}")[1]["id"]
+    assert request(f"{base}/api/jobs/{job['id']}/delete", data=b"", headers={"Origin": "http://evil.example"})[0] == 403
+    assert request(f"{base}/api/jobs/{job['id']}/delete", data=b"")[0] == 200
+    assert get_job(base, job["id"]) == 404 and request(f"{base}/api/jobs/{job['id']}/recording.wav")[0] == 404
+    ollama.gate.set()
+    wait_summary(base, summary)  # 지운 뒤에 끝난 요약이 결과를 되살리지 않는다
+    assert [f.name for f in (tmp_path / "results").iterdir()] == [f"{other['id']}.json"]
+    assert request(f"{base}/api/jobs/{job['id']}/delete", data=b"")[0] == 404
+    base = start_kept()  # 메모리에 없는 결과도 지운다
+    assert request(f"{base}/api/jobs/{other['id']}/delete", data=b"")[0] == 200
+    assert not list((tmp_path / "results").iterdir())
+
+
+def test_a_running_conversion_cannot_be_deleted(start_kept):
+    pipeline = FakePipeline()
+    pipeline.gate = threading.Event()
+    base = start_kept(pipeline)
+    job = json.loads(request(base + "/api/jobs", data=wav_bytes())[1])
+    assert request(f"{base}/api/jobs/{job['id']}/delete", data=b"")[0] == 400
+    pipeline.gate.set()
+
+
+def test_a_recording_without_speakers_outlives_the_server(start_kept):
+    class NoSpeakers(FakePipeline):
+        def attribute(self, *args, **kwargs):
+            raise RuntimeError("화자를 나누지 못함")
+
+    base = start_kept(NoSpeakers())
+    live = json.loads(request(base + "/api/live", data=b"")[1])["id"]
+    request(f"{base}/api/live/{live}/audio?rate=16000", data=speech_bytes())
+    job_id = json.loads(request(f"{base}/api/live/{live}/finish", data=b"")[1])["id"]
+    for _ in range(200):
+        if (job := get_job(base, job_id))["status"] == "error":
+            break
+        time.sleep(0.02)
+    assert job["lines"]
+    assert get_job(start_kept(), job_id) == job
+
+
+def test_stopped_and_failed_conversions_leave_nothing(start_kept, tmp_path):
+    base = start_kept()
+    job = json.loads(request(base + "/api/jobs", data=b"not a wav")[1])
+    for _ in range(200):
+        if get_job(base, job["id"])["status"] == "error":
+            break
+        time.sleep(0.02)
+    time.sleep(0.05)
+    assert not (tmp_path / "results").exists() or not list((tmp_path / "results").iterdir())
+
+
+def test_a_result_that_cannot_be_written_still_opens_and_says_why(start_kept, tmp_path):
+    (tmp_path / "results").write_text("폴더 자리에 파일이 있다", encoding="utf-8")
+    base = start_kept()
+    job = convert(base)
+    assert job["result"]["utterances"] and "저장하지 못했습니다" in job["keep_error"]
+    (tmp_path / "results").unlink()
+    fixed = fix(base, job["id"], 1, [{"speaker": "화자2", "text": "네, 맞아요."}])[1]
+    assert fixed["keep_error"] is None and get_job(start_kept(), job["id"])["result"] == fixed["result"]
+
+
+def test_a_damaged_file_is_a_missing_result(start_kept, tmp_path):
+    base = start_kept()
+    job = convert(base)
+    path = tmp_path / "results" / f"{job['id']}.json"
+    path.write_text(path.read_text(encoding="utf-8").splitlines()[0] + '\n{"raw": {"utterances": 3}}\n', encoding="utf-8")
+    base = start_kept()
+    assert get_job(base, job["id"]) == 404
+
+
+def test_the_page_is_told_how_long_results_stay(start_kept, server):
+    assert json.loads(request(start_kept() + "/api/info")[1])["results_days"] == 30
+    assert json.loads(request(server[0] + "/api/info")[1])["results_days"] is None
+
+
+def test_main_keeps_results_beside_the_models_and_drops_old_ones(tmp_path, monkeypatch, capsys):
+    import os
+
+    from wav2txt import pipeline as pipeline_module
+    from wav2txt.runtime import RuntimeInfo
+    from wav2txt.ui import server as ui
+
+    fake = FakePipeline()
+    fake.runtime = RuntimeInfo("x", "x", "cpu", "float32")
+    results = tmp_path / "results"
+    results.mkdir()
+    old = results / ("a" * 12 + ".json")
+    old.write_text("{}", encoding="utf-8")
+    os.utime(old, (time.time() - 31 * 86400,) * 2)
+    seen = []
+
+    def serve(self):
+        for _ in range(100):
+            if not old.exists():
+                break
+            time.sleep(0.02)
+        seen.append(old.exists())
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", serve)
+    monkeypatch.setattr(ui, "find_models", lambda *a: object())
+    monkeypatch.setattr(ui, "block_network", lambda: None)
+    monkeypatch.setattr(pipeline_module, "Wav2TxtPipeline", lambda *a, **k: fake)
+    monkeypatch.delenv("WAV2TXT_RESULTS")
+    assert ui.main(["--port", "0", "--no-browser", "--model-dir", str(tmp_path / "models"), "--terms", "none"]) == 0
+    assert seen == [False] and str(results) in capsys.readouterr().err
+    assert ui.main(["--port", "0", "--no-browser", "--model-dir", str(tmp_path / "models"), "--terms", "none", "--results", "none"]) == 0
+    assert str(results) not in capsys.readouterr().err
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    assert ui.main(["--port", "0", "--no-browser", "--model-dir", str(tmp_path), "--terms", "none", "--results", str(tmp_path / "file")]) == 2

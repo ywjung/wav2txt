@@ -166,10 +166,12 @@ def test_reinstalling_replaces_code_even_when_the_version_is_the_same(tmp_path):
             env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHON": sys.executable},
         )
         assert proc.returncode == 0, proc.stderr
-        (target / "terms.txt").touch()  # 사용자가 만든 사전은 다시 설치해도 남는다
+        (target / "terms.txt").touch()  # 사용자가 만든 사전과 남겨 둔 결과는 다시 설치해도 남는다
+        (target / "results").mkdir(exist_ok=True)
+        (target / "results" / "0123456789ab.json").touch()
         ran = subprocess.run([str(target / "bin" / "wav2txt")], capture_output=True, text=True)
         assert ran.stdout.split() == ["wav2txt", code, "fakelib", code]
-    assert (target / "terms.txt").is_file()
+    assert (target / "terms.txt").is_file() and (target / "results" / "0123456789ab.json").is_file()
 
 
 def test_bundled_source_carries_the_commit(tmp_path):
@@ -363,7 +365,7 @@ def _ignored(path: str) -> bool:
 @pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="git 저장소가 아니다")
 @pytest.mark.parametrize("path", [
     "terms.txt", "통화.wav", "통화.m4a", "녹음/회의.mp3", "a.aac", "a.flac", "a.aiff", "a.aif", "a.caf", "a.mp4", "a.ogg", "a.opus", "a.wma", "a.amr", "a.3gp", "A.MP3",
-    "통화.txt", "samples/내부녹음/통화.wav", "samples/testsets/REPORT.md", ".env", ".claude/settings.local.json",
+    "통화.txt", "results/0123456789ab.json", "samples/내부녹음/통화.wav", "samples/testsets/REPORT.md", ".env", ".claude/settings.local.json",
 ])
 def test_recordings_transcripts_and_the_dictionary_stay_out_of_git(path):
     # 실제 통화 녹음과 그 대본, 사람 이름이 들어갈 수 있는 용어 사전은 저장소에 올라가면 안 된다

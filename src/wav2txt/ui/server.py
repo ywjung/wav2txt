@@ -38,6 +38,7 @@ import numpy as np
 
 from wav2txt.audio import SAMPLE_RATE
 from wav2txt.edits import Part, edit_line, read_parts
+from wav2txt.kept import KEEP_DAYS, ResultStore, resolve_results_dir, result_from_record, result_to_record
 from wav2txt.number_check import unheard_numbers
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 from wav2txt.pipeline import JobCancelled
@@ -46,7 +47,8 @@ from wav2txt.summary import Summarizer, SummaryCancelled, SummaryError, add_summ
 
 MAX_UPLOAD_BYTES = 4 * 1024**3  # 4 GiB: WAV 파일 형식의 최대 크기 (44.1kHz 스테레오 16비트로 약 6시간)
 UPLOAD_READ_BYTES = 8 * 1024**2  # 올린 파일을 이만큼씩 받아 임시 파일에 쓴다(메모리에 통째로 두지 않음)
-MAX_JOBS_KEPT = 20  # 끝난 작업 기록을 이만큼 들고 있는다 (기다리거나 도는 작업은 지우지 않는다)
+MAX_JOBS_KEPT = 20  # 끝난 작업 기록을 메모리에 이만큼 들고 있는다 (기다리거나 도는 작업은 지우지 않는다)
+MAX_JOBS_LISTED = 100  # 최근 결과를 한 번에 물어볼 수 있는 개수. 메모리에서 밀려난 것은 디스크에서 읽는다(--results)
 MAX_PENDING_JOBS = 3  # 차례를 기다리거나 도는 파일 변환 작업의 최대 개수 (3시간 파일이면 변환 하나에 약 5분)
 MAX_LIVE_CHUNK_BYTES = 16 * 1024**2  # 마이크 소리 한 번에 보내는 양 (16kHz float32로 약 4분)
 MAX_TERMS_BYTES = 16 * 1024**2  # 용어 사전 저장 요청의 최대 크기 (항목 2만 개가 약 2MB다. 1MB였을 때는 1만 개쯤에서 저장이 막혔다)
@@ -93,6 +95,8 @@ class Job:
     use_terms: bool = True  # 용어 사전을 적용했는가 (변환할 때 고르고, 끝난 뒤에도 바꿀 수 있다)
     names: dict[str, str] = field(default_factory=dict)  # 사용자가 정한 화자 이름 (화면을 새로 고쳐도 남게)
     edits: dict[int, tuple[Part, ...]] = field(default_factory=dict)  # 사용자가 고친 줄 (raw의 줄 번호 → 조각들)
+    summary: dict[str, Any] | None = None  # 마지막으로 다 만든 요약 {model, text, unheard, source}
+    keep_error: str | None = None  # 디스크에 남기지 못한 까닭
     raw: Any = field(default=None, repr=False)  # 용어 교정 전 결과. 사전을 고치면 다시 변환하지 않고 이것으로 새로 적용한다
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -115,6 +119,8 @@ class Job:
             "result": self.result,
             "error": self.error,
             "lines": self.lines if self.status in ("cancelled", "error") else None,
+            "summary": self.summary,
+            "keep_error": self.keep_error,
         }
 
     def to_item(self) -> dict[str, Any]:
@@ -123,6 +129,7 @@ class Job:
         return {
             "id": self.id, "filename": self.filename, "status": self.status, "created": self.created,
             "duration": result.get("duration"), "speakers": len(result.get("speakers", ())), "fixed": bool(self.names or self.edits),
+            "summary": self.summary is not None,
         }
 
 
@@ -131,6 +138,7 @@ class SummaryJob:
     id: str
     model: str
     source: str  # 요약한 대본. 새로 고친 화면이 그 뒤로 대본이 바뀌었는지 견준다
+    of: str | None = None  # 이 대본의 작업 번호. 다 만들면 그 작업에 적어 둔다
     status: str = "running"  # running → done | error | cancelled
     text: str = ""  # 지금까지 쓴 글
     unheard: list[tuple[int, int]] = field(default_factory=list)  # 다 쓴 글에서 대본에 없는 숫자의 자리 (자바스크립트가 세는 UTF-16)
@@ -298,7 +306,7 @@ class App:
 
     def __init__(
         self, pipeline: PipelineLike, info: dict[str, Any], testsets_dir: Path | None = None, terms: Any = None,
-        summarizer: Summarizer | None = None, references_dir: Path | None = None,
+        summarizer: Summarizer | None = None, references_dir: Path | None = None, results: ResultStore | None = None,
     ) -> None:
         self.pipeline = pipeline
         self.info = info
@@ -306,13 +314,14 @@ class App:
         self.terms = terms  # TermsStore. 없으면(--terms none) 용어를 고치지 않고 화면에서도 관리하지 않는다
         self.summarizer = summarizer  # 없으면 화면에 요약 칸이 나오지 않는다
         self.references_dir = references_dir  # 고친 대본을 정답 원고로 저장할 폴더. 없으면 저장하지 않는다(녹음이 디스크에 남으므로)
+        self.results = results  # 끝난 결과를 남길 폴더. 없으면(--results none) 메모리에만 두어 서버를 끄면 사라진다
         self.summaries: OrderedDict[str, SummaryJob] = OrderedDict()
         self.model_status = "loading"
         self.model_error: str | None = None
         self.jobs: OrderedDict[str, Job] = OrderedDict()
         self._jobs_lock = threading.RLock()
         self.live: OrderedDict[str, tuple[Any, Any, bool]] = OrderedDict()  # id → (LiveSession, Options, 용어 사전 적용)
-        self._result_lock = threading.Lock()  # 용어를 다시 적용하는 동안 고친 줄이 옛 결과로 덮이지 않게
+        self._result_lock = threading.Lock()  # 끝난 결과는 하나씩 고치고 쓴다: 용어를 다시 적용하는 동안 고친 줄이 옛 결과로 덮이지 않게
         self.live_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 녹음 소리(int16)
         self.file_audio_kept: OrderedDict[str, np.ndarray] = OrderedDict()  # 작업 id → 변환한 파일의 소리(int16)
         self.uploads: set[Path] = set()  # 올린 파일을 담은 임시 폴더들 (읽고 나면 바로 지운다)
@@ -341,6 +350,77 @@ class App:
         """서버를 끝낼 때: 변환을 기다리던 녹음이 임시 폴더에 남지 않게 지운다 (작업 스레드는 정리할 틈 없이 멈춘다)."""
         for folder in list(self.uploads):
             self.drop_upload_folder(folder)
+
+    # ---------- 남겨 둔 결과 ----------
+    def job(self, job_id: str) -> Job | None:
+        """이 번호의 작업. 메모리에 없으면 디스크에 남긴 것을 읽는다. 오래 찾지 않은 것부터 메모리에서 밀려난다."""
+        with self._jobs_lock:
+            job = self.jobs.get(job_id) or self._read_kept(job_id)
+            if job is not None:
+                self.jobs[job_id] = job
+                self.jobs.move_to_end(job_id)
+                self._drop_extra_jobs()
+            return job
+
+    def _drop_extra_jobs(self) -> None:
+        # 오래된 기록부터 지우되, 기다리거나 도는 작업은 남긴다(화면이 그 작업을 계속 확인하고 있다)
+        done = [i for i, j in self.jobs.items() if not j.pending]
+        for old in done[: max(0, len(self.jobs) - MAX_JOBS_KEPT)]:
+            del self.jobs[old]
+            self.file_audio_kept.pop(old, None)
+
+    def _read_kept(self, job_id: str) -> Job | None:
+        kept = self.results.load(job_id) if self.results is not None else None
+        if kept is None:
+            return None
+        try:
+            raw = result_from_record(kept.pop("raw")) if kept["raw"] is not None else None
+            edits = {int(line): tuple(Part(**p) for p in parts) for line, parts in kept.pop("edits").items()}
+            kept.pop("raw", None)
+            job = Job(id=job_id, raw=raw, edits=edits, **kept)
+            if raw is not None:
+                job.result = self._corrected(raw, job.use_terms, edits)
+            return job
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):  # 사람이 고쳤거나 망가진 파일
+            return None
+
+    def _keep(self, job: Job, status: str | None = None) -> None:
+        """작업을 디스크에 남긴다(소리는 빼고). _result_lock을 잡고 부른다. 남기지 못해도 대본은 화면에서 볼 수 있다."""
+        if self.results is None or (job.pending and status is None):
+            return
+        final = replace(job, status=status or job.status)
+        record = {
+            name: getattr(final, name)
+            for name in ("filename", "options", "status", "kind", "live_id", "lines", "stage", "created", "finished", "error", "use_terms", "names", "summary")
+        }
+        record["edits"] = {line: [asdict(p) for p in parts] for line, parts in job.edits.items()}
+        try:
+            record["raw"] = result_to_record(job.raw) if job.raw is not None else None
+            self.results.save(job.id, final.to_item(), record)
+            job.keep_error = None
+        except Exception as err:  # noqa: BLE001  까닭을 화면에 보여 준다
+            reason = err.strerror if isinstance(err, OSError) and err.strerror else f"{type(err).__name__}: {err}"
+            job.keep_error = f"결과를 이 컴퓨터에 저장하지 못했습니다. 서버를 끄면 사라지니 TXT로 받아 두세요 ({reason})"
+
+    def delete_job(self, job_id: str) -> bool:
+        """작업을 메모리와 디스크에서 지운다. 없는 작업이면 False."""
+        with self._result_lock, self._jobs_lock:
+            job = self.jobs.get(job_id)
+            if job is not None and job.pending:
+                raise ValueError("변환이 끝나거나 취소한 뒤에 지울 수 있습니다")
+            on_disk = self.results is not None and self.results.delete(job_id)  # 지우지 못하면 OSError: 메모리에도 그대로 둔다
+            for kept in (self.jobs, self.file_audio_kept, self.live_audio_kept):
+                kept.pop(job_id, None)
+            return on_disk or job is not None
+
+    def drop_old_results(self, every: float = 3600) -> None:
+        """남긴 지 오래된 결과를 지우기를 되풀이한다(서버를 몇 주씩 켜 두어도 기한을 지키게)."""
+        while self.results is not None:
+            try:
+                self.results.drop_old()
+            except OSError as err:
+                print(f"[ui] 오래된 결과를 지우지 못했습니다: {err}", file=sys.stderr)
+            time.sleep(every)
 
     # ---------- 용어 사전 ----------
     def terms_state(self, editable: bool) -> dict[str, Any]:
@@ -388,12 +468,13 @@ class App:
 
     def reapply_terms(self, job_id: str, query: dict[str, list[str]]) -> Job | None:
         """끝난 작업의 대본에 지금 사전을 다시 적용하거나(terms=on) 받아쓴 그대로 되돌린다(off). 없는 작업이면 None."""
-        job = self.jobs.get(job_id)
-        if job is not None and job.raw is not None and job.result is not None:
-            with self._result_lock:
+        with self._result_lock:
+            job = self.job(job_id)
+            if job is not None and job.raw is not None and job.result is not None:
                 job.use_terms = wants_terms(query, default=job.use_terms)
                 job.result = self._corrected(job.raw, job.use_terms, job.edits)
-        return job
+                self._keep(job)
+            return job
 
     # ---------- 줄 고치기 ----------
     def edit_line(self, job_id: str, body: bytes) -> Job | None:
@@ -404,21 +485,22 @@ class App:
             asked = None
         if not isinstance(asked, dict):
             raise ValueError("고친 줄의 형식이 틀렸습니다")
-        job = self.jobs.get(job_id)
-        if job is None:
-            return None
-        if job.raw is None or job.result is None:
-            raise ValueError("변환이 끝난 대본만 고칠 수 있습니다")
-        line, original = asked.get("line"), job.raw.utterances
-        if type(line) is not int or not 0 <= line < len(original):
-            raise ValueError("없는 줄입니다")
         with self._result_lock:
+            job = self.job(job_id)
+            if job is None:
+                return None
+            if job.raw is None or job.result is None:
+                raise ValueError("변환이 끝난 대본만 고칠 수 있습니다")
+            line, original = asked.get("line"), job.raw.utterances
+            if type(line) is not int or not 0 <= line < len(original):
+                raise ValueError("없는 줄입니다")
             parts = read_parts(asked.get("parts"), {*job.raw.speakers, *(p.speaker for ps in job.edits.values() for p in ps)})
             edits = {k: v for k, v in job.edits.items() if k != line}
             if parts is not None and parts != (Part(original[line].speaker),):  # 받아쓴 것과 같아졌으면 고친 줄이 아니다
                 edits[line] = parts
             job.result, job.edits = self._corrected(job.raw, job.use_terms, edits), edits
-        return job
+            self._keep(job)
+            return job
 
     # ---------- 화자 이름 ----------
     def set_names(self, job_id: str, body: bytes) -> Job | None:
@@ -429,16 +511,18 @@ class App:
             names = None
         if not isinstance(names, dict) or not all(isinstance(n, str) and len(n) <= MAX_NAME_CHARS for n in names.values()):
             raise ValueError("화자 이름 요청의 형식이 틀렸습니다")
-        job = self.jobs.get(job_id)
-        if job is not None:
-            job.names = names
-        return job
+        with self._result_lock:
+            job = self.job(job_id)
+            if job is not None:
+                job.names = names
+                self._keep(job)
+            return job
 
     # ---------- 정답 원고 ----------
     def save_reference(self, job_id: str, replace: bool) -> Path | None:
         """고친 대본과 녹음을 정답 원고로 저장하고 그 폴더를 돌려준다. 없는 작업이면 None."""
         assert self.references_dir is not None
-        job = self.jobs.get(job_id)
+        job = self.job(job_id)
         if job is None:
             return None
         if job.result is None:
@@ -460,8 +544,11 @@ class App:
             error = str(err)
         return {"available": True, "model": self.summarizer.model, "models": models, "error": error}
 
-    def start_summary(self, transcript: str, model: str | None) -> SummaryJob:
-        """대본을 요약하기 시작한다. 화면이 보고 있는 대본(바꾼 화자 이름과 고친 용어가 든 TXT)을 그대로 받는다."""
+    def start_summary(self, transcript: str, model: str | None, of: str | None = None) -> SummaryJob:
+        """대본을 요약하기 시작한다. 화면이 보고 있는 대본(바꾼 화자 이름과 고친 용어가 든 TXT)을 그대로 받는다.
+
+        of는 그 대본의 작업 번호다. 다 만든 요약을 그 작업에 적어 둔다.
+        """
         if self.summarizer is None:
             raise ValueError("요약을 쓰지 않는 서버입니다")
         if not transcript.strip():
@@ -470,7 +557,7 @@ class App:
             running = sum(1 for s in self.summaries.values() if s.status == "running")
             if running >= MAX_PENDING_SUMMARIES:
                 raise TooBusy(f"이미 요약을 {running}개 만들고 있습니다. 끝나거나 멈춘 뒤에 다시 하세요")
-            job = SummaryJob(id=uuid.uuid4().hex[:12], model=model or self.summarizer.model, source=transcript)
+            job = SummaryJob(id=uuid.uuid4().hex[:12], model=model or self.summarizer.model, source=transcript, of=of)
             self.summaries[job.id] = job
             done = [i for i, s in self.summaries.items() if s.status != "running"]
             for old in done[: max(0, len(self.summaries) - MAX_SUMMARIES_KEPT)]:
@@ -486,6 +573,11 @@ class App:
         try:
             job.text = text = self.summarizer.summarize(transcript, job.model, on_text=show, cancel=job.cancel)
             job.unheard = [(_utf16_len(text[:start]), _utf16_len(text[:end])) for start, end in unheard_numbers(text, transcript)]
+            with self._result_lock:
+                made_from = self.job(job.of) if job.of else None  # 그사이 지운 결과면 되살리지 않는다
+                if made_from is not None:
+                    made_from.summary = {"model": job.model, "text": text, "unheard": job.unheard, "source": transcript}
+                    self._keep(made_from)
             status = "done"
         except SummaryCancelled:
             status = "cancelled"
@@ -532,20 +624,22 @@ class App:
         )
         with self._jobs_lock:
             self.jobs[job.id] = job
-            # 오래된 기록부터 지우되, 기다리거나 도는 작업은 남긴다(화면이 그 작업을 계속 확인하고 있다)
-            done = [i for i, j in self.jobs.items() if not j.pending]
-            for old in done[: max(0, len(self.jobs) - MAX_JOBS_KEPT)]:
-                del self.jobs[old]
-                self.file_audio_kept.pop(old, None)
+            self._drop_extra_jobs()
         return job
 
     def recent_jobs(self, ids: list[str]) -> list[dict[str, Any]]:
-        """이 번호들 가운데 아직 들고 있는 작업. 네트워크에 연 서버에서 남의 작업이 보이지 않게, 번호를 모르면 알려 주지 않는다."""
-        return [job.to_item() for job in map(self.jobs.get, ids) if job is not None]
+        """이 번호들 가운데 아직 남아 있는 작업. 네트워크에 연 서버에서 남의 작업이 보이지 않게, 번호를 모르면 알려 주지 않는다."""
+        found = []
+        for job_id in ids:
+            job = self.jobs.get(job_id)
+            item = job.to_item() if job is not None else self.results.item(job_id) if self.results is not None else None
+            if item is not None:
+                found.append(item)
+        return found
 
     def cancel_job(self, job_id: str) -> Job | None:
         """작업을 취소한다. 기다리던 작업은 바로, 도는 작업은 다음 진행 알림 지점(받아쓰기 10분 구간·화자 분리 묶음)에서 멈춘다."""
-        job = self.jobs.get(job_id)
+        job = self.job(job_id)
         if job is not None and job.pending:
             job.cancel.set()
             job.stage = "취소하는 중"
@@ -560,23 +654,23 @@ class App:
 
         return progress
 
-    @staticmethod
-    def _finish(job: Job, work: Any) -> None:
-        """work()를 돌려 작업 상태를 정한다."""
+    def _finish(self, job: Job, work: Any) -> None:
+        """work()를 돌려 작업 상태를 정하고, 보여 줄 대본이 있으면 디스크에 남긴다."""
+        job.status = "running"
+        status, stage = "error", "오류"
         try:
-            job.status = "running"
             work()
-            job.status = "done"
-            job.stage = "완료"
+            status, stage = "done", "완료"
         except JobCancelled:
-            job.status = "cancelled"
-            job.stage = "취소됨"
+            status, stage = "cancelled", "취소됨"
         except Exception as err:  # noqa: BLE001
-            job.error = f"{type(err).__name__}: {err}"  # 화면이 'error'를 본 순간 까닭도 있게 먼저 적는다
-            job.status = "error"
-            job.stage = "오류"
+            job.error = f"{type(err).__name__}: {err}"
         finally:
-            job.finished = time.time()
+            with self._result_lock:
+                job.finished, job.stage = time.time(), stage
+                if job.raw is not None or job.lines:
+                    self._keep(job, status)
+                job.status = status  # 화면이 끝난 것을 본 순간 까닭도 있고 디스크에도 남아 있게 맨 나중에 적는다
 
     # ---------- 마이크 실시간 받아쓰기 ----------
     def start_live(self, query: dict[str, list[str]]) -> str:
@@ -789,6 +883,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 self._json(
                     HTTPStatus.OK,
                     {**app.info, "terms": app.terms_state(editable=False)["count"], "references": editable and app.references_dir is not None,
+                     "results_days": app.results.days if app.results is not None else None,
                      "model_status": app.model_status, "model_error": app.model_error},
                 )
             elif path == "/api/terms":
@@ -799,7 +894,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 self._summary_json(HTTPStatus.OK, app.summaries.get(path.rsplit("/", 1)[-1]))
             elif path == "/api/jobs":
                 ids = parse_qs(urlparse(self.path).query).get("ids", [""])[0].split(",")
-                self._json(HTTPStatus.OK, {"jobs": app.recent_jobs(ids[:MAX_JOBS_KEPT])})
+                self._json(HTTPStatus.OK, {"jobs": app.recent_jobs(ids[:MAX_JOBS_LISTED])})
             elif path == "/api/testsets":
                 self._json(HTTPStatus.OK, {"testsets": list_testsets(app.testsets_dir)})
             elif path.startswith("/api/testsets/") and path.endswith("/audio.wav"):
@@ -816,7 +911,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 else:
                     self._send(HTTPStatus.OK, wav, "audio/wav")
             elif path.startswith("/api/jobs/"):
-                self._job_json(HTTPStatus.OK, app.jobs.get(path.rsplit("/", 1)[-1]))
+                self._job_json(HTTPStatus.OK, app.job(path.rsplit("/", 1)[-1]))
             else:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
 
@@ -833,7 +928,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             if url.path == "/api/summary":
                 self._start_summary(parse_qs(url.query))
                 return
-            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names" | "lines" | "reference"]
+            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names" | "lines" | "reference" | "delete"]
             if len(parts) == 5 and parts[2] == "summary" and parts[4] == "cancel":
                 self._summary_json(HTTPStatus.ACCEPTED, app.cancel_summary(parts[3]))
                 return
@@ -851,6 +946,9 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "lines":
                 self._change_job(parts[3], app.edit_line, MAX_CHANGE_BYTES)
+                return
+            if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "delete":
+                self._delete_job(parts[3])
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "cancel":
                 self._job_json(HTTPStatus.ACCEPTED, app.cancel_job(parts[3]))
@@ -920,6 +1018,16 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             except ValueError as err:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
 
+        def _delete_job(self, job_id: str) -> None:
+            try:
+                found = app.delete_job(job_id)
+            except ValueError as err:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
+            except OSError as err:
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"결과를 지우지 못했습니다: {err.strerror or err}"})
+            else:
+                self._json(HTTPStatus.OK if found else HTTPStatus.NOT_FOUND, {"deleted": True} if found else {"error": "작업을 찾을 수 없습니다"})
+
         def _save_reference(self, job_id: str, replace_saved: bool) -> None:
             if not editable or app.references_dir is None:
                 self._json(HTTPStatus.FORBIDDEN, {"error": "정답 원고를 저장하려면 이 컴퓨터에서 wav2txt-ui --references로 켜세요"})
@@ -972,7 +1080,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 return
             body = self.rfile.read(length) if length > 0 else b""
             try:
-                self._summary_json(HTTPStatus.ACCEPTED, app.start_summary(body.decode("utf-8"), query.get("model", [None])[0]))
+                self._summary_json(HTTPStatus.ACCEPTED, app.start_summary(body.decode("utf-8"), *(query.get(name, [None])[0] for name in ("model", "job"))))
             except TooBusy as err:
                 self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": str(err)})
             except UnicodeDecodeError:
@@ -1038,6 +1146,10 @@ def main(argv: list[str] | None = None) -> int:
         "--references", nargs="?", const=DEFAULT_DIR, type=Path, metavar="DIR",
         help=f"듣고 고친 대본과 그 녹음을 정답 원고로 저장하는 단추를 보인다 (폴더를 적지 않으면 {DEFAULT_DIR}). 정확도를 잴 때만 쓴다",
     )
+    parser.add_argument(
+        "--results", metavar="DIR",
+        help=f"끝난 대본·요약을 {KEEP_DAYS}일 동안 남길 폴더 (기본: $WAV2TXT_RESULTS 또는 모델 폴더 옆 results, 남기지 않으려면 none). 소리는 남기지 않는다",
+    )
     add_summary_options(parser)
     args = parser.parse_args(argv)
 
@@ -1066,6 +1178,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     terms_path, _ = resolve_terms(args.terms, model_dir)
     store = TermsStore(terms_path) if terms_path is not None else None
+    results_dir, chosen = resolve_results_dir(args.results, model_dir)
+    results = ResultStore(results_dir) if results_dir is not None else None
+    if results is not None:
+        try:
+            results.prepare()
+        except OSError as err:
+            print(f"[ui] 결과를 남길 폴더를 쓸 수 없습니다: {results_dir} ({err.strerror or err})", file=sys.stderr)
+            if chosen:
+                return 2
+            results = None  # 기본 폴더를 쓸 수 없으면 전처럼 메모리에만 둔다
     # 용어는 서버(App)가 고친다: 화면에서 사전을 바꾸면 끝난 대본에도 다시 적용할 수 있게 고치기 전 결과를 남겨 둔다
     pipeline = Wav2TxtPipeline(paths, device=args.device)
     try:
@@ -1089,7 +1211,9 @@ def main(argv: list[str] | None = None) -> int:
         + (f" · 용어 사전 {len(terms)}개: {terms.source}" if terms else ""),
         file=sys.stderr,
     )
-    app = App(pipeline, info, testsets_dir, store, summarizer, args.references)
+    app = App(pipeline, info, testsets_dir, store, summarizer, args.references, results)
+    if results is not None:
+        print(f"[ui] 대본과 요약을 {results.days}일 동안 남기는 폴더(소리는 남기지 않음): {results_dir}", file=sys.stderr)
     if testsets_dir is not None:
         print(f"[ui] 시험 녹음 {len(list_testsets(testsets_dir))}개: {testsets_dir}", file=sys.stderr)
 
@@ -1104,6 +1228,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[ui] {args.host}:{args.port}로 서버를 열지 못했습니다: {err}", file=sys.stderr)
         return 2
     threading.Thread(target=app.preload, daemon=True).start()
+    threading.Thread(target=app.drop_old_results, daemon=True).start()
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{server.server_port}"
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print(f"[ui] 주의: {args.host}로 열면 같은 네트워크의 다른 컴퓨터도 접속할 수 있습니다.", file=sys.stderr)

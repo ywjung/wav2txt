@@ -15,6 +15,12 @@ def no_real_ollama(monkeypatch):
     monkeypatch.setenv("WAV2TXT_OLLAMA_URL", "http://127.0.0.1:1")
 
 
+@pytest.fixture(autouse=True)
+def no_kept_results(monkeypatch):
+    """테스트가 돌린 서버가 개발자의 결과 폴더에 쓰거나 거기 있는 것을 지우지 않게 한다."""
+    monkeypatch.setenv("WAV2TXT_RESULTS", "none")
+
+
 @pytest.fixture
 def ollama():
     from fake_ollama import FakeOllama

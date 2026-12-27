@@ -12,6 +12,8 @@ class Word:
     text: str
     start: float
     end: float
+    # 모델이 이 글자를 고를 때의 확신(0~1). 여러 토막이면 가장 낮은 것. 모르거나 사람·사전이 고친 단어면 None
+    confidence: float | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)

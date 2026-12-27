@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 
+from wav2txt.kept import ResultStore
 from wav2txt.models import Turn, Utterance, Word
 from wav2txt.pipeline import Result
 from wav2txt.summary import Summarizer
@@ -425,7 +426,8 @@ def test_the_page_never_needs_sideways_scrolling(ui, width):
     ui.page.set_viewport_size({"width": width, "height": 800})
     convert(ui.page, "아주 긴 이름의 2026년 12월 26일 오후 정기 회의 녹음 파일 최종본(수정).wav")
     ui.page.locator("#recent summary").click()
-    expect(ui.page.locator("#recentList button")).to_be_in_viewport(ratio=1)
+    expect(ui.page.locator("#recentList .open")).to_be_in_viewport(ratio=1)
+    expect(ui.page.locator("#recentList .del")).to_be_in_viewport(ratio=1)
     assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
 
 
@@ -451,7 +453,7 @@ def test_the_header_fits_whatever_it_says(ui):
 def recent(page):
     """최근 결과 목록을 연다."""
     page.locator("#recent summary").click()
-    return page.locator("#recentList button")
+    return page.locator("#recentList .open")
 
 
 def pick(page, *names, broken=()):
@@ -619,6 +621,115 @@ def test_the_recent_list_forgets_what_the_server_forgot(ui):
     ui.page.reload()
     expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
     expect(ui.page.locator("#recent")).to_be_hidden()
+
+
+def keep_results(ui, tmp_path):
+    """결과를 디스크에 남기는 서버로 바꾼다."""
+    ui.app.results = ResultStore(tmp_path / "results")
+    ui.page.reload()
+
+
+def restart(ui):
+    """서버를 껐다 켠 것처럼, 메모리에만 있던 것을 버린다."""
+    for kept in (ui.app.jobs, ui.app.file_audio_kept, ui.app.live_audio_kept, ui.app.summaries):
+        kept.clear()
+
+
+def test_a_result_opens_after_the_server_was_restarted(ui, tmp_path):
+    keep_results(ui, tmp_path)
+    convert(ui.page, "3월 통화.wav")
+    rename(ui.page, "고객", "박 선생님")
+    retype(ui.page, 3, "박하늘입니다.")
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryFoot")).to_be_visible()
+    before = txt(ui.page)
+    restart(ui)
+    ui.page.reload()
+    shows_names(ui.page, "상담원", "박 선생님")
+    assert txt(ui.page) == before and "박 선생님: 박하늘입니다." in before
+    expect(ui.page.locator("#summaryText")).to_contain_text("납품은 금요일")
+    expect(ui.page.locator("#summaryNote")).not_to_contain_text("대본이 바뀌었습니다")
+    expect(ui.page.locator("#status")).to_contain_text("녹음은 서버에 남아 있지 않아")
+    expect(ui.page.locator("#play")).to_be_disabled()
+    expect(recent(ui.page)).to_have_count(1)
+
+
+def test_a_transcript_on_the_screen_can_be_fixed_after_a_restart(ui, tmp_path):
+    keep_results(ui, tmp_path)
+    convert(ui.page)
+    ui.page.route("**/api/**", lambda route: route.abort())
+    look_again(ui.page)
+    expect(ui.page.locator("#modelPill")).to_have_text("서버 연결 안 됨")
+    restart(ui)
+    ui.page.unroute("**/api/**")
+    expect(ui.page.locator("#modelPill")).to_have_text("모델 준비됨")
+    retype(ui.page, 3, "박하늘입니다.")
+    expect(ui.page.locator("#status.err")).to_have_count(0)
+
+
+def test_the_recent_list_says_how_long_results_stay(ui, tmp_path):
+    convert(ui.page)
+    recent(ui.page)
+    expect(ui.page.locator("#recentHint")).to_contain_text("서버를 끄면 사라집니다")
+    keep_results(ui, tmp_path)
+    recent(ui.page)
+    expect(ui.page.locator("#recentHint")).to_contain_text("30일")
+    expect(ui.page.locator("#recentHint")).to_contain_text("소리")
+
+
+def test_a_result_can_be_deleted_from_the_recent_list(ui, tmp_path):
+    keep_results(ui, tmp_path)
+    convert(ui.page, "첫째.wav")
+    convert(ui.page, "둘째.wav")
+    said = []
+    answers = [False, True, True]
+    ui.page.on("dialog", lambda d: (said.append(d.message), d.accept() if answers.pop(0) else d.dismiss()))
+    expect(recent(ui.page)).to_have_count(2)
+    remove = ui.page.get_by_role("button", name="첫째.wav 지우기")
+    remove.click()
+    assert "첫째.wav" in said[0]
+    expect(ui.page.locator("#recentList .open")).to_have_count(2)  # 지우지 않겠다고 했다
+    remove.click()
+    expect(ui.page.locator("#recentList .open")).to_have_count(1)
+    expect(ui.page.locator("#resultTitle")).to_have_text("둘째.wav")  # 보던 것은 그대로
+    assert len(list((tmp_path / "results").iterdir())) == 1
+    ui.page.get_by_role("button", name="둘째.wav 지우기").click()  # 보던 것을 지우면 시작 화면으로
+    expect(ui.page.locator("#empty")).to_be_visible()
+    expect(ui.page.locator("#recent")).to_be_hidden()
+    assert not list((tmp_path / "results").iterdir())
+    ui.page.reload()
+    expect(ui.page.locator("#empty")).to_be_visible()
+
+
+def test_a_result_that_could_not_be_kept_says_so(ui, tmp_path):
+    (tmp_path / "results").write_text("", encoding="utf-8")  # 폴더 자리에 파일이 있다
+    keep_results(ui, tmp_path)
+    convert(ui.page)
+    expect(ui.page.locator("#status.err")).to_contain_text("저장하지 못했습니다")
+    ui.page.click("#home")
+    (tmp_path / "results").unlink()
+    convert(ui.page)
+    expect(ui.page.locator("#status")).to_have_text("")
+    (tmp_path / "results").rename(tmp_path / "moved")
+    (tmp_path / "results").write_text("", encoding="utf-8")
+    retype(ui.page, 3, "박하늘입니다.")
+    expect(ui.page.locator("#status.err")).to_contain_text("저장하지 못했습니다")
+
+
+def test_more_results_are_listed_than_the_server_keeps_in_memory(ui, tmp_path):
+    keep_results(ui, tmp_path)
+    convert(ui.page)
+    ui.page.click("#home")
+    (first,) = (tmp_path / "results").iterdir()
+    ids = [f"{i:012x}" for i in range(30)]
+    for job_id in ids:
+        (tmp_path / "results" / f"{job_id}.json").write_text(first.read_text(encoding="utf-8").replace(first.stem, job_id), encoding="utf-8")
+    ui.page.evaluate("ids => localStorage.setItem('wav2txt-recent', JSON.stringify(ids.map((job) => ({ job }))))", ids)
+    ui.page.reload()
+    expect(recent(ui.page)).to_have_count(30)
+    ui.page.keyboard.press("Escape")
+    convert(ui.page)
+    expect(recent(ui.page)).to_have_count(31)
 
 
 def test_several_files_are_converted_one_after_another(ui):
