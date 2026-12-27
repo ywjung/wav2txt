@@ -1,0 +1,61 @@
+# push할 때마다 모델 없이 도는 테스트를 Linux와 macOS에서, 화면 테스트를 Chrome·Firefox·Safari 엔진(WebKit)에서 돌린다.
+# 모델과 통화 녹음은 저장소에 없으므로 실제 받아쓰기(-m integration)는 여기서 돌지 않는다.
+name: 테스트
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  private:
+    name: 개인정보 검사
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 scripts/check_private.py
+
+  code:
+    name: 코드 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          prune-cache: true # 내려받은 torch까지 담으면 저장 한도(10GB)를 넘는다
+      - run: uv sync --frozen --all-groups
+      - run: uv run --no-sync pytest -q -rs --ignore tests/test_ui_page.py
+
+  page:
+    name: 화면 (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          prune-cache: true
+      - run: uv sync --frozen --all-groups
+      - run: uv run --no-sync playwright install --with-deps ${{ matrix.browser == 'chrome' && 'chromium' || matrix.browser }}
+      - run: sudo apt-get install -y fonts-noto-cjk # 글자 너비를 재는 테스트가 있어 한글 글꼴이 있어야 한다
+      - run: uv run --no-sync pytest -q -rs tests/test_ui_page.py
+        env:
+          WAV2TXT_TEST_BROWSER: ${{ matrix.browser }}

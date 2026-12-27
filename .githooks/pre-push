@@ -1,0 +1,4 @@
+#!/bin/sh
+# push하기 전에 개인정보와 통화 내용이 들어 있는지 본다. 켜는 법: git config core.hooksPath .githooks
+root=$(git rev-parse --show-toplevel) || exit 1
+exec python3 "$root/scripts/check_private.py" --root "$root" --pre-push "$1"

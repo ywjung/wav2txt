@@ -30,6 +30,10 @@ command -v uv >/dev/null 2>&1 || die "uv가 없습니다. 설치: curl -LsSf htt
 say "1/4 파이썬 패키지 설치 (uv.lock 그대로)"
 uv sync --frozen --all-groups  # 개발(pytest)·번들(pip)·평가(pyarrow) 도구 포함
 
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  git config core.hooksPath .githooks  # push할 때마다 개인정보 검사 (scripts/check_private.py)
+fi
+
 say "2/4 모델 받기 → $ROOT/models"
 if uv run python - <<'EOF'
 import json, sys

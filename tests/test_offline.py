@@ -46,3 +46,24 @@ def test_cli_runs_fully_offline(tmp_path):
     assert speakers == ["화자1", "화자2", "화자1"]
     assert "에어로스미스는" in lines[1]
     assert lines[1].startswith("[00:00:29")  # 화자2 음성은 26.5초에 시작, 앞쪽 무음 약 2.6초
+
+
+def test_confidence_kept_results_and_speakers_split_again(tmp_path):
+    from wav2txt.audio import load_audio
+    from wav2txt.kept import ResultStore, result_from_record, result_to_record
+    from wav2txt.offline import find_models
+    from wav2txt.pipeline import Options, Wav2TxtPipeline
+
+    pipeline, audio = Wav2TxtPipeline(find_models(MODELS)), load_audio(SAMPLE)
+    alone, pair = pipeline.run(audio, Options(num_speakers=1)), pipeline.run(audio, Options(num_speakers=2))
+    sure = [w.confidence for w in pair.words]
+    assert None not in sure and all(0 < c <= 1 for c in sure) and min(sure) < max(sure)
+
+    # 화자만 다시 나눈 결과는 그 수로 처음부터 변환한 것과 같다
+    again = pipeline.attribute(audio, alone.words, Options(num_speakers=2))
+    assert len(alone.speakers) == 1 and again.utterances == pair.utterances
+
+    store = ResultStore(tmp_path)
+    store.save("0123456789ab", {}, result_to_record(pair))
+    kept = result_from_record(store.load("0123456789ab"))
+    assert kept.utterances == pair.utterances and [w.confidence for w in kept.words] == sure

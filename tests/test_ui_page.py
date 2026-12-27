@@ -1,9 +1,11 @@
 """화면(index.html)을 실제 브라우저로 눌러 보는 테스트. 대화는 모두 지어낸 것이다.
 
 설치된 Chrome을 쓴다(없으면 playwright가 받아 둔 Chromium). 둘 다 없으면 건너뛴다.
+WAV2TXT_TEST_BROWSER=webkit(Safari의 엔진)이나 firefox로 다른 브라우저에서도 돌린다. 먼저 `playwright install webkit`으로 받아야 한다.
 """
 
 import io
+import os
 import threading
 import time
 import zipfile
@@ -24,6 +26,8 @@ from wav2txt.ui.server import App, make_handler
 
 sync_api = pytest.importorskip("playwright.sync_api", reason="화면 테스트에는 playwright가 필요합니다 (uv sync)")
 expect = sync_api.expect
+CHOSEN = os.environ.get("WAV2TXT_TEST_BROWSER")  # chrome | webkit | firefox. 골라서 돌릴 때는 없으면 건너뛰지 않고 실패한다
+BROWSER = CHOSEN or "chrome"
 
 CALL = [
     ("화자1", "안녕하세요. 푸른가구 고객센터입니다. 무엇을 도와드릴까요?"),
@@ -86,6 +90,12 @@ def browser(tmp_path_factory):
         "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", f"--use-file-for-fake-audio-capture={voice}",
     ]
     with sync_api.sync_playwright() as p:
+        if BROWSER != "chrome":
+            prefs = {"firefox_user_prefs": {"media.autoplay.default": 0, "media.volume_scale": "0"}} if BROWSER == "firefox" else {}
+            opened = getattr(p, BROWSER).launch(**prefs)
+            yield opened
+            opened.close()
+            return
         for options in ({"channel": "chrome"}, {}):
             try:
                 opened = p.chromium.launch(args=args, **options)
@@ -93,7 +103,7 @@ def browser(tmp_path_factory):
             except sync_api.Error:
                 continue
         else:
-            pytest.skip("화면 테스트에 쓸 Chrome이나 Chromium이 없습니다")
+            (pytest.fail if CHOSEN else pytest.skip)("화면 테스트에 쓸 Chrome이나 Chromium이 없습니다")
         yield opened
         opened.close()
 
@@ -921,6 +931,8 @@ def test_a_recording_can_be_ended_while_the_server_is_away(ui):
 
 
 def record(page):
+    if BROWSER != "chrome":
+        pytest.skip("소리 파일을 마이크처럼 들려주는 기능은 Chrome에만 있다")
     page.click("#rec")
     expect(page.locator("#liveTitle")).to_have_text("녹음 중")
     expect(page.locator("#liveLines .utt").first).to_contain_text("회의를 시작하겠습니다.", timeout=15000)
