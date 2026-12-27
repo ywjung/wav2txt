@@ -489,7 +489,7 @@ def test_a_sound_the_browser_cannot_open_says_so(ui, width):
     """aiff나 amr처럼 변환은 되지만 브라우저가 열지 못하는 녹음. 대본은 그대로 쓴다."""
     ui.page.set_viewport_size({"width": width, "height": 800})
     convert(ui.page)
-    ui.page.route("**/api/jobs/*/recording.wav", lambda route: route.fulfill(body=b"#!AMR\n" + bytes(4000), content_type="audio/amr"))  # 어느 브라우저도 열지 못한다
+    ui.page.route("**/api/jobs/*/recording.wav", lambda route: route.fulfill(body=b"x", content_type="audio/wav"))  # 어느 브라우저도 열지 못한다
     ui.page.reload()
     notice = ui.page.get_by_role("button", name="재생할 수 없음")
     expect(notice).to_be_in_viewport(ratio=WHOLE)
@@ -502,6 +502,20 @@ def test_a_sound_the_browser_cannot_open_says_so(ui, width):
     convert(ui.page)  # 다음 녹음은 들을 수 있다
     expect(notice).to_be_hidden()
     expect(ui.page.locator("#play")).to_be_enabled()
+
+
+@pytest.mark.parametrize("pressed", [False, True])
+def test_a_sound_that_opens_on_the_second_try_can_be_played(ui, pressed):
+    """Linux의 WebKit은 멀쩡한 녹음도 가끔 열지 못했다고 한다. 한 번 더 열어 보고, 그사이 누른 재생은 이어 간다."""
+    convert(ui.page)
+    if pressed:
+        ui.page.click("#play")
+    ui.page.evaluate("Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } }); audio.dispatchEvent(new Event('error')); delete audio.error")
+    expect(ui.page.get_by_role("button", name="재생할 수 없음")).to_be_hidden()
+    if not pressed:
+        ui.page.click("#play")
+    ui.page.wait_for_function("!audio.paused && audio.currentTime > 0")
+    expect(ui.page.locator("#play")).to_have_attribute("aria-label", "일시정지")
 
 
 def test_a_computer_without_a_speaker_is_not_a_bad_recording(ui):
@@ -539,19 +553,29 @@ def long_call(ui, lines=60):
     ui.page.evaluate("audio.playbackRate = 5")
 
 
+def sound_state(page):
+    return page.evaluate("JSON.stringify({ code: audio.error?.code, message: audio.error?.message, ready: audio.readyState, network: audio.networkState, paused: audio.paused, at: audio.currentTime })")
+
+
+def start_playing(page):
+    try:
+        page.click("#play")
+    except sync_api.TimeoutError:
+        pytest.fail("소리를 열지 못했습니다: " + sound_state(page))
+
+
 def play_until(page, i):
     try:
         page.wait_for_function("i => [...document.querySelectorAll('#transcript .utt')].findIndex(u => u.matches('.current')) >= i", arg=i)
     except sync_api.TimeoutError:  # 재생이 시작되지 않는 일이 가끔 있다(Linux의 WebKit). 까닭을 남긴다
-        pytest.fail("재생이 나아가지 않습니다: " + page.evaluate(
-            "JSON.stringify({ code: audio.error?.code, message: audio.error?.message, ready: audio.readyState, network: audio.networkState, paused: audio.paused, at: audio.currentTime })"))
+        pytest.fail("재생이 나아가지 않습니다: " + sound_state(page))
 
 
 @pytest.mark.parametrize("width", [1440, 375])
 def test_looking_elsewhere_while_playing_is_not_pulled_back(ui, width):
     ui.page.set_viewport_size({"width": width, "height": 800})
     long_call(ui)
-    ui.page.click("#play")
+    start_playing(ui.page)
     play_until(ui.page, 1)
     back = ui.page.get_by_role("button", name="지금 위치로")
     expect(back).to_be_hidden()
@@ -569,7 +593,7 @@ def test_looking_elsewhere_while_playing_is_not_pulled_back(ui, width):
 
 def test_following_goes_on_when_the_playback_is_moved(ui):
     long_call(ui)
-    ui.page.click("#play")
+    start_playing(ui.page)
     play_until(ui.page, 1)
     ui.page.evaluate("document.querySelectorAll('#transcript .utt')[50].scrollIntoView({ block: 'center' })")
     back = ui.page.get_by_role("button", name="지금 위치로")

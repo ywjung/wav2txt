@@ -2162,17 +2162,26 @@
     }
     lastUtt = cur;
   }
-  let raf = null;
+  let raf = null, playing = false;  // playing: 화면이 재생 중으로 보인다
   const loop = () => { sync(); raf = requestAnimationFrame(loop); };
-  const showPlaying = (on) => { $("play").setAttribute("aria-label", on ? "일시정지" : "재생"); $("play").firstElementChild.className = on ? "i pause" : "i play"; };
+  const showPlaying = (on) => { playing = on; $("play").setAttribute("aria-label", on ? "일시정지" : "재생"); $("play").firstElementChild.className = on ? "i pause" : "i play"; };
   audio.addEventListener("play", () => { cancelAnimationFrame(raf); showPlaying(true); followAgain(); loop(); });
-  audio.addEventListener("pause", () => { cancelAnimationFrame(raf); showPlaying(false); setAway(false); sync(); });
+  const showStopped = () => { cancelAnimationFrame(raf); showPlaying(false); setAway(false); sync(); };
+  audio.addEventListener("pause", showStopped);
   audio.addEventListener("seeked", sync);
   // 브라우저가 열지 못하는 소리(amr, aiff 등). 대본은 그대로 두고 재생만 막는다.
   // 다른 오류는 녹음 탓이 아닐 수 있다: Firefox는 소리를 낼 장치가 없어도 MEDIA_ERR_DECODE를 낸다
+  let reopened = null;  // 한 번 더 열어 본 소리. Linux의 WebKit은 멀쩡한 녹음도 가끔 열지 못했다고 한다
   audio.addEventListener("error", () => {
     if (audio.error.code !== MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) return;
-    audio.pause();  // 열기 전에 재생을 눌렀으면 재생 중으로 남아 있다
+    const pressed = playing || !audio.paused;  // 열기 전에 재생을 눌렀다(방금 눌렀으면 화면에는 아직 나오지 않았다)
+    audio.pause(); showStopped();  // 이때는 pause 이벤트가 오지 않을 수 있다
+    if (reopened !== audio.src) {
+      reopened = audio.src;
+      audio.load();
+      if (pressed) startPlaying();
+      return;
+    }
     $("play").disabled = true;
     $("noSound").classList.remove("hidden");
   });
