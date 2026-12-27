@@ -1417,3 +1417,120 @@ def test_main_keeps_results_beside_the_models_and_drops_old_ones(tmp_path, monke
     assert str(results) not in capsys.readouterr().err
     (tmp_path / "file").write_text("", encoding="utf-8")
     assert ui.main(["--port", "0", "--no-browser", "--model-dir", str(tmp_path), "--terms", "none", "--results", str(tmp_path / "file")]) == 2
+
+
+# ---------------------------------------------------------------- 화자만 다시 나누기
+
+
+class Resplitting(FakePipeline):
+    """두 번째부터는 말한 사람 수에 맞춰 단어를 차례로 나눠 준다."""
+
+    fail = None
+
+    def attribute(self, audio, words, options, progress=lambda s: None, timings=None):
+        self.attributed.append((np.asarray(audio), list(words), options, timings))
+        progress("화자 분리 중")
+        gate = getattr(self, "split_gate", None)
+        while gate is not None and not gate.wait(0.02):
+            progress("화자 분리 중 · 목소리 특징 추출 40%")
+        if self.fail:
+            from wav2txt.pipeline import UNKNOWN_SPEAKER
+
+            return Result([Utterance(UNKNOWN_SPEAKER, 0.1, 1.0, "안녕하세요 네", tuple(words))], list(words), [], 1.0, {"diarize": 0.1}, [self.fail])
+        n = options.num_speakers or 1
+        utterances = [Utterance(f"화자{i % n + 1}", w.start, w.end, w.text, (w,)) for i, w in enumerate(words)]
+        return Result(utterances, list(words), [Turn(u.start, u.end, u.speaker) for u in utterances], len(audio) / 16000, {**timings, "diarize": 0.3})
+
+
+def split_again(base, job_id, query="num_speakers=1"):
+    status, body = request(f"{base}/api/jobs/{job_id}/speakers?{query}", data=b"")
+    return status, json.loads(body)
+
+
+def test_speakers_can_be_split_again_without_transcribing_again(start_kept):
+    pipeline = Resplitting()
+    base = start_kept(pipeline)
+    job = convert(base)
+    assert job["result"]["speakers"] == ["화자1", "화자2"] and job["options"]["num_speakers"] is None
+    status, started = split_again(base, job["id"])
+    assert status == 202 and started["status"] in ("queued", "running") and started["result"] is None
+    again = wait_job(base, job["id"])
+    assert again["status"] == "done" and again["result"]["speakers"] == ["화자1"]
+    assert [u["text"] for u in again["result"]["utterances"]] == ["안녕하세요", "네"]  # 받아쓴 글자는 그대로다
+    assert again["options"] == {**job["options"], "num_speakers": 1}
+    assert again["result"]["timings"]["transcribe"] == job["result"]["timings"]["transcribe"]
+    assert len(pipeline.calls) == 1 and len(pipeline.attributed) == 1
+    audio, words, options, _ = pipeline.attributed[0]
+    assert audio.dtype == np.float32 and len(audio) == 16000 and [w.text for w in words] == ["안녕하세요", "네"]
+    assert get_job(start_kept(), job["id"])["result"] == again["result"]  # 다시 나눈 결과가 남는다
+
+
+def test_fixed_lines_are_dropped_only_when_asked(start_kept):
+    base = start_kept(Resplitting())
+    job = convert(base)
+    fix(base, job["id"], 1, [{"speaker": "화자2", "text": "네, 맞아요."}])
+    status, refused = split_again(base, job["id"])
+    assert status == 409 and "고친 줄" in refused["error"]
+    assert get_job(base, job["id"])["result"]["edits"] != {}
+    assert split_again(base, job["id"], "num_speakers=1&edits=drop")[0] == 202
+    assert wait_job(base, job["id"])["result"]["edits"] == {}
+
+
+def test_names_follow_the_people_when_speakers_are_split_again(start_kept):
+    class Swapped(Resplitting):
+        def attribute(self, audio, words, options, **kwargs):  # 셋으로 나누며 번호가 뒤바뀐다
+            result = super().attribute(audio, words, options, **kwargs)
+            result.utterances[:] = [Utterance(f"화자{2 - i}", u.start, u.end, u.text, u.words) for i, u in enumerate(result.utterances)]
+            return result
+
+    base = start_kept(Swapped())
+    job = convert(base)
+    request(f"{base}/api/jobs/{job['id']}/names", data=json.dumps({"화자1": "박하늘", "화자9": "없는 사람"}).encode())
+    split_again(base, job["id"], "num_speakers=2")
+    assert wait_job(base, job["id"])["names"] == {"화자2": "박하늘"}
+
+
+def test_a_failed_or_stopped_split_keeps_the_old_result(start_kept):
+    pipeline = Resplitting()
+    base = start_kept(pipeline)
+    job = convert(base)
+    pipeline.fail = "화자를 나누지 못했습니다: 메모리 부족"
+    split_again(base, job["id"])
+    failed = wait_job(base, job["id"])
+    assert failed["status"] == "done" and "메모리 부족" in failed["error"]
+    assert failed["result"] == job["result"] and failed["options"] == job["options"]
+    pipeline.fail, pipeline.split_gate = None, threading.Event()
+    split_again(base, job["id"])
+    assert split_again(base, job["id"])[0] == 400  # 이미 나누는 중
+    assert fix(base, job["id"], 1, [{"speaker": "화자1", "text": "네"}])[0] == 400
+    assert request(f"{base}/api/jobs/{job['id']}/cancel", data=b"")[0] == 202
+    stopped = wait_job(base, job["id"])
+    assert stopped["status"] == "done" and stopped["error"] is None and stopped["result"] == job["result"]
+    pipeline.split_gate = None
+    split_again(base, job["id"])  # 멈춘 뒤에도 다시 할 수 있다
+    assert wait_job(base, job["id"])["result"]["speakers"] == ["화자1"]
+
+
+def test_splitting_again_needs_the_sound_and_a_right_number(start_kept):
+    base = start_kept(Resplitting())
+    job = convert(base)
+    assert split_again(base, job["id"], "num_speakers=0")[0] == 400
+    assert split_again(base, job["id"], "min_speakers=4&max_speakers=2")[0] == 400
+    assert split_again(base, "nope")[0] == 404
+    base = start_kept(Resplitting())
+    status, refused = split_again(base, job["id"])
+    assert status == 400 and "녹음이 서버에 남아 있지 않아" in refused["error"]
+
+
+def test_lost_words_are_still_reported_after_splitting_again(start_kept):
+    class Partly(Resplitting):
+        def run(self, *args, **kwargs):
+            result = super().run(*args, **kwargs)
+            result.warnings[:] = ["받아쓰기에 실패한 조각 1개"]
+            return result
+
+    base = start_kept(Partly())
+    job = convert(base)
+    split_again(base, job["id"])
+    result = wait_job(base, job["id"])["result"]
+    assert result["speakers"] == ["화자1"] and result["warnings"] == ["받아쓰기에 실패한 조각 1개"]

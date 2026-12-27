@@ -86,15 +86,18 @@ def _noop(_: str) -> None:
     pass
 
 
+WITHOUT_SPEAKERS = "화자 구분 없이 받아쓴 내용만 남깁니다."
+
+
 def _diarization_warning(err: Exception) -> str:
     from wav2txt.runtime import is_out_of_memory
 
     if is_out_of_memory(err):
         return (
-            "메모리가 모자라 화자 분리를 하지 못해, 화자 구분 없이 받아쓴 내용만 남깁니다. "
+            f"메모리가 모자라 화자 분리를 하지 못했습니다. {WITHOUT_SPEAKERS} "
             "다른 프로그램이 GPU를 쓰고 있는지 확인하고 다시 변환해 보세요"
         )
-    return f"화자 분리에 실패해, 화자 구분 없이 받아쓴 내용만 남깁니다 ({type(err).__name__}: {err})"
+    return f"화자 분리에 실패했습니다. {WITHOUT_SPEAKERS} ({type(err).__name__}: {err})"
 
 
 class Wav2TxtPipeline:

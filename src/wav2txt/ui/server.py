@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 import webbrowser
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from http import HTTPStatus
@@ -41,7 +41,7 @@ from wav2txt.edits import Part, edit_line, read_parts
 from wav2txt.kept import KEEP_DAYS, ResultStore, resolve_results_dir, result_from_record, result_to_record
 from wav2txt.number_check import unheard_numbers
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
-from wav2txt.pipeline import JobCancelled
+from wav2txt.pipeline import UNKNOWN_SPEAKER, WITHOUT_SPEAKERS, JobCancelled
 from wav2txt.references import DEFAULT_DIR, ReferenceExists, save_reference
 from wav2txt.summary import Summarizer, SummaryCancelled, SummaryError, add_summary_options
 
@@ -116,7 +116,7 @@ class Job:
             "status": self.status,
             "stage": self.stage,
             "elapsed": round(end - self.created, 1),
-            "result": self.result,
+            "result": self.result if not self.pending else None,  # 화자를 다시 나누는 동안에는 전 결과가 남아 있다
             "error": self.error,
             "lines": self.lines if self.status in ("cancelled", "error") else None,
             "summary": self.summary,
@@ -167,6 +167,10 @@ def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+class EditsWouldBeLost(ValueError):
+    """화자를 다시 나누면 줄이 바뀌어 고친 줄을 옮길 수 없다. 사용자가 버려도 된다고 해야 한다."""
+
+
 class TooBusy(ValueError):
     """이미 하고 있는 일이 많아 더 받을 수 없다."""
 
@@ -208,6 +212,20 @@ def wants_terms(query: dict[str, list[str]], default: bool = True) -> bool:
     if value not in (None, "on", "off"):
         raise ValueError("terms는 on 또는 off여야 합니다")
     return default if value is None else value == "on"
+
+
+def carry_names(names: Mapping[str, str], before: Any, after: Any) -> dict[str, str]:
+    """화자를 다시 나누면 번호가 바뀔 수 있다. 정한 이름을 같은 말을 가장 많이 나눠 가진 새 화자에게 하나씩 옮긴다."""
+    owners = {(w.start, w.end): u.speaker for u in before.utterances for w in u.words}
+    shared = Counter((owners.get((w.start, w.end)), u.speaker) for u in after.utterances for w in u.words)
+    carried: dict[str, str] = {}
+    given: set[str] = set()
+    for (old, new), _ in shared.most_common():
+        if old in given or new in carried:
+            continue
+        given.add(old)
+        carried[new] = names.get(old, "")
+    return {speaker: name for speaker, name in carried.items() if name}
 
 
 # 타임라인 막대: 같은 화자의 단어 사이가 이 값(초) 이하로 비면 한 막대로 잇는다
@@ -489,7 +507,7 @@ class App:
             job = self.job(job_id)
             if job is None:
                 return None
-            if job.raw is None or job.result is None:
+            if job.pending or job.raw is None or job.result is None:
                 raise ValueError("변환이 끝난 대본만 고칠 수 있습니다")
             line, original = asked.get("line"), job.raw.utterances
             if type(line) is not int or not 0 <= line < len(original):
@@ -517,6 +535,56 @@ class App:
                 job.names = names
                 self._keep(job)
             return job
+
+    # ---------- 화자만 다시 나누기 ----------
+    def split_again(self, job_id: str, query: dict[str, list[str]]) -> Job | None:
+        """받아쓴 단어는 그대로 두고 화자만 다시 나눈다. 실패하거나 멈추면 전 결과가 그대로 남는다. 없는 작업이면 None."""
+        from wav2txt.pipeline import Options
+
+        asked = parse_options(query)
+        with self._result_lock:
+            job = self.job(job_id)
+            if job is None:
+                return None
+            if job.pending or job.raw is None:
+                raise ValueError("변환이 끝난 대본만 화자를 다시 나눌 수 있습니다")
+            sound = self._kept_sound(job_id)
+            if sound is None:
+                raise ValueError("녹음이 서버에 남아 있지 않아 화자만 다시 나눌 수 없습니다. 파일을 골라 다시 변환해 주세요")
+            if job.edits and query.get("edits") != ["drop"]:
+                raise EditsWouldBeLost(f"고친 줄 {len(job.edits)}개가 사라집니다")
+            self.check_capacity()
+            options = replace(
+                Options(**job.options), num_speakers=asked.num_speakers, min_speakers=asked.min_speakers, max_speakers=asked.max_speakers
+            )
+            job.cancel.clear()
+            job.error, job.stage, job.status = None, "대기 중", "queued"
+        threading.Thread(target=self._split_again, args=(job, sound, options), daemon=True).start()
+        return job
+
+    def _split_again(self, job: Job, sound: np.ndarray, options: Any) -> None:
+        progress = self._progress(job)
+
+        def work() -> None:
+            self._wait_for_turn(progress)
+            try:
+                before = job.raw
+                result = self.pipeline.attribute(
+                    sound.astype(np.float32) / 32767, before.words, options, progress=progress,
+                    timings={k: v for k, v in before.timings.items() if k != "diarize"},
+                )
+            finally:
+                self._file_turn.release()
+            if UNKNOWN_SPEAKER in result.speakers:
+                raise RuntimeError(" ".join(result.warnings[0].replace(WITHOUT_SPEAKERS, "").split()))
+            # 전에 화자 분리에 실패했다는 알림(늘 맨 앞에 있다)은 이제 맞지 않는다
+            lost = before.warnings[1:] if UNKNOWN_SPEAKER in before.speakers else before.warnings
+            result = replace(result, warnings=[*lost, *result.warnings])
+            with self._result_lock:
+                job.names, job.edits, job.options = carry_names(job.names, before, result), {}, options.__dict__
+                job.raw, job.result = result, self._corrected(result, job.use_terms)
+
+        self._finish(job, work, failed="done")
 
     # ---------- 정답 원고 ----------
     def save_reference(self, job_id: str, replace: bool) -> Path | None:
@@ -654,8 +722,17 @@ class App:
 
         return progress
 
-    def _finish(self, job: Job, work: Any) -> None:
-        """work()를 돌려 작업 상태를 정하고, 보여 줄 대본이 있으면 디스크에 남긴다."""
+    def _wait_for_turn(self, progress: Any) -> None:
+        """다른 파일 변환이 끝날 때까지 기다려 차례(_file_turn)를 잡는다. 기다리는 동안에도 취소를 받는다."""
+        progress("다른 작업이 끝나기를 기다리는 중")
+        while not self._file_turn.acquire(timeout=0.2):
+            progress("다른 작업이 끝나기를 기다리는 중")
+
+    def _finish(self, job: Job, work: Any, failed: str | None = None) -> None:
+        """work()를 돌려 작업 상태를 정하고, 보여 줄 대본이 있으면 디스크에 남긴다.
+
+        failed는 실패하거나 멈춰도 둘 상태다(화자를 다시 나누다 멈추면 전 결과가 그대로 '완료'다).
+        """
         job.status = "running"
         status, stage = "error", "오류"
         try:
@@ -666,8 +743,10 @@ class App:
         except Exception as err:  # noqa: BLE001
             job.error = f"{type(err).__name__}: {err}"
         finally:
+            if failed and status != "done":
+                status, stage = failed, "완료"
             with self._result_lock:
-                job.finished, job.stage = time.time(), stage
+                job.finished, job.stage = job.finished or time.time(), stage
                 if job.raw is not None or job.lines:
                     self._keep(job, status)
                 job.status = status  # 화면이 끝난 것을 본 순간 까닭도 있고 디스크에도 남아 있게 맨 나중에 적는다
@@ -729,12 +808,14 @@ class App:
         threading.Thread(target=self._finish_live, args=(job, session, options), daemon=True).start()
         return job
 
-    def recording_wav(self, job_id: str) -> bytes | None:
-        """끝난 작업의 소리를 WAV(16kHz mono 16bit)로. 밀려나 버렸으면 None."""
+    def _kept_sound(self, job_id: str) -> np.ndarray | None:
         with self._jobs_lock:
             audio = self.live_audio_kept.get(job_id)
-            if audio is None:
-                audio = self.file_audio_kept.get(job_id)
+            return audio if audio is not None else self.file_audio_kept.get(job_id)
+
+    def recording_wav(self, job_id: str) -> bytes | None:
+        """끝난 작업의 소리를 WAV(16kHz mono 16bit)로. 밀려나 버렸으면 None."""
+        audio = self._kept_sound(job_id)
         if audio is None:
             return None
         from scipy.io import wavfile
@@ -779,9 +860,7 @@ class App:
         progress = self._progress(job)
 
         def work() -> None:
-            job.stage = "다른 작업이 끝나기를 기다리는 중"
-            while not self._file_turn.acquire(timeout=0.2):  # 기다리는 동안에도 취소를 받는다
-                progress("다른 작업이 끝나기를 기다리는 중")
+            self._wait_for_turn(progress)
             try:
                 progress("오디오 읽는 중")
                 audio = load_audio(upload)
@@ -928,7 +1007,7 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
             if url.path == "/api/summary":
                 self._start_summary(parse_qs(url.query))
                 return
-            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names" | "lines" | "reference" | "delete"]
+            parts = url.path.split("/")  # ["", "api", "jobs", <id>, "cancel" | "terms" | "names" | "lines" | "reference" | "speakers" | "delete"]
             if len(parts) == 5 and parts[2] == "summary" and parts[4] == "cancel":
                 self._summary_json(HTTPStatus.ACCEPTED, app.cancel_summary(parts[3]))
                 return
@@ -946,6 +1025,14 @@ def make_handler(app: App, allowed_hosts: frozenset[str] | None = LOOPBACK_HOSTS
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "lines":
                 self._change_job(parts[3], app.edit_line, MAX_CHANGE_BYTES)
+                return
+            if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "speakers":
+                try:
+                    self._job_json(HTTPStatus.ACCEPTED, app.split_again(parts[3], parse_qs(url.query)))
+                except EditsWouldBeLost as err:
+                    self._json(HTTPStatus.CONFLICT, {"error": str(err)})
+                except ValueError as err:
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(err)})
                 return
             if len(parts) == 5 and parts[2] == "jobs" and parts[4] == "delete":
                 self._delete_job(parts[3])

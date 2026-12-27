@@ -224,6 +224,16 @@
   .stat dt { color: var(--muted); }
   .stat dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
   .stat .chip { margin: -3px 0 -3px 6px; }
+  .resplit { position: relative; display: inline-block; }
+  .resplit summary { list-style: none; cursor: pointer; }
+  .resplit summary::-webkit-details-marker { display: none; }
+  .resplit summary:not(.warn):hover, .resplit[open] summary:not(.warn) { background: var(--hover-bg); color: var(--text); }
+  .resplit form { position: absolute; left: 0; top: calc(100% + 8px); z-index: 6; width: 264px; padding: 14px 16px; border-radius: 12px; background: var(--panel); box-shadow: var(--pop); white-space: normal; }
+  .resplit .ask { display: flex; align-items: center; gap: 8px; }
+  .resplit label { flex: 1; font-size: 13px; }
+  .resplit input { width: 64px; }
+  .resplit button { padding: 6px 12px; font-size: 13px; white-space: nowrap; }
+  .resplit .hint { margin: 10px 0 0; font-size: 12px; }
   .stat.time { color: var(--muted); }
   .stat.time dd { color: var(--text-2); }
   .stat.first { padding-left: 14px; border-left: 1px solid var(--line-strong); }
@@ -466,6 +476,7 @@
     .utt :is(.who, .who-pick) { justify-self: start; margin: 0; }
     .utt .fix { grid-column: 3; grid-row: 1; }
     .usage dl { left: -100px; }
+    .resplit form { left: -56px; }
     main[data-view="start"] { padding-top: 12px; }
     dialog.terms { width: 100vw; max-width: none; height: 100dvh; border-radius: 0; }
     .terms-tools { flex-wrap: wrap; }
@@ -607,6 +618,17 @@
       <div class="facts">
         <h2 id="resultTitle" tabindex="-1"></h2>
         <dl class="stats" id="stats"></dl>
+        <details class="resplit" id="resplit">
+          <summary class="chip">다시 나누기</summary>
+          <form>
+            <div class="ask">
+              <label for="resplitCount">말한 사람 수</label>
+              <input type="number" id="resplitCount" min="1" max="50" required>
+              <button class="primary">나누기</button>
+            </div>
+            <p class="hint">받아쓴 글자는 그대로 두고 화자만 다시 나눕니다</p>
+          </form>
+        </details>
       </div>
 
       <section class="panel player" aria-label="재생">
@@ -1063,15 +1085,17 @@
   // ---------- 변환 진행 창 (화면 가운데) ----------
   const FILE_STEPS = ["업로드", "오디오 읽기", "받아쓰기", "화자 분리"];
   const LIVE_STEPS = ["남은 말 받아쓰기", "화자 분리"];
+  const SPLIT_STEPS = ["화자 분리"];
   const prog = { job: null, abort: null, steps: FILE_STEPS, started: 0, timer: null };
   function openProgress(name, steps, count = "") {
     Object.assign(prog, { job: null, abort: null, stopping: false, steps, started: performance.now() });
-    $("progTitle").textContent = steps === LIVE_STEPS ? "녹음 마무리 중" : `변환 중${count}`;
+    const converting = steps === FILE_STEPS;
+    $("progTitle").textContent = converting ? `변환 중${count}` : steps === LIVE_STEPS ? "녹음 마무리 중" : "화자 다시 나누는 중";
     $("progFile").textContent = name || "";
     $("progSteps").replaceChildren(...steps.map((t) => el("li", null, t)));
-    const stop = $("progStop"); stop.disabled = false; stop.textContent = steps === LIVE_STEPS ? "화자 붙이기 중지" : "변환 중지";
-    $("progHint").classList.toggle("hidden", steps === LIVE_STEPS);
-    showStage(steps === LIVE_STEPS ? "남은 말 받아쓰는 중" : "업로드 중");
+    const stop = $("progStop"); stop.disabled = false; stop.textContent = converting ? "변환 중지" : steps === LIVE_STEPS ? "화자 붙이기 중지" : "나누기 중지";
+    $("progHint").classList.toggle("hidden", !converting);
+    showStage(converting ? "업로드 중" : steps === LIVE_STEPS ? "남은 말 받아쓰는 중" : "화자 분리 중");
     const tick = () => ($("progElapsed").textContent = fmt((performance.now() - prog.started) / 1000));
     tick(); clearInterval(prog.timer); prog.timer = setInterval(tick, 500);
     // 진행 창이 떠 있는 동안 뒤 화면은 누르거나 탭 키로 갈 수 없다. 닫히면 누르던 버튼으로 초점을 돌려준다
@@ -1091,6 +1115,7 @@
   }
   // 서버 단계 문구 → 단계 번호와 진행률(0~1, 모르면 null)
   function stepOf(stage) {
+    if (prog.steps === SPLIT_STEPS) return 0;
     const live = prog.steps === LIVE_STEPS;
     if (/화자 분리|화자 분리 모델/.test(stage)) return live ? 1 : 3;
     if (/받아쓰|남은 말/.test(stage)) return live ? 0 : 2;
@@ -1520,12 +1545,53 @@
       if (tip) { s.dataset.tip = tip; s.tabIndex = 0; }
       return s;
     }));
+    if (!state.resultUrl || !r.utterances.length) return;  // 화자를 나누려면 녹음이 있어야 한다
     const counted = ["num_speakers", "min_speakers", "max_speakers"].some((k) => options?.[k] != null);
-    if (unknown || counted || r.duration > SHORT_SECONDS || !r.utterances.length) return;
-    const check = el("button", "chip warn", "화자 수 확인");
-    check.dataset.tip = "1분 이하의 짧은 녹음은 화자를 실제보다 적게 찾기 쉽습니다. 다르면 화자 수를 정확히 지정하고 다시 변환하세요";
-    check.addEventListener("click", () => { openSetup(true); $("speakerMode").focus(); });
-    $("stats").querySelector("dd").append(check);
+    const doubtful = !unknown && !counted && r.duration <= SHORT_SECONDS, chip = resplit.firstElementChild;
+    chip.className = doubtful ? "chip warn" : "chip";
+    chip.textContent = doubtful ? "화자 수 확인" : "다시 나누기";
+    chip.dataset.tip = doubtful ? "1분 이하의 짧은 녹음은 화자를 실제보다 적게 찾기 쉽습니다. 다르면 사람 수를 적고 다시 나누세요" : "말한 사람 수를 정해 화자만 다시 나눕니다";
+    splitCount.value = unknown ? 2 : r.speakers.length;
+    resplit.open = false;
+    $("stats").querySelector("dd").append(resplit);
+  }
+  // ---------- 화자만 다시 나누기 ----------
+  const resplit = $("resplit");  // 화자 수 옆에 붙인다. 결과를 지우면 함께 떼어진다
+  const splitCount = $("resplitCount");
+  resplit.remove();
+  resplit.addEventListener("toggle", () => { if (resplit.open) { splitCount.focus(); splitCount.select(); } });
+  resplit.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); splitAgain(Number(splitCount.value)); });
+  async function splitAgain(count) {
+    if (state.busy || !(await keepDraft())) return;
+    const id = state.jobId, file = state.resultFile;
+    const send = async (query = "") => {
+      const res = await fetch(`/api/jobs/${id}/speakers?num_speakers=${count}${query}`, { method: "POST" }).catch(() => { throw new Error("서버에 연결하지 못했습니다"); });
+      const body = await res.json();
+      if (!res.ok && res.status !== 409) throw new Error(res.status === 404 ? "이 대본은 서버에 남아 있지 않습니다. 다시 변환해 주세요" : body.error || res.statusText);
+      return res.ok ? "" : body.error;
+    };
+    state.busy = true; updateRun();
+    try {
+      await namesTurn;  // 방금 바꾼 이름까지 옮겨지게
+      const lost = await send();
+      if (lost) {
+        if (!confirm(`화자를 다시 나누면 ${lost}. 받아쓴 글자로 돌아가고, 되돌릴 수 없습니다.\n계속할까요?`)) return;
+        await send("&edits=drop");
+      }
+      resplit.open = false;
+      audio.pause(); stopSummary();
+      openProgress(file?.name, SPLIT_STEPS);
+      const job = await waitJob(id);
+      if (job.error) throw new Error(`화자를 다시 나누지 못했습니다. 전 결과 그대로입니다\n${job.error}`);
+      if (job.options.num_speakers !== count) { setStatus("화자 나누기를 멈췄습니다. 전 결과 그대로입니다"); return; }
+      await showJob(job, async () => file);
+      if (!job.result.warnings.length && !job.keep_error) setStatus(`화자를 ${count}명으로 다시 나눴습니다`);
+    } catch (e) {
+      setStatus(escapeHtml(e.message || String(e)), true);
+    } finally {
+      state.busy = false; updateRun();
+      closeProgress();
+    }
   }
   function showTxt(on) {
     $("txtPreview").classList.toggle("hidden", !on);
@@ -1536,7 +1602,7 @@
   }
   $("showTxt").addEventListener("click", () => showTxt(true));
   $("showLines").addEventListener("click", () => { showTxt(false); followAgain(); });
-  for (const card of [$("usage"), recentBox]) {  // 누르면 펼쳐지는 칸: 바깥을 누르거나 Esc로 닫는다
+  for (const card of [$("usage"), recentBox, resplit]) {  // 누르면 펼쳐지는 칸: 바깥을 누르거나 Esc로 닫는다
     document.addEventListener("pointerdown", (e) => { if (!card.contains(e.target)) card.open = false; });
     card.addEventListener("keydown", (e) => { if (e.key === "Escape" && card.open) { card.open = false; card.firstElementChild.focus(); } });
   }
@@ -2066,7 +2132,7 @@
       const res = await fetch(`/api/jobs/${id}/terms?terms=${on ? "on" : "off"}`, { method: "POST" });
       const job = await res.json();
       if (!res.ok) throw new Error(job.error || res.statusText);
-      if (state.jobId !== id) return;
+      if (state.jobId !== id || !job.result) return;  // 그사이 다른 결과를 열었거나, 다른 탭에서 화자를 다시 나누는 중이다
       state.result = job.result;  // 사용자가 정한 화자 이름과 재생 위치는 그대로 두고 대본만 다시 그린다
       renderSpeakers();
       const changed = job.result.utterances.filter((u, i) => u.text !== before[i]).length;
@@ -2527,7 +2593,7 @@
   document.addEventListener("focusout", hideTip);
   // 누르면 할 일을 한 것이니 치운다. 설명만 하는 물음표·표지는 손가락으로도 볼 수 있게 눌러서 연다
   document.addEventListener("click", (e) => {
-    const target = e.target.closest?.(".info, .chip:not(.warn), .pill[data-tip], .stat[data-tip], .overlap, mark[data-tip]");
+    const target = e.target.closest?.(".info, button.chip, .pill[data-tip], .stat[data-tip], .overlap, mark[data-tip]");
     if (target) { e.preventDefault(); showTip(target, target.dataset.tip); } else hideTip();
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); }, true);

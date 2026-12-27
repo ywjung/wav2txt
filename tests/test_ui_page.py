@@ -293,14 +293,80 @@ def test_explanations_open_from_the_keyboard(ui):
     expect(tip).to_be_hidden()
 
 
+def split_again(page, count):
+    page.locator("#resplit summary").click()
+    page.locator("#resplitCount").fill(str(count))
+    page.locator("#resplitCount").press("Enter")
+
+
 def test_a_short_recording_counted_automatically_asks_to_check_the_speakers(ui):
-    convert(ui.page)  # 12초
-    ui.page.reload()
-    ui.page.get_by_role("button", name="화자 수 확인").click()
-    expect(ui.page.locator("#speakerMode")).to_be_focused()
-    ui.page.select_option("#speakerMode", "exact")
     convert(ui.page)
-    expect(ui.page.get_by_role("button", name="화자 수 확인")).to_have_count(0)
+    chip = ui.page.locator("#resplit summary")
+    expect(chip).to_have_text("화자 수 확인")
+    chip.click()
+    expect(ui.page.locator("#resplitCount")).to_be_focused()
+    expect(ui.page.locator("#resplitCount")).to_have_value("2")
+    ui.page.keyboard.press("Escape")
+    expect(ui.page.locator("#resplitCount")).to_be_hidden()
+    ui.pipeline.rows = [("화자1", text) for _, text in CALL]
+    split_again(ui.page, 1)
+    expect(ui.page.locator("#stats")).to_contain_text("화자1명")
+    expect(ui.page.locator("#status")).to_contain_text("다시 나눴습니다")
+    expect(chip).to_have_text("다시 나누기")  # 사람 수를 정했으니 더 묻지 않는다
+    convert(ui.page, "긴 통화.wav", seconds=61)
+    expect(chip).to_have_text("다시 나누기")
+
+
+def test_splitting_speakers_again_asks_before_dropping_fixed_lines(ui):
+    convert(ui.page)
+    rename(ui.page, "고객", "박 선생님")
+    retype(ui.page, 3, "박하늘입니다.")
+    shows_line(ui.page, 3, "박 선생님", "박하늘입니다.")
+    said, answers = [], [False, True]
+    ui.page.on("dialog", lambda d: (said.append(d.message), d.accept() if answers.pop(0) else d.dismiss()))
+    with ui.page.expect_event("dialog"):
+        split_again(ui.page, 2)
+    shows_line(ui.page, 3, "박 선생님", "박하늘입니다.")
+    assert len(said) == 1 and "고친 줄 1개" in said[0]
+    ui.page.keyboard.press("Escape")
+    split_again(ui.page, 2)
+    shows_line(ui.page, 3, "박 선생님", "박하늘이요.")  # 정한 이름은 남고, 고친 줄은 받아쓴 그대로 돌아갔다
+    ui.page.wait_for_function("document.getElementById('audio').duration === 12")
+
+
+def test_a_split_that_fails_or_is_stopped_leaves_the_transcript(ui):
+    convert(ui.page)
+    before = txt(ui.page)
+    ui.pipeline.gate = threading.Event()
+    split_again(ui.page, 3)
+    expect(ui.page.locator("#progTitle")).to_have_text("화자 다시 나누는 중")
+    ui.page.click("#progStop")
+    expect(ui.page.locator("#progress")).to_be_hidden()
+    expect(ui.page.locator("#status")).to_contain_text("전 결과 그대로")
+    assert txt(ui.page) == before
+    ui.pipeline.gate = None
+    ui.app.file_audio_kept.clear()
+    split_again(ui.page, 3)
+    expect(ui.page.locator("#status.err")).to_contain_text("다시 변환해 주세요")
+    assert txt(ui.page) == before
+
+
+def test_without_the_sound_there_is_nothing_to_split_again(ui):
+    convert(ui.page, seconds=61)
+    expect(ui.page.locator("#resplit")).to_be_visible()
+    ui.app.file_audio_kept.clear()
+    ui.page.reload()
+    expect(ui.page.locator("#result")).to_be_visible()
+    expect(ui.page.locator("#resplit")).to_be_hidden()
+
+
+@pytest.mark.parametrize("width", [320, 375, 820, 1440])
+def test_the_speaker_count_card_opens_inside_the_window(ui, width):
+    ui.page.set_viewport_size({"width": width, "height": 800})
+    convert(ui.page, "아주 긴 이름의 2026년 12월 26일 오후 정기 회의 녹음 파일 최종본(수정).wav")
+    ui.page.locator("#resplit summary").click()
+    expect(ui.page.locator("#resplit form")).to_be_in_viewport(ratio=1)
+    assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
 
 
 def test_a_number_the_transcript_does_not_have_is_flagged(ui):
