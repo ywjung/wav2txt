@@ -278,7 +278,10 @@ def result_to_json(result: Any, edits: Mapping[int, Sequence[Part]] = NO_EDITS) 
                 "start": r(u.start),
                 "end": r(u.end),
                 "text": u.text,
-                "words": [{"text": w.text, "start": r(w.start), "end": r(w.end)} for w in u.words],
+                "words": [
+                    {"text": w.text, "start": r(w.start), "end": r(w.end), "confidence": None if w.confidence is None else round(w.confidence, 2)}
+                    for w in u.words
+                ],
                 "overlap": list(u.overlap),
             }
             for line, part, u in rows

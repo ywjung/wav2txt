@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -89,6 +91,35 @@ def join_windows(pieces: list[list[Word]], cuts: list[float], reach: float) -> l
     ]
 
 
+def word_confidences(pieces: Sequence[str], scores: Sequence[float], text: str) -> list[tuple[str, float | None]]:
+    """text의 단어마다 (단어, 확신도). 확신도는 그 단어를 이룬 토막(▁로 시작하면 새 단어)의 확률 중 가장 낮은 것이다.
+
+    토막과 단어의 수가 맞지 않으면(띄어 쓰지 않는 언어 등) 어느 단어의 것인지 알 수 없으므로 모두 None으로 둔다.
+    """
+    lowest: list[float] = []
+    inside = False  # 지금 단어에 글자가 들어왔는가. 홀로 온 ▁는 뒤 단어의 것이다
+    for piece, score in zip(pieces, scores):
+        if not lowest or (piece.startswith("▁") and inside):
+            lowest.append(1.0)
+            inside = False
+        lowest[-1] = min(lowest[-1], score)
+        inside = inside or bool(piece.strip("▁"))
+    words = text.split()
+    return list(zip(words, lowest)) if len(words) == len(lowest) else [(w, None) for w in words]
+
+
+def with_confidence(words: Iterable[Word], known: Iterable[tuple[str, float | None]]) -> list[Word]:
+    """시간을 잰 단어에 확신도를 붙인다. known에는 시간을 재지 않은 단어(문장부호만 있는 말)도 들어 있다."""
+    known = list(known)
+    out, at = [], 0
+    for w in words:
+        found = next((i for i in range(at, len(known)) if known[i][0] == w.text), None)
+        if found is not None:
+            w, at = replace(w, confidence=known[found][1]), found + 1
+        out.append(w)
+    return out
+
+
 class Transcriber:
     def __init__(self, model_path: Path, device: torch.device, dtype: torch.dtype) -> None:
         from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
@@ -133,7 +164,7 @@ class Transcriber:
             lo, hi = max(0, start - extra), min(len(audio), end + extra)
             _, part = self._window(audio[lo:hi], language, transcript_mode, window)
             offset = lo / SAMPLE_RATE
-            pieces.append([Word(w.text, w.start + offset, w.end + offset) for w in part])
+            pieces.append([replace(w, start=w.start + offset, end=w.end + offset) for w in part])
             release_cache(self.model.device)  # 다음 구간·화자 분리가 쓸 수 있게 GPU 캐시를 돌려준다
         if progress:
             progress(total, total)
@@ -164,7 +195,7 @@ class Transcriber:
         inputs = self.processor.apply_transcription_request(
             audio, language=language, transcript_mode=transcript_mode
         ).to(self.model.device, dtype=self.model.dtype)
-        outputs = self.model.generate(**inputs, return_alignment_logits=True)
+        outputs = self.model.generate(**inputs, return_alignment_logits=True, output_logits=True)
 
         # 조각(행)마다 텍스트를 따로 디코딩해야 조각별 alignment logits와 짝이 맞는다
         row_texts = self.processor.decode(outputs.sequences, skip_special_tokens=True)
@@ -182,4 +213,19 @@ class Transcriber:
             Word(text=c["text"], start=float(c["timestamp"][0]), end=float(c["timestamp"][1]))
             for c in result["chunks"]
         ]
-        return result["text"], words
+        return result["text"], with_confidence(words, self._confidences(outputs, row_texts))
+
+    def _confidences(self, outputs: Any, row_texts: Sequence[str]) -> list[tuple[str, float | None]]:
+        """받아쓴 단어를 순서대로 (단어, 확신도)로. 고른 토막마다 모델이 매긴 확률을 쓴다."""
+        chosen = outputs.sequences[:, -len(outputs.logits) :]
+        # 걸음마다 고른 토막의 확률만 남긴다 (모든 걸음을 한꺼번에 쌓으면 GPU 메모리를 더 쓴다)
+        scores = torch.stack(
+            [step.float().log_softmax(-1).gather(1, chosen[:, i : i + 1])[:, 0] for i, step in enumerate(outputs.logits)], dim=1
+        ).exp().tolist()
+        tokenizer = self.processor.tokenizer
+        special = set(tokenizer.all_special_ids)
+        known: list[tuple[str, float | None]] = []
+        for ids, row_scores, text in zip(chosen.tolist(), scores, row_texts):
+            kept = [(i, s) for i, s in zip(ids, row_scores) if i not in special]
+            known += word_confidences(tokenizer.convert_ids_to_tokens([i for i, _ in kept]), [s for _, s in kept], text)
+        return known

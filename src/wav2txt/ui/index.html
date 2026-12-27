@@ -31,7 +31,7 @@
     --now-bg: light-dark(#ffe58a, #6a5300); --now-text: light-dark(#17171a, #fff4c4);
     --done-text: light-dark(#5a5a61, #a9a9b1);
     --danger: light-dark(#c62828, #ff7b7b); --ok: light-dark(#1b7f4b, #52c993); --warn: light-dark(#955400, #f0a848);
-    --warn-bg: light-dark(#fdf3e3, #2b2011); --warn-line: light-dark(#f0d6ae, #5e431c);
+    --warn-bg: light-dark(#fdf3e3, #2b2011); --warn-line: light-dark(#f0d6ae, #5e431c); --doubt: light-dark(#d9a04e, #9a6f2f);
     --err-bg: light-dark(#fdeeee, #2d1515); --err-line: light-dark(#f2c1c1, #602828);
     --tip: light-dark(#1f2530, #2f394c);
     /* 화자 색: 다크에서는 어두운 배경 위 글자로도 읽히도록 밝게 */
@@ -317,6 +317,8 @@
   .w:hover { background: var(--now-bg); color: var(--now-text); }
   .w.done { color: var(--done-text); }
   .w.now { background: var(--now-bg); color: var(--now-text); }
+  .w.doubt { text-decoration: underline 1.5px var(--doubt); text-underline-offset: 4px; }
+  .transcript.sure .w.doubt { text-decoration: none; }
   .none { text-align: center; color: var(--muted); padding: 60px 20px; }
   pre.txt { padding: 6px 12px; white-space: pre-wrap; font: inherit; line-height: 1.7; margin: 0; }
   .kbd { font-size: 12px; border: 1px solid var(--line-strong); border-radius: 5px; padding: 0 5px; color: var(--text-2); white-space: nowrap; }
@@ -684,6 +686,7 @@
             </dl>
           </details>
           <span class="spacer"></span>
+          <label class="switch" id="doubtSwitch" data-tip="모델이 자신 없어 한 단어에 밑줄을 긋습니다. 밑줄이 없는 단어도 틀릴 수 있습니다"><input type="checkbox" role="switch" id="doubt" checked>자신 없는 단어</label>
           <label class="switch" data-tip="재생하는 동안 지금 말하는 줄로 대본을 넘깁니다"><input type="checkbox" role="switch" id="follow" checked>따라가기</label>
           <button id="copy">TXT 복사</button>
           <button id="download">TXT 다운로드</button>
@@ -1748,8 +1751,17 @@
     $("timeline").setAttribute("aria-valuemax", Math.floor(dur));
   }
 
+  // 모델의 확신도가 이보다 낮은 단어에 밑줄을 긋는다. 실제 통화에서 열 단어에 하나꼴이다 (docs/accuracy.md)
+  const DOUBT = 0.6, DOUBT_KEY = "wav2txt-doubt";
+  function showDoubt(on) { $("doubt").checked = on; $("transcript").classList.toggle("sure", !on); }
+  try { showDoubt(localStorage.getItem(DOUBT_KEY) !== "off"); } catch (_) {}
+  $("doubt").addEventListener("change", (e) => {
+    showDoubt(e.target.checked);
+    try { e.target.checked ? localStorage.removeItem(DOUBT_KEY) : localStorage.setItem(DOUBT_KEY, "off"); } catch (_) {}
+  });
   function drawTranscript(r) {
     const box = $("transcript"); box.replaceChildren();
+    $("doubtSwitch").classList.toggle("hidden", !r.utterances.some((u) => u.words.some((w) => w.confidence != null)));
     state.wordEls = []; state.uttEls = [];
     state.painted = { done: 0, upto: 0 }; state.markedUtt = null;  // 새로 그린 줄에는 재생 위치 표시가 없다
     if (!r.utterances.length) { box.append(el("div", "none", "받아쓴 내용이 없습니다")); return; }
@@ -1772,6 +1784,7 @@
       words.forEach((w, i) => {
         const span = el("span", "w", w.text);
         span.dataset.tip = `${w.start.toFixed(2)} – ${w.end.toFixed(2)}초`;
+        if (w.confidence != null && w.confidence < DOUBT) { span.classList.add("doubt"); span.dataset.tip += "\n모델이 자신 없어 한 단어입니다. 들어 보세요"; }
         span.addEventListener("click", () => { if (getSelection().isCollapsed) seek(w.start, true); });  // 드래그로 고르는 중이면 재생하지 않는다
         text.append(span);
         if (i < words.length - 1) text.append(document.createTextNode(" "));

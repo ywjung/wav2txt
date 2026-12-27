@@ -6,6 +6,7 @@
 import io
 import threading
 import time
+from dataclasses import replace
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -46,7 +47,7 @@ def spoken(rows):
 
 class FakePipeline:
     def __init__(self, rows=CALL):
-        self.rows, self.gate = rows, None
+        self.rows, self.gate, self.sure = rows, None, {}  # sure: 단어마다 모델의 확신도
 
     def load(self, progress=None):
         return {}
@@ -54,7 +55,7 @@ class FakePipeline:
     def run(self, audio, options, progress=lambda s: None):
         while self.gate is not None and not self.gate.wait(0.02):
             progress("화자 분리 중 · 목소리 특징 추출 40%")
-        lines = spoken(self.rows)
+        lines = [replace(u, words=tuple(replace(w, confidence=self.sure.get(w.text)) for w in u.words)) for u in spoken(self.rows)]
         return Result(
             lines, [w for u in lines for w in u.words], [Turn(u.start, u.end, u.speaker) for u in lines], len(audio) / 16000,
             {"transcribe": 0.5, "diarize": 0.5},
@@ -367,6 +368,37 @@ def test_the_speaker_count_card_opens_inside_the_window(ui, width):
     ui.page.locator("#resplit summary").click()
     expect(ui.page.locator("#resplit form")).to_be_in_viewport(ratio=1)
     assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
+
+
+def doubted(page):
+    return page.locator("#transcript .w.doubt")
+
+
+def underline(locator):
+    return locator.evaluate("e => getComputedStyle(e).textDecorationLine")
+
+
+def test_words_the_model_was_unsure_of_are_underlined(ui):
+    ui.pipeline.sure = {"의자": 0.1, "색이": 0.1, "다르게": 0.41, "왔어요.": 0.6, "박하늘이요.": 0.2}  # 의자 색이: 용어 사전이 고친다
+    convert(ui.page)
+    expect(doubted(ui.page)).to_have_text(["다르게", "박하늘이요."])
+    word = doubted(ui.page).first
+    assert underline(word) == "underline" and "자신 없어" in word.get_attribute("data-tip")
+    ui.page.get_by_role("switch", name="자신 없는 단어").click()
+    assert underline(word) == "none" and "자신 없어" in word.get_attribute("data-tip")
+    ui.page.reload()  # 끈 것은 다음에도 꺼져 있다
+    expect(doubted(ui.page)).to_have_count(2)
+    assert underline(doubted(ui.page).first) == "none"
+    ui.page.get_by_role("switch", name="자신 없는 단어").click()
+    assert underline(doubted(ui.page).first) == "underline"
+    retype(ui.page, 3, "박하늘입니다.")  # 사람이 고친 줄은 더 묻지 않는다
+    expect(doubted(ui.page)).to_have_text(["다르게"])
+
+
+def test_results_without_confidence_do_not_offer_the_marks(ui):
+    convert(ui.page)
+    expect(ui.page.get_by_role("switch", name="따라가기")).to_be_visible()
+    expect(ui.page.get_by_role("switch", name="자신 없는 단어")).to_be_hidden()
 
 
 def test_a_number_the_transcript_does_not_have_is_flagged(ui):

@@ -1419,6 +1419,14 @@ def test_main_keeps_results_beside_the_models_and_drops_old_ones(tmp_path, monke
     assert ui.main(["--port", "0", "--no-browser", "--model-dir", str(tmp_path), "--terms", "none", "--results", str(tmp_path / "file")]) == 2
 
 
+def test_the_page_is_told_how_sure_the_model_was():
+    from wav2txt.ui.server import result_to_json
+
+    words = (Word("네", 0.0, 0.5, 0.41237), Word("맞아요", 0.5, 1.0))
+    result = Result([Utterance("화자1", 0.0, 1.0, "네 맞아요", words)], list(words), [], 1.0, {})
+    assert [w["confidence"] for w in result_to_json(result)["utterances"][0]["words"]] == [0.41, None]
+
+
 # ---------------------------------------------------------------- 화자만 다시 나누기
 
 

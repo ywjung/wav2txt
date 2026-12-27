@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 
@@ -216,7 +217,7 @@ class LiveSession:
                 continue
             finally:
                 self.transcribe_seconds += time.perf_counter() - t
-            words = [Word(w.text, w.start + offset, w.end + offset) for w in part if w.text.strip()]
+            words = [replace(w, start=w.start + offset, end=w.end + offset) for w in part if w.text.strip()]
             if not words:
                 continue
             self.words.extend(words)
