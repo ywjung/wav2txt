@@ -304,6 +304,9 @@
   .utt .fix:hover { color: var(--text); background: var(--panel); box-shadow: 0 0 0 1px var(--line-strong); }
   .utt.fixed .fix { color: var(--accent); background: var(--accent-weak); height: 22px; margin-top: 2px; }
   .utt .gone { color: var(--muted); font-size: 13px; }
+  .offer { grid-column: 3 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; color: var(--muted); }
+  .offer button:not(.chip) { padding: 2px 6px; border: 0; background: none; color: var(--muted); font-size: 12px; }
+  .offer button:hover { background: var(--hover-bg); color: var(--text); }
   .fixer { grid-column: 3 / -1; }
   .fixer textarea { width: 100%; font: inherit; font-size: 15px; line-height: 1.6; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--input-bg); color: var(--text); resize: vertical; field-sizing: content; }
   .fixer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
@@ -473,7 +476,7 @@
     .volume input { display: none; }
     .stat.first { padding-left: 0; border-left: 0; }
     .utt { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; padding: 6px 8px 8px; }
-    .utt .text, .fixer { grid-column: 1 / -1; }
+    .utt .text, .fixer, .offer { grid-column: 1 / -1; }
     .utt :is(.time, .who, .who-pick, .fix) { align-self: center; padding-top: 0; }
     .utt :is(.who, .who-pick) { justify-self: start; margin: 0; }
     .utt .fix { grid-column: 3; grid-row: 1; }
@@ -498,7 +501,7 @@
     .timeline { --lane: 32px; --inset: 8px; max-height: 286px; }
     .timeline.many { --lane: 24px; --inset: 5px; }
     .timeline.crowd { --lane: 20px; --inset: 4px; }
-    .utt :is(.who, .who-pick, .fix), .fixer-foot button, .script-head button, .usage summary { min-height: 36px; }
+    .utt :is(.who, .who-pick, .fix), .fixer-foot button, .offer button, .script-head button, .usage summary { min-height: 36px; }
     .utt .fix { min-width: 36px; }
     .utt .fix .i { opacity: .7; }
     .switch, .summary button, .summary select, #backToNow { min-height: 36px; }
@@ -1511,7 +1514,7 @@
     // 결과의 녹음을 따로 들고 있는다. 결과를 보면서 다음 파일을 골라도 재생과 TXT 이름은 이 녹음 그대로다
     state.resultFile = file;
     state.resultUrl = file?.size ? URL.createObjectURL(file) : null;
-    state.names = { ...(unsaved.get(job.id) || job.names) }; draft = null;
+    state.names = { ...(unsaved.get(job.id) || job.names) }; draft = null; offer = null;
     showTxt(false);
     setView("result");
     $("resultTitle").textContent = $("resultTitle").title = file?.name || job.filename;
@@ -1806,6 +1809,7 @@
       if (draft && draft.line === u.line && draft.part === u.part) showFixer(row);  // 고치는 중에 화면을 다시 그렸으면 적던 글을 되살린다
       if (u.text) state.uttEls.push({ el: row, start: u.start, end: u.end });
     });
+    if (offer) showOffer(r);
     state.wordsInOrder = state.wordEls.every((w, i, all) => i === 0 || (w.start >= all[i - 1].start && w.end >= all[i - 1].end));
   }
 
@@ -1871,6 +1875,58 @@
     const box = $("transcript").querySelector("textarea");
     box.focus(); box.setSelectionRange(box.value.length, box.value.length);
   }
+  // ---------- 고친 말을 용어 사전으로 ----------
+  // 줄을 고쳐 저장하면 바뀐 말을 사전에도 넣겠냐고 그 줄 아래에서 묻는다. 누르면 사전 창에 채워 줄 뿐, 저장은 사용자가 한다
+  let offer = null;  // { line, pairs: [[틀린 말, 바른 말], …] }
+  function showOffer(r) {
+    const rows = r.utterances.flatMap((u, i) => (u.line === offer.line ? [$("transcript").children[i]] : []));
+    if (!rows.length || !offer.pairs.length) return;
+    const box = el("div", "offer"), close = el("button", null, "닫기");
+    box.setAttribute("role", "status");
+    box.append("사전에도 추가");
+    for (const pair of offer.pairs) {
+      const add = el("button", "chip", pair.join(" → "));
+      add.dataset.tip = "사전 창에 채워 줍니다. 저장하면 다음 변환부터 저절로 고칩니다";
+      add.addEventListener("click", () => {
+        offer.pairs = offer.pairs.filter((p) => p !== pair);
+        offer.pairs.length ? add.remove() : box.remove();
+        openTerms(...pair);
+      });
+      box.append(add);
+    }
+    close.setAttribute("aria-label", "추가하지 않기");
+    close.addEventListener("click", () => { offer = null; box.remove(); });
+    box.append(close);
+    rows.at(-1).append(box);
+  }
+  const PARTICLES = ["이에요", "입니다", "인데요", "예요", "이요", "에서", "에게", "한테", "으로", "까지", "부터", "하고", "이랑", ..."은는이가을를에로도만의와과요랑"];
+  // 고치기 전과 뒤의 줄을 단어로 견줘, 사전에 넣을 만한 [틀린 말, 바른 말]을 찾는다
+  function changedTerms(before, after) {
+    const words = (text) => text.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean);
+    const a = words(before), b = words(after);
+    const same = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));  // [i][j]: a[i…]와 b[j…]에 함께 있는 단어 수
+    for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) same[i][j] = a[i] === b[j] ? same[i + 1][j + 1] + 1 : Math.max(same[i + 1][j], same[i][j + 1]);
+    const pairs = [];
+    let i = 0, j = 0;
+    while (i < a.length || j < b.length) {
+      const old = [], now = [];
+      while ((i < a.length || j < b.length) && !(i < a.length && j < b.length && a[i] === b[j])) {
+        if (j >= b.length || (i < a.length && same[i + 1][j] >= same[i][j + 1])) old.push(a[i++]); else now.push(b[j++]);
+      }
+      if (old.length && now.length && old.length <= 3 && now.length <= 3) {  // 통째로 새로 적은 곳은 용어가 아니다
+        pairs.push(...(old.length === now.length ? old.map((w, k) => [w, now[k]]) : [[old.join(" "), now.join(" ")]]));
+      }
+      i++; j++;
+    }
+    const letters = (w) => w.replace(/[^\p{L}]/gu, "");
+    return pairs.map(([wrong, right]) => {
+      const tail = PARTICLES.find((p) => wrong.endsWith(p) && right.endsWith(p)) || "";
+      return [wrong, right].map((w) => w.slice(0, w.length - tail.length).trim());
+    }).filter(([wrong, right], k, all) =>
+      wrong !== right && right && compact(wrong).length >= 2 && !/[=#,]/.test(wrong + right) && wrong.length <= 40 && right.length <= 40 &&
+      !(letters(wrong) === letters(right) && compact(wrong) !== compact(right)) &&  // 숫자만 바뀐 것
+      all.findIndex((p) => p[0] === wrong && p[1] === right) === k);
+  }
   function showFixer(row) {
     const box = el("div", "fixer"), input = el("textarea"), foot = el("div", "fixer-foot");
     input.value = draft.text; input.rows = 2; input.setAttribute("aria-label", "이 줄의 글자");
@@ -1897,7 +1953,10 @@
     if (save && (change || pieces.join("\n") !== before)) {
       draft.saving = true;
       try {
-        await saveLine(line, change || replaced, () => { draft = null; });
+        await saveLine(line, change || replaced, () => {
+          draft = null;
+          offer = dict.editable && !change ? { line, pairs: changedTerms(before, pieces.join(" ")) } : null;
+        });
       } catch (e) {
         if (!draft) return false;
         draft.saving = false;
@@ -2325,14 +2384,22 @@
     $("termsSection").classList.toggle("hidden", counts.size < 2);  // 묶음으로 나누지 않은 사전
   }
   function showAllTerms() { $("termsFilter").value = ""; $("termsSection").value = ""; dict.limit = TERMS_PAGE; }
-  function addTermRow(variants = "") {
+  function addTermRow(variants = "", canonical = "") {
     showAllTerms();
-    dict.items.unshift({ canonical: "", variants, section: "", saved: null, editing: true });  // 맨 위에 보여 준다 (파일에는 끝에 적힌다)
+    let item = canonical && dict.items.find((t) => t.canonical === canonical);
+    if (item) {  // 이미 있는 용어면 그 줄에 틀린 표기만 보탠다
+      const forms = splitForms(item.variants);
+      if (!forms.some((v) => compact(v) === compact(variants))) item.variants = [...forms, variants].join(", ");
+      item.editing = true;
+      $("termsFilter").value = canonical;
+    } else {
+      dict.items.unshift(item = { canonical, variants, section: "", saved: null, editing: true });  // 맨 위에 보여 준다 (파일에는 끝에 적힌다)
+    }
     drawTerms(); showChanges();
     $("termsBody").scrollTop = 0;
-    dict.items[0].row.querySelector(".canonical").focus();
+    item.row.querySelector(canonical ? ".variants" : ".canonical").focus();
   }
-  async function openTerms(variant = "") {
+  async function openTerms(variant = "", canonical = "") {
     let t;
     try { t = await fetchTerms(); } catch (e) { setStatus(escapeHtml(`용어 사전을 열지 못했습니다: ${e.message || e}`), true); return; }
     dict.version = t.version;
@@ -2345,7 +2412,7 @@
     if (t.error) termsMsg(`사전 파일에 오류가 있습니다: ${t.error}`, true);
     if (!$("terms").open) $("terms").showModal();
     $("termsBody").scrollTop = 0;
-    if (variant) addTermRow(variant);
+    if (variant) addTermRow(variant, canonical);
     else if (matchMedia("(pointer: fine)").matches) $("termsFilter").focus();  // 휴대폰에서는 자판이 올라와 목록을 가린다
   }
   async function saveTerms() {

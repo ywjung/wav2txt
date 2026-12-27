@@ -1216,3 +1216,79 @@ def test_references_are_offered_only_when_the_server_was_started_for_them(ui, tm
     ui.page.click("#saveReference")
     expect(ui.page.locator("#status")).to_contain_text("정답 원고를 저장했습니다")
     assert "화자2: 박하늘이요." in saved.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- 고친 말을 용어 사전으로
+
+
+def offered(page):
+    return page.locator("#transcript .offer .chip")
+
+
+def test_a_fixed_word_can_be_sent_to_the_dictionary(ui):
+    convert(ui.page)
+    retype(ui.page, 3, "박하얀이요.")
+    expect(offered(ui.page)).to_have_text(["박하늘 → 박하얀"])  # 뒤에 붙은 말(이요)은 뺀다
+    offered(ui.page).click()
+    new = ui.page.locator("#terms .item").first
+    expect(new.locator(".canonical")).to_have_value("박하얀")
+    expect(new.locator(".variants")).to_have_value("박하늘")
+    assert "박하얀" not in ui.terms.read_text(encoding="utf-8")  # 저장을 눌러야 들어간다
+    ui.page.locator("#termsSave").click()
+    expect(ui.page.locator("#terms")).to_be_hidden()
+    assert "박하얀 = 박하늘" in ui.terms.read_text(encoding="utf-8")
+    expect(offered(ui.page)).to_have_count(0)
+
+
+def test_a_fixed_word_joins_the_term_that_is_already_there(ui):
+    ui.pipeline.rows = [("화자1", "여기 고객샌터 맞나요?"), ("화자2", "네.")]
+    ui.terms.write_text("푸른가구 = 푸른 가구\n고객센터 = 고갱센터\n", encoding="utf-8")
+    convert(ui.page)
+    retype(ui.page, 0, "여기 고객센터 맞나요?")
+    offered(ui.page).click()
+    expect(ui.page.locator("#terms .item .variants")).to_have_value("고갱센터, 고객샌터")
+    ui.page.locator("#termsSave").click()
+    expect(ui.page.locator("#terms")).to_be_hidden()
+    assert ui.terms.read_text(encoding="utf-8") == "푸른가구 = 푸른 가구\n고객센터 = 고갱센터, 고객샌터\n"
+
+
+@pytest.mark.parametrize(("said", "typed", "pairs"), [
+    ("푸른가게 고갱센터입니다.", "푸른가구 고객센터입니다.", ["푸른가게 → 푸른가구", "고갱센터 → 고객센터"]),
+    ("의자 다리가 흔들려요.", "의자다리가 흔들려요.", ["의자 다리 → 의자다리"]),
+    ("내일 세 시에 가요", "내일 세 시에 가요.", []),  # 문장부호만
+    ("내일 3시에 가요.", "내일 4시에 가요.", []),  # 숫자만 바뀐 것은 용어가 아니다
+    ("네가 할게요.", "제가 할게요.", []),  # 한 글자짜리는 엉뚱한 말까지 고친다
+    ("내일 가요.", "내일 꼭 가요.", []),
+    ("아 그 뭐지 그러니까 내일 가요.", "내일 가요.", []),
+    ("하나 둘 셋 넷 다섯", "전혀 다른 말로 새로 적은 줄", []),
+])
+def test_only_words_worth_a_dictionary_line_are_offered(ui, said, typed, pairs):
+    ui.pipeline.rows = [("화자1", said), ("화자2", "네.")]
+    convert(ui.page)
+    retype(ui.page, 0, typed)
+    expect(row(ui.page, 0).locator(".text")).to_have_text(typed)
+    expect(offered(ui.page)).to_have_text(pairs)
+
+
+def test_the_offer_can_be_put_away_and_follows_the_last_fix(ui):
+    convert(ui.page)
+    retype(ui.page, 3, "박하얀이요.")
+    expect(row(ui.page, 3).locator(".offer")).to_be_visible()
+    retype(ui.page, 1, "의자색이 까맣게 왔어요.")
+    expect(row(ui.page, 3).locator(".offer")).to_have_count(0)
+    expect(offered(ui.page)).to_have_text(["다르게 → 까맣게"])
+    ui.page.get_by_role("button", name="추가하지 않기").click()
+    expect(ui.page.locator("#transcript .offer")).to_have_count(0)
+    retype(ui.page, 3, "박하늘이요.")
+    expect(offered(ui.page)).to_have_count(1)
+    convert(ui.page)
+    expect(offered(ui.page)).to_have_count(0)
+
+
+def test_nothing_is_offered_without_a_dictionary(ui):
+    ui.app.terms = None
+    ui.page.reload()
+    convert(ui.page)
+    retype(ui.page, 3, "박하얀이요.")
+    expect(row(ui.page, 3).locator(".text")).to_have_text("박하얀이요.")
+    expect(offered(ui.page)).to_have_count(0)
