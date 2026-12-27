@@ -2168,8 +2168,10 @@
   audio.addEventListener("play", () => { cancelAnimationFrame(raf); showPlaying(true); followAgain(); loop(); });
   audio.addEventListener("pause", () => { cancelAnimationFrame(raf); showPlaying(false); setAway(false); sync(); });
   audio.addEventListener("seeked", sync);
-  // 브라우저가 열지 못하는 소리(amr, aiff 등)나 듣다가 만난 깨진 곳. 대본은 그대로 두고 재생만 막는다
+  // 브라우저가 열지 못하는 소리(amr, aiff 등). 대본은 그대로 두고 재생만 막는다.
+  // 다른 오류는 녹음 탓이 아닐 수 있다: Firefox는 소리를 낼 장치가 없어도 MEDIA_ERR_DECODE를 낸다
   audio.addEventListener("error", () => {
+    if (audio.error.code !== MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) return;
     audio.pause();  // 열기 전에 재생을 눌렀으면 재생 중으로 남아 있다
     $("play").disabled = true;
     $("noSound").classList.remove("hidden");
@@ -2670,10 +2672,12 @@
         if (!mine()) return;
         job = await askSummary(`/api/summary/${job.id}`);
         if (!mine()) return;
+        if (job.status !== "running") break;
         Object.assign(summary, { text: job.text, unheard: job.unheard });
-        if (job.status === "running") { drawSummary(); $("summaryClock").textContent = ` · ${fmt(job.elapsed)}`; }
+        drawSummary(); $("summaryClock").textContent = ` · ${fmt(job.elapsed)}`;
       }
       if (job.status === "error") throw new Error(job.error);
+      Object.assign(summary, { text: job.text, unheard: job.unheard });  // 시작했다는 답이 오기 전에 끝났을 수도 있다
       summary.note = job.status === "done" ? `완료 · ${job.elapsed}초` : "요약을 멈췄습니다";
       if (job.status !== "done") summary.text = "";
     } catch (e) {

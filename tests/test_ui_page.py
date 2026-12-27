@@ -141,8 +141,8 @@ def open_setup(page):
         page.click("#setupToggle")
 
 
-def convert(page, name="통화.wav", seconds=12.0, sound=None):
-    page.set_input_files("#file", {"name": name, "mimeType": "audio/wav", "buffer": sound or wav(seconds)})
+def convert(page, name="통화.wav", seconds=12.0):
+    page.set_input_files("#file", {"name": name, "mimeType": "audio/wav", "buffer": wav(seconds)})
     open_setup(page)
     page.click("#run")
     expect(page.locator("#result")).to_be_visible()
@@ -486,9 +486,11 @@ def test_a_recording_that_is_gone_cannot_be_played(ui):
 
 @pytest.mark.parametrize("width", [1440, 375])
 def test_a_sound_the_browser_cannot_open_says_so(ui, width):
-    """amr이나 aiff처럼 변환은 되지만 브라우저가 열지 못하는 녹음. 대본은 그대로 쓴다."""
+    """aiff나 amr처럼 변환은 되지만 브라우저가 열지 못하는 녹음. 대본은 그대로 쓴다."""
     ui.page.set_viewport_size({"width": width, "height": 800})
-    convert(ui.page, name="통화.amr", sound=b"#!AMR\n" + bytes(4000))
+    convert(ui.page)
+    ui.page.route("**/api/jobs/*/recording.wav", lambda route: route.fulfill(body=b"#!AMR\n" + bytes(4000), content_type="audio/amr"))  # 어느 브라우저도 열지 못한다
+    ui.page.reload()
     notice = ui.page.get_by_role("button", name="재생할 수 없음")
     expect(notice).to_be_in_viewport(ratio=WHOLE)
     expect(ui.page.locator("#play")).to_be_disabled()
@@ -502,8 +504,18 @@ def test_a_sound_the_browser_cannot_open_says_so(ui, width):
     expect(ui.page.locator("#play")).to_be_enabled()
 
 
-def test_the_play_button_does_not_stay_on_when_the_sound_breaks_off(ui):
-    """누른 뒤에야 열지 못하는 것을 알았거나, 듣는 중에 깨진 곳을 만났을 때."""
+def test_a_computer_without_a_speaker_is_not_a_bad_recording(ui):
+    """Firefox는 소리를 낼 장치가 없어도 error(3번)를 내고 소리 없이 계속 간다. 녹음 탓으로 돌리거나 재생을 막지 않는다."""
+    convert(ui.page)
+    ui.page.click("#play")
+    ui.page.evaluate("Object.defineProperty(audio, 'error', { value: { code: 3 } }); audio.dispatchEvent(new Event('error'))")
+    expect(ui.page.get_by_role("button", name="재생할 수 없음")).to_be_hidden()
+    expect(ui.page.locator("#play")).to_be_enabled()
+    expect(ui.page.locator("#play")).to_have_attribute("aria-label", "일시정지")
+
+
+def test_the_play_button_does_not_stay_on_when_the_sound_turns_out_not_to_open(ui):
+    """열지 못한다는 것을 알기 전에 눌렀을 때."""
     convert(ui.page)
     ui.page.click("#play")
     expect(ui.page.locator("#play")).to_have_attribute("aria-label", "일시정지")
@@ -1374,6 +1386,23 @@ def test_all_recent_transcripts_come_in_one_zip(ui):
     with zipfile.ZipFile(got.value.path()) as z:
         assert sorted(z.namelist()) == ["주간 회의.txt", "첫 통화.txt"]
         assert "] 박 선생님: 의자색이 다르게 왔어요." in z.read("첫 통화.txt").decode("utf-8")
+
+
+def test_a_summary_that_is_ready_at_once_is_shown(ui):
+    """시작했다는 답이 오기 전에 요약이 끝났을 때."""
+    def answer_late(route):
+        answer = route.fetch()
+        job = answer.json()
+        while job["status"] == "running":
+            time.sleep(0.05)
+            job = ui.page.request.get(f"{ui.page.url}api/summary/{job['id']}").json()
+        route.fulfill(response=answer, json=job)
+
+    convert(ui.page)
+    ui.page.route("**/api/summary?*", answer_late)
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryNote")).to_contain_text("완료")
+    expect(ui.page.locator("#summaryText")).to_contain_text("금요일")
 
 
 def test_every_result_without_a_summary_is_summarized_in_turn(ui):
