@@ -6,6 +6,7 @@ WAV2TXT_TEST_BROWSER=webkit(Safari의 엔진)이나 firefox로 다른 브라우�
 
 import io
 import os
+import sys
 import threading
 import time
 import zipfile
@@ -28,6 +29,8 @@ sync_api = pytest.importorskip("playwright.sync_api", reason="화면 테스트�
 expect = sync_api.expect
 CHOSEN = os.environ.get("WAV2TXT_TEST_BROWSER")  # chrome | webkit | firefox. 골라서 돌릴 때는 없으면 건너뛰지 않고 실패한다
 BROWSER = CHOSEN or "chrome"
+MAC = sys.platform == "darwin"
+WHOLE = 0.99  # 화면에 다 보인다. WebKit은 다 보이는 줄도 소수점 자리 때문에 0.9996으로 센다
 
 CALL = [
     ("화자1", "안녕하세요. 푸른가구 고객센터입니다. 무엇을 도와드릴까요?"),
@@ -216,13 +219,19 @@ def test_clicking_a_word_plays_from_it(ui):
     ui.page.wait_for_function("document.querySelector('#transcript .utt.current')?.textContent.includes('성함이')")
 
 
+def saved_as(download):
+    """받은 파일의 이름. Linux용 WebKit은 빈칸을 _로 바꾼다(다른 브라우저는 화면이 정한 이름 그대로 저장한다)."""
+    name = download.suggested_filename
+    return name.replace("_", " ") if BROWSER == "webkit" and not MAC else name
+
+
 def test_download_has_the_names_on_the_screen(ui):
     convert(ui.page, "3월 통화.wav")
     rename(ui.page, "고객", "박 선생님")
     shows_names(ui.page, "상담원", "박 선생님")
     with ui.page.expect_download() as info:
         ui.page.click("#download")
-    assert info.value.suggested_filename == "3월 통화.txt"
+    assert saved_as(info.value) == "3월 통화.txt"
     assert "] 박 선생님: 박하늘이요.\n" in open(info.value.path(), encoding="utf-8").read()
 
 
@@ -246,10 +255,10 @@ def test_the_transcript_fills_the_first_screen_and_the_settings_fold_away(ui):
     convert(ui.page)
     expect(ui.page.locator("#setup")).to_be_hidden()
     for i in range(len(CALL)):
-        expect(row(ui.page, i)).to_be_in_viewport(ratio=1)
+        expect(row(ui.page, i)).to_be_in_viewport(ratio=WHOLE)
     ui.page.click("#setupToggle")
-    expect(ui.page.locator("#run")).to_be_in_viewport(ratio=1)
-    expect(row(ui.page, 0)).to_be_in_viewport(ratio=1)  # 설정을 열어도 대본은 그대로 보인다
+    expect(ui.page.locator("#run")).to_be_in_viewport(ratio=WHOLE)
+    expect(row(ui.page, 0)).to_be_in_viewport(ratio=WHOLE)  # 설정을 열어도 대본은 그대로 보인다
     ui.page.click("#setupToggle")
     expect(ui.page.locator("#setup")).to_be_hidden()
 
@@ -259,7 +268,7 @@ def test_the_player_stays_in_sight_on_a_phone(ui):
     ui.pipeline.rows = CALL * 8
     convert(ui.page)
     row(ui.page, len(CALL) * 8 - 1).scroll_into_view_if_needed()
-    expect(ui.page.locator("#play")).to_be_in_viewport(ratio=1)
+    expect(ui.page.locator("#play")).to_be_in_viewport(ratio=WHOLE)
     assert ui.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     # 재생하는 줄로 돌아갈 때 위에 붙은 재생 칸이 그 줄을 가리지 않는다
     ui.page.evaluate("document.getElementById('audio').currentTime = 5")
@@ -292,7 +301,7 @@ def test_the_usage_card_opens_inside_the_window(ui, width):
     ui.page.set_viewport_size({"width": width, "height": 900})
     convert(ui.page)
     ui.page.get_by_text("사용법", exact=True).click()
-    expect(ui.page.locator("#usage dl")).to_be_in_viewport(ratio=1)
+    expect(ui.page.locator("#usage dl")).to_be_in_viewport(ratio=WHOLE)
     ui.page.keyboard.press("Escape")
     expect(ui.page.locator("#usage dl")).to_be_hidden()
 
@@ -377,7 +386,7 @@ def test_the_speaker_count_card_opens_inside_the_window(ui, width):
     ui.page.set_viewport_size({"width": width, "height": 800})
     convert(ui.page, "아주 긴 이름의 2026년 12월 26일 오후 정기 회의 녹음 파일 최종본(수정).wav")
     ui.page.locator("#resplit summary").click()
-    expect(ui.page.locator("#resplit form")).to_be_in_viewport(ratio=1)
+    expect(ui.page.locator("#resplit form")).to_be_in_viewport(ratio=WHOLE)
     assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
 
 
@@ -445,8 +454,8 @@ def test_the_timeline_moves_the_playback(ui):
     convert(ui.page)
     ui.page.wait_for_function("document.getElementById('audio').duration === 12")
     box = ui.page.locator("#timeline").bounding_box()
-    ui.page.mouse.click(box["x"] + box["width"] * 0.75, box["y"] + 5)
-    assert now(ui.page) == pytest.approx(9, abs=0.1)
+    ui.page.mouse.click(box["x"] + box["width"] * 0.755, box["y"] + 5)  # 9.06초. 딱 9초를 누르면 1픽셀 차이로 8초가 된다
+    assert now(ui.page) == pytest.approx(9.06, abs=0.04)
     expect(ui.page.locator("#now")).to_have_text("00:09")
     slider = ui.page.get_by_role("slider", name="재생 위치")
     slider.press("ArrowLeft")
@@ -495,10 +504,10 @@ def test_looking_elsewhere_while_playing_is_not_pulled_back(ui, width):
     back = ui.page.get_by_role("button", name="지금 위치로")
     expect(back).to_be_hidden()
     ui.page.evaluate("document.querySelectorAll('#transcript .utt')[50].scrollIntoView({ block: 'center' })")
-    expect(back).to_be_in_viewport(ratio=1)
+    expect(back).to_be_in_viewport(ratio=WHOLE)
     play_until(ui.page, 3)
     ui.page.wait_for_timeout(300)
-    expect(row(ui.page, 50)).to_be_in_viewport(ratio=1)
+    expect(row(ui.page, 50)).to_be_in_viewport(ratio=WHOLE)
     back.click()
     expect(back).to_be_hidden()
     expect(ui.page.locator("#transcript .utt.current")).to_be_in_viewport()
@@ -535,14 +544,18 @@ def test_the_page_never_needs_sideways_scrolling(ui, width):
     ui.page.set_viewport_size({"width": width, "height": 800})
     convert(ui.page, "아주 긴 이름의 2026년 12월 26일 오후 정기 회의 녹음 파일 최종본(수정).wav")
     ui.page.locator("#recent summary").click()
-    expect(ui.page.locator("#recentList .open")).to_be_in_viewport(ratio=1)
-    expect(ui.page.locator("#recentList .del")).to_be_in_viewport(ratio=1)
+    expect(ui.page.locator("#recentList .open")).to_be_in_viewport(ratio=WHOLE)
+    expect(ui.page.locator("#recentList .del")).to_be_in_viewport(ratio=WHOLE)
     assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
 
 
-def test_the_header_fits_whatever_it_says(ui):
+@pytest.mark.parametrize("wider", [0, 1.4] if MAC else [0])  # 1.4px: Linux의 한글 글꼴(Noto Sans CJK) 너비를 맥에서 흉내 낸다
+def test_the_header_fits_whatever_it_says(ui, wider):
     """용어와 결과가 많고 상태 문구가 길어도 넘치지 않고, 단추 하나만 다음 줄로 밀리지 않는다."""
     convert(ui.page)
+    if wider:
+        ui.page.add_style_tag(content=f"header * {{ letter-spacing: {wider}px !important }}")
+    two_rows, one_row = (360, 860) if MAC and not wider else (480, 1000)  # 이 너비부터 두 줄, 한 줄에 들어간다
     ui.page.evaluate("document.querySelector('#termsCount').textContent = ' 1234개'; document.querySelector('#recentCount').textContent = '20개'")
     rows = "new Set([...document.querySelectorAll('header > *')].filter(e => e.offsetWidth && e.className !== 'spacer').map(e => Math.round((e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 24))).size"
     seen = {}
@@ -552,8 +565,8 @@ def test_the_header_fits_whatever_it_says(ui):
             ui.page.evaluate("([c, t]) => { const p = document.querySelector('#modelPill'); p.className = c; p.innerHTML = t; }", pill)
             assert ui.page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0, (width, pill)
         seen[width] = ui.page.evaluate(rows)
-    assert [w for w, n in seen.items() if w >= 360 and n > 2] == []
-    assert [w for w, n in seen.items() if w >= 860 and n > 1] == []
+    assert [w for w, n in seen.items() if w >= two_rows and n > 2] == []
+    assert [w for w, n in seen.items() if w >= one_row and n > 1] == []
 
 
 # ---------------------------------------------------------------- 최근 결과와 여러 파일
@@ -987,7 +1000,7 @@ def test_reload_brings_back_the_transcript_names_sound_and_summary(ui):
     expect(ui.page.locator("#run")).to_be_disabled()  # 고른 파일까지 되살리지는 않는다
     with ui.page.expect_download() as info:
         ui.page.click("#download")
-    assert info.value.suggested_filename == "3월 통화.txt"
+    assert saved_as(info.value) == "3월 통화.txt"
 
 
 def test_a_summary_older_than_the_names_says_so_after_a_reload(ui):

@@ -59,7 +59,7 @@
   .i.pen { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.200' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 13l.700-2.900 7.100-7.100a1.200 1.200 0 0 1 1.700 0l.500.500a1.200 1.200 0 0 1 0 1.700L5.900 12.300zM9.800 4l2.200 2.200'/%3E%3C/svg%3E"); }
 
   header {
-    display: flex; align-items: center; gap: 8px; padding: 9px max(24px, (100% - 1712px) / 2); min-height: 52px;  /* 넓은 창에서도 본문과 같은 줄에서 시작한다 */
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 9px max(24px, (100% - 1712px) / 2); min-height: 52px;  /* 넓은 창에서도 본문과 같은 줄에서 시작한다 */
     background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5;
   }
   header h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
@@ -451,8 +451,8 @@
     #backToNow { position: fixed; }
     .utt { scroll-margin: calc(var(--player, 150px) + 8px) 0 12px; }
   }
-  @media (max-width: 1000px) {
-    header { flex-wrap: wrap; padding: 8px 16px; row-gap: 6px; position: relative; }
+  @media (max-width: 1099px) {  /* 한글 글꼴이 넓은 컴퓨터(Linux 등)에서는 1000px을 조금 넘어도 한 줄에 들어가지 않는다 */
+    header { padding: 8px 16px; position: relative; }
     header .offline { display: none; }  /* 단추가 한 줄에 들어가게 */
     .recent { position: static; }  /* 단추가 화면 가운데에 있으면 목록이 왼쪽으로 넘친다. 머리줄 너비에 맞춘다 */
     .recent-card { right: 12px; }

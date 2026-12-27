@@ -1,6 +1,7 @@
 """wav2txt --summary: 변환하면서 요약도 만들고, 이미 있는 대본 TXT만 요약하기도 한다."""
 
 import unicodedata
+from pathlib import Path
 
 import pytest
 from fake_ollama import LOCAL
@@ -80,6 +81,8 @@ def test_existing_transcripts_are_summarized_without_loading_the_speech_models(t
     assert "<대본>\n고객: 금요일이요\n</대본>" in summary_env.chats[1]["messages"][-1]["content"]
     # '*.txt'로 다시 돌려도 앞서 만든 요약은 요약하지 않는다 (맥이 풀어 쓴 한글 이름으로 줄 때도)
     again = [str(tmp_path / unicodedata.normalize(form, "a.요약.txt")) for form in ("NFC", "NFD")]
+    if not Path(again[1]).exists():  # 맥은 두 이름을 같은 파일로 보지만 Linux에서는 맥에서 옮겨 온 다른 파일이다
+        transcript(Path(again[1]))
     assert cli.main([str(a), *again, "--summary"]) == 0
     assert len(summary_env.chats) == 3
     assert cli.main([again[0], "--summary"]) == 2
