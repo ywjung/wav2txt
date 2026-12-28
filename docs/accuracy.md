@@ -17,11 +17,11 @@ TXT를 만들 때 화자를 바로잡는 방법, 긴 녹음 측정값이 있습�
 인터넷에서 정답(화자 구간, 문장)이 있는 공개 녹음을 받아 `samples/testsets/`에 만들고, 오프라인으로 정확도를 잽니다.
 개발용이라 `eval` 의존성 그룹(pyarrow)을 쓰며 오프라인 번들에는 들어가지 않습니다.
 
-```bash
-uv run --group eval python scripts/fetch_test_audio.py   # [온라인] 약 650MB 받기 (VoxConverse 묶음 485MB 포함, 긴 회의 두 세트는 같은 받은 자료로 만듦)
-uv run --group eval python scripts/evaluate.py           # [오프라인] samples/testsets/REPORT.md 생성
-uv run --group eval python scripts/evaluate.py --only vox-udjij   # 일부만 다시 평가 (평가하지 않은 세트·모드의 지난 결과는 남김)
-```
+| 할 일 | 명령 |
+|---|---|
+| [온라인] 시험 녹음 약 650MB 받기 (VoxConverse 묶음 485MB 포함, 긴 회의 두 세트는 같은 받은 자료로 만듦) | `uv run --group eval python scripts/fetch_test_audio.py` |
+| [오프라인] 평가해 `samples/testsets/REPORT.md` 만들기 | `uv run --group eval python scripts/evaluate.py` |
+| 일부만 다시 평가하기 (평가하지 않은 세트·모드의 지난 결과는 남김) | `uv run --group eval python scripts/evaluate.py --only vox-udjij` |
 
 | 세트 | 내용 | 출처 (모두 CC BY 4.0) |
 |---|---|---|

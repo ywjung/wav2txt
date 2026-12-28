@@ -2,6 +2,9 @@
 
 작성: 2026-12-10 · 상태: 1~3단계 구현 완료(이 Mac에서 확인), 4~6단계 남음 · 4~5단계 세부 계획은 §11
 
+> 2026-12-28: 모델 없이 도는 테스트는 GitHub의 Linux(GPU 없음)에서도 push할 때마다 돌고, 커밋 `6e6d2f3`에서 676개가 통과했다(7개 건너뜀).
+> 실제 모델과 NVIDIA GPU로는 아직 돌려 보지 않았다. §1은 이 계획을 쓸 때(2026-12-10)의 상태다.
+
 ## 0. 목표와 범위
 
 - 같은 코드가 **Apple silicon Mac(MPS)** 과 **Linux + NVIDIA GPU(CUDA)** 서버에서 모두 동작한다.
@@ -249,7 +252,7 @@ cat /etc/os-release; ldd --version | head -1; uname -m; python3 --version
 | # | 검증 | 방법 | 통과 기준 |
 |---|---|---|---|
 | 5-1 | 설치 | `install_offline.sh --check`로 점검한 뒤 설치한다. 끝에서 `--doctor`가 자동 실행된다 | 점검 통과. doctor가 `CUDA n (GPU이름, 메모리, bf16)`을 보이고 종료 코드 0 |
-| 5-2 | 테스트 | 단위 테스트와 `pytest -m integration` | 전부 통과 (Mac: 191개 통과, 1개 제외) |
+| 5-2 | 테스트 | 단위 테스트와 `pytest -m integration` | 전부 통과 (개수는 같은 커밋을 Mac에서 돌린 결과와 견준다) |
 | 5-3 | 정확도 | `scripts/evaluate.py`로 9개 세트를 auto와 known 두 방식으로 돌리고, Mac `REPORT.md`와 세트별로 비교 | 화자 수 추정이 Mac과 같아야 한다. 오차 범위(제안): DER과 단어 화자 정확도 ±1%p, CER ±0.5%p |
 | 5-4 | 속도 | RTF, 모델 불러오기 시간, 첫 실행 준비 시간을 잰다. 긴 녹음은 62분 세트 기준 | 기록용. Mac RTF는 0.02~0.04 |
 | 5-5 | 메모리 | 평가하는 동안 `nvidia-smi --query-gpu=memory.used --format=csv -l 1`로 최대값을 기록 | 10분 구간의 최대 사용량을 얻는다. 이 값으로 구간 길이를 미리 줄일지 정한다(§10) |
