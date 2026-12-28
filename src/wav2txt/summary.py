@@ -11,6 +11,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import socket
 import threading
 from collections.abc import Callable, Iterator
@@ -33,11 +34,14 @@ WRITE_TIMEOUT = 1800.0  # 답이 이만큼 없으면 멈춘 것으로 본다. �
 MAX_OUTPUT_TOKENS = 4096
 CONTEXT_STEP = 8192  # 자리를 이 단위로 달라고 한다. 대본마다 다르면 Ollama가 모델을 매번 다시 불러온다
 
+# 요약에서 다음에 움직일 일을 적는 칸들. 상담원의 일을 따로 두지 않으면 고객의 일에 묻힌다 (통화 12건: 13줄 중 12줄이 고객의 일)
+AGENT_TODO, CUSTOMER_TODO, TODO = f"{AGENT}이 할 일", f"{CUSTOMER}이 할 일", "결정과 할 일"
+
 _TASK = "당신은 받아쓴 통화·회의 대본을 요약하는 사람입니다. 아래 형식 그대로 한국어로만 씁니다. #이나 ** 같은 마크다운 기호는 쓰지 않습니다."
 _RULES = """규칙
 - 문장은 '~함', '~라고 함'처럼 짧게 끝냅니다. 아직 하지 않은 일은 '전달함', '완료함'처럼 끝난 일로 쓰지 않고 '전달하기로 함', '전달할 예정임'으로 씁니다.
 - '비가 오면 미룬다'처럼 조건이 붙은 말은 조건을 빼지 않고 적습니다.
-- 대본이 길어도 [{told}]은 15줄, [{todo}]은 10줄, 한 줄은 100자를 넘기지 않습니다.
+- 대본이 길어도 [{told}]은 15줄, {todo} 10줄, 한 줄은 100자를 넘기지 않습니다.
 - 비슷한 항목이 많이 나오면 하나하나 늘어놓지 않고, 무엇을 어떻게 하기로 했는지 묶어서 씁니다.
 - 대본에 나온 내용만 쓰고 짐작해서 보태지 않습니다. 이름, 숫자, 날짜, 시각은 대본에 적힌 그대로 옮깁니다. '아홉 시'를 '오전 9시'로 바꾸는 것도 보태는 것입니다.
 - 받아쓰기 오류로 뜻을 알 수 없는 부분은 뺍니다.
@@ -54,7 +58,7 @@ PROMPT = f"""{_TASK}
 [결정과 할 일]
 - 정해진 것과 앞으로 할 일을 '~하기로 함'으로 적기. 누가 언제까지, 어떤 경우에 하는지 대본에 나오면 함께 적기 (정해진 것이 하나도 없을 때만 "- 없음" 한 줄)
 
-{_RULES.format(told="주요 내용", todo="결정과 할 일")}"""
+{_RULES.format(told="주요 내용", todo="[결정과 할 일]은")}"""
 
 CALL_PROMPT = f"""{_TASK}
 
@@ -64,10 +68,13 @@ CALL_PROMPT = f"""{_TASK}
 [안내한 내용]
 - 상담원이 확인한 것과 안내한 것을 말한 순서대로 한 줄에 하나씩. 묻고 답한 것은 '전화번호를 확인함'처럼 한 줄로 묶고, 고객이 한 말이면 '고객이 ~라고 함'으로 적기. 인사와 맞장구는 빼기
 
-[남은 약속]
-- 통화가 끝난 뒤에 상담원이 할 일과 고객이 할 일을 모두 '~하기로 함'으로 적기. 누가 언제까지, 어떤 경우에 하는지 대본에 나오면 함께 적기 (남은 일이 하나도 없을 때만 "- 없음" 한 줄)
+[{AGENT_TODO}]
+- 상담원이 통화가 끝난 뒤에 하겠다고 말한 일을 모두 '~하기로 함'으로 적기. '확인되면 알려 드리겠습니다', '담당 부서에 전하겠습니다'처럼 조건이 붙거나 다른 부서가 맡을 일도 적기. 언제까지, 어떤 경우에 하는지 대본에 나오면 함께 적기. 통화하면서 이미 한 일('보내 드렸습니다')과 저절로 되는 일('자동으로 처리됩니다')은 빼기 (하나도 없을 때만 "- 없음" 한 줄)
 
-{_RULES.format(told="안내한 내용", todo="남은 약속")}"""
+[{CUSTOMER_TODO}]
+- 통화가 끝난 뒤에 하겠다고 고객이 말한 일과, 고객이 꼭 해 주어야 한다고 상담원이 부탁한 일만 '~하기로 함'으로 적기. 언제까지, 어떤 경우에 하는지 대본에 나오면 함께 적기. 방법이나 절차를 알려 준 것, 통화하면서 해 본 것, 기다리는 것은 빼기. 그런 말이 없으면 "- 없음" 한 줄만 쓰기
+
+{_RULES.format(told="안내한 내용", todo=f"[{AGENT_TODO}]과 [{CUSTOMER_TODO}]은 각각")}"""
 
 SUMMARY_SUFFIX = ".요약.txt"
 CUT_NOTE = "(요약이 너무 길어 여기서 멈췄습니다)"
@@ -92,6 +99,18 @@ def add_summary_options(p: argparse.ArgumentParser) -> None:
 def summary_path(txt: Path) -> Path:
     """대본 TXT의 요약을 저장할 파일: 회의.txt → 회의.요약.txt."""
     return txt.with_name(txt.stem + SUMMARY_SUFFIX)
+
+
+def read_sections(summary: str) -> dict[str, list[str]]:
+    """요약을 {칸 제목: 줄들}로. '없음'이라고 적힌 칸은 빈 목록이고, 제목이 없는 글은 빈 사전이다."""
+    found: dict[str, list[str]] = {}
+    lines: list[str] | None = None
+    for line in filter(None, map(str.strip, summary.splitlines())):
+        if title := re.fullmatch(r"\[(.+)\]", line):
+            lines = found.setdefault(title[1], [])
+        elif lines is not None and (text := re.sub(r"^[-•*]\s+", "", line)) != "없음":
+            lines.append(text)
+    return found
 
 
 def _desk_call(transcript: str) -> dict[str, str]:
@@ -164,8 +183,12 @@ class Summarizer:
         model: str | None = None,
         on_text: Callable[[str], None] = lambda text: None,
         cancel: threading.Event | None = None,
+        timings: dict[str, float] | None = None,
     ) -> str:
-        """대본을 요약한다. on_text에는 지금까지 쓴 글 전체를 넘긴다. cancel을 켜면 Ollama의 계산까지 멈추고 SummaryCancelled."""
+        """대본을 요약한다. on_text에는 지금까지 쓴 글 전체를 넘긴다. cancel을 켜면 Ollama의 계산까지 멈추고 SummaryCancelled.
+
+        timings["load_summary"]에는 Ollama가 요약 모델을 불러오는 데 쓴 시간(초)을 적는다. 이미 올라와 있으면 거의 0이다.
+        """
         lines = strip_times(transcript).strip()
         if not lines:
             raise SummaryError("요약할 말이 없습니다")
@@ -200,6 +223,8 @@ class Summarizer:
                 on_text(text)
             if item.get("done"):
                 reason = item.get("done_reason") or "stop"
+                if timings is not None:
+                    timings["load_summary"] = (item.get("load_duration") or 0) / 1e9
         if reason is None:
             raise SummaryError("요약하는 도중에 Ollama와 연결이 끊겼습니다")
         if not text.strip():

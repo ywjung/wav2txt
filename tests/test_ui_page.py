@@ -422,13 +422,22 @@ def test_results_without_confidence_do_not_offer_the_marks(ui):
 
 
 def test_a_number_the_transcript_does_not_have_is_flagged(ui):
-    ui.ollama.parts = ["[남은 약속]\n- 상담원이 9시에 방문하기로 함"]
+    ui.ollama.parts = ["[상담원이 할 일]\n- 9시에 방문하기로 함"]
     convert(ui.page)
     ui.page.click("#summaryRun")
     expect(ui.page.locator("#summaryText mark")).to_have_text("9")
     expect(ui.page.locator("#summaryNote")).to_contain_text("대본에 없는 숫자 1곳")
     ui.page.reload()
     expect(ui.page.locator("#summaryNote")).to_contain_text("대본에 없는 숫자 1곳")
+
+
+def test_only_parts_with_something_to_do_stand_out(ui):
+    # 상담원의 일과 고객의 일은 따로 보이고, 할 일이 없는 칸은 튀지 않는다. 전에 남긴 요약의 [남은 약속]도 그대로 보인다
+    ui.ollama.parts = ["[안내한 내용]\n- 색을 확인함\n\n[상담원이 할 일]\n- 오늘 전화하기로 함\n\n[고객이 할 일]\n- 없음\n\n[남은 약속]\n- 사진을 보내기로 함"]
+    convert(ui.page)
+    ui.page.click("#summaryRun")
+    expect(ui.page.locator("#summaryText .sec.todo h3")).to_have_text(["상담원이 할 일", "남은 약속"])
+    expect(ui.page.locator("#summaryText .sec h3")).to_have_count(4)
 
 
 # ---------------------------------------------------------------- 재생

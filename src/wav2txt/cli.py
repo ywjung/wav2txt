@@ -1,4 +1,4 @@
-"""wav2txt 명령: WAV → 화자 분리된 TXT, 고르면 요약까지 (오프라인 전용)."""
+"""wav2txt 명령: WAV → 화자 분리된 TXT, 고르면 요약까지. 여러 녹음이면 보고서도 만든다 (오프라인 전용)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from wav2txt.offline import ModelsNotFoundError, block_network, find_models, res
 from wav2txt.summary import SUMMARY_SUFFIX, Summarizer, SummaryError, add_summary_options, summary_path
 
 
+REPORT_NAME = "변환 보고서.html"
 COMMIT_FILE = Path(__file__).with_name("_commit")  # 번들을 만들 때만 넣는다 (scripts/prepare_bundle.py)
 
 
@@ -61,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--summary", action="store_true", help="이 컴퓨터의 Ollama 모델로 대본을 요약해 TXT 옆에 '이름.요약.txt'로 저장한다",
     )
     add_summary_options(p)
+    p.add_argument(
+        "--report", action=argparse.BooleanOptionalAction,
+        help=f"확인할 곳·할 일·걸린 시간을 모은 '{REPORT_NAME}'을 TXT와 같은 폴더에 만든다 (기본: 폴더나 여러 파일을 변환할 때만)",
+    )
     return p
 
 
@@ -198,11 +203,15 @@ def check_writable(jobs: list[tuple[Path, Path]]) -> None:
             raise InputError(f"출력 파일을 쓸 수 없습니다: {dst}")
 
 
-def write_summary(summarizer: Summarizer, transcript: str, dst: Path, prefix: str = "") -> None:
+def write_summary(
+    summarizer: Summarizer, transcript: str, dst: Path, prefix: str = "", timings: dict[str, float] | None = None
+) -> str:
     started = time.perf_counter()
     log(f"{prefix}요약({summarizer.model}) 만드는 중 · 대본 {len(transcript):,}자...")
-    dst.write_text(summarizer.summarize(transcript) + "\n", encoding="utf-8")
+    summary = summarizer.summarize(transcript, timings=timings)
+    dst.write_text(summary + "\n", encoding="utf-8")
     log(f"{prefix}요약 저장: {dst} · {time.perf_counter() - started:.1f}초")
+    return summary
 
 
 def summarize_transcripts(jobs: list[tuple[Path, Path]], summarizer: Summarizer) -> int:
@@ -319,13 +328,19 @@ def main(argv: list[str] | None = None) -> int:
             raise InputError(f"TXT는 녹음이 아닙니다. 대본을 요약하려면 --summary를 붙이세요: {texts[0]}")
         if texts and len(texts) < len(args.inputs):
             raise InputError("대본 TXT 요약과 녹음 변환은 따로 실행하세요")
+        if texts and args.report:
+            raise InputError("보고서는 녹음을 변환할 때만 만들 수 있습니다 (--report를 빼고 다시 실행하세요)")
         if texts:
             jobs = plan_summaries(texts, output, into_folder)
         else:
             jobs = plan_jobs(args.inputs, output, find_converter() is not None, into_folder)
         summaries = [(src, summary_path(dst)) for src, dst in jobs] if want_summary and not texts else []
-        check_overlap(jobs + summaries)
-        check_writable(jobs + summaries)
+        several = len(jobs) > 1 or any(p.is_dir() for p in args.inputs)
+        want_report = not texts and (several if args.report is None else args.report)
+        # 대본이 여러 폴더에 흩어지면 첫 대본 옆에 둔다
+        reports = [(jobs[0][0], jobs[0][1].with_name(REPORT_NAME))] if want_report else []
+        check_overlap(jobs + summaries + reports)
+        check_writable(jobs + summaries + reports)
     except InputError as err:
         log(str(err))
         return 2
@@ -380,6 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     from wav2txt.audio import load_audio
     from wav2txt.pipeline import Wav2TxtPipeline
     from wav2txt.render import name_speakers, render_txt, replace_names
+    from wav2txt.report import Recording, Report
 
     started = time.perf_counter()
     pipeline = Wav2TxtPipeline(paths, device=args.device, terms=terms)
@@ -395,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
         + (f" · 파일 {total}개" if total > 1 else "")
     )
 
+    recordings: list[Recording] = []
     failed: list[tuple[Path, str]] = []
     partial: list[Path] = []  # 화자 분리만 실패해 화자 구분 없이 저장한 파일
     unsummarized: list[tuple[Path, str]] = []  # 대본은 저장했지만 요약하지 못한 파일
@@ -408,15 +425,16 @@ def main(argv: list[str] | None = None) -> int:
             if result.warnings and dst.exists():  # 전에 화자까지 붙여 둔 대본을 온전하지 않은 대본으로 덮어쓰지 않는다
                 dst = dst.with_name(f"{dst.stem} (화자 구분 없음){dst.suffix}")
             roles = {} if names else result.roles  # 이름을 정해 주었으면 그대로 따른다
-            if names:
-                transcript = render_txt(name_speakers(result.utterances, names))
-            else:
-                transcript = render_txt(replace_names(result.utterances, roles)) if roles else result.txt
+            lines = name_speakers(result.utterances, names) if names else replace_names(result.utterances, roles)
+            transcript = render_txt(lines)
             dst.write_text(transcript, encoding="utf-8")
         except Exception as err:  # 한 파일이 실패해도 나머지는 계속 변환한다
             failed.append((src, str(err) or type(err).__name__))
+            recordings.append(Recording(src, error=failed[-1][1], took=time.perf_counter() - file_started))
             log(f"{prefix}실패: {src} - {failed[-1][1]}")
             continue
+        recording = Recording(src, dst, result, lines, took=time.perf_counter() - file_started, one_speaker_expected=args.num_speakers == 1)
+        recordings.append(recording)
         speakers = "화자 구분 없음" if result.warnings else f"화자 {len(result.speakers)}명"
         log(f"{prefix}단어 {len(result.words)}개 · {speakers} · 발화 {len(result.utterances)}줄")
         if roles:
@@ -428,16 +446,43 @@ def main(argv: list[str] | None = None) -> int:
             log(f"{prefix}주의: {warning}")
         if not result.words:
             log(f"{prefix}주의: 말소리를 찾지 못해 빈 TXT를 저장합니다 (녹음이 비었거나 잘못된 파일인지 확인하세요)")
-        log(f"{prefix}시간: " + timing_summary(result.timings, time.perf_counter() - file_started))
+        log(f"{prefix}시간: " + timing_summary(result.timings, recording.took))
         log(f"{prefix}저장: {dst}")
         if summarizer is not None and not result.words:
             log(f"{prefix}요약할 말이 없어 요약은 만들지 않습니다")
         elif summarizer is not None:
+            timings: dict[str, float] = {}
+            summary_started = time.perf_counter()
             try:
-                write_summary(summarizer, transcript, summary_path(dst), prefix)
+                recording.summary = write_summary(summarizer, transcript, summary_path(dst), prefix, timings)
+                recording.summary_path = summary_path(dst)
             except (SummaryError, OSError) as err:
+                recording.summary_error = str(err)
                 unsummarized.append((src, str(err)))
                 log(f"{prefix}요약 실패: {err}")
+            recording.summary_took = time.perf_counter() - summary_started
+            recording.summary_load = timings.get("load_summary", 0.0)
+        if recording.checks:
+            kinds = " · ".join(f"{check.title} {len(check.places)}" if check.places else check.title for check in recording.checks)
+            hidden = not reports and any(check.places for check in recording.checks)
+            where = " (자리는 --report로 만드는 보고서에 나옵니다)" if hidden else ""
+            log(f"{prefix}확인할 곳 {recording.places}곳: {kinds}{where}")
+
+    unreported = False
+    for _, path in reports:
+        notes = [(f"장치 {runtime.summary()}", "변환과 요약을 모두 이 컴퓨터 안에서 했습니다.")]
+        if summarizer is not None:
+            notes.append((f"요약 {summarizer.model}", "요약은 모델이 쓴 글이라 숫자와 약속은 대본에서 확인하세요."))
+        if terms:
+            notes.append((f"용어 사전 {len(terms)}개", "받아쓴 뒤 틀린 표기를 바로잡는 데 썼습니다."))
+        notes.append(("정확도 미측정", "받아쓰기가 얼마나 정확한지는 재지 않았습니다. 확인할 곳이 틀린 곳을 모두 짚지는 못합니다."))
+        try:
+            Report(path, recordings, time.perf_counter() - started, notes).write()
+        except OSError as err:  # 대본은 이미 저장했다
+            unreported = True
+            log(f"보고서를 저장하지 못했습니다: {path} - {err}")
+        else:
+            log(f"보고서 저장: {path} (대화 내용이 들어 있습니다)")
 
     if total > 1:
         log(
@@ -452,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
             log(f"  요약 실패: {src} - {message}")
         for src, message in failed:
             log(f"  실패: {src} - {message}")
-    return 1 if failed or partial or unsummarized else 0
+    return 1 if failed or partial or unsummarized or unreported else 0
 
 
 if __name__ == "__main__":

@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 from fake_ollama import LOCAL
-from test_cli_batch import FakePipeline, fake_models, touch  # noqa: F401  fake_models는 픽스처
+from test_cli_batch import FakePipeline, fake_models, returns, touch  # noqa: F401  fake_models는 픽스처
 
 from wav2txt import cli
+from wav2txt.cli import REPORT_NAME
 
 
 @pytest.fixture
@@ -57,13 +58,22 @@ def test_failed_summary_keeps_the_transcript(tmp_path, summary_env, capsys):
 
 
 def test_silent_recording_has_nothing_to_summarize(tmp_path, summary_env, monkeypatch, capsys):
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(FakePipeline, "run", lambda self, audio, options, progress=None: SimpleNamespace(
-        txt="", words=[], speakers=[], utterances=[], timings={}, turns=[], roles={}, warnings=[]))
+    monkeypatch.setattr(FakePipeline, "run", returns())
     assert cli.main([str(touch(tmp_path / "a.wav")), "--summary"]) == 0
     assert summary_env.chats == [] and not (tmp_path / "a.요약.txt").exists()
     assert "요약은 만들지 않습니다" in capsys.readouterr().err
+
+
+def test_summaries_and_their_model_load_are_in_the_report(tmp_path, summary_env):
+    summary_env.last = {"done": True, "done_reason": "stop", "load_duration": 3_700_000_000}
+    folder = touch(tmp_path / "in" / "a.wav").parent
+    assert cli.main([str(folder), "--summary"]) == 0
+    page = (folder / REPORT_NAME).read_text(encoding="utf-8")
+    assert "납품은 금요일" in page and "처음 모델 불러오기" in page and "3.7" in page and LOCAL in page
+    summary_env.refusal = (500, "out of memory")
+    assert cli.main([str(folder), "--summary"]) == 1
+    page = (folder / REPORT_NAME).read_text(encoding="utf-8")
+    assert "요약 실패" in page and "out of memory" in page and "납품은 금요일" not in page
 
 
 def transcript(path, text="[00:00:00 - 00:00:01] 고객: 금요일이요\n", encoding="utf-8"):

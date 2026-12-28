@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="ko">
+<!-- 변환 보고서의 틀. 겹중괄호로 적은 자리는 report.py가 채운다. 바깥 파일이나 주소를 쓰지 않는다(인터넷이 없는 컴퓨터에서 연다).
+     배치는 목록과 상세. 파랑 한 계열은 단계(받아쓰기 → 화자 분리 → 요약), 따뜻한 색은 확인할 곳에만, 빨강은 실패에만 쓴다. -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>녹음 변환 보고서 · {{folder}}</title>
+<script>document.documentElement.className = "js";</script>
+<style>
+  :root { color-scheme: light; --page:#f8f8f6; --card:#fff; --soft:#f1f1ef; --ink:#17171a; --ink2:#48484d; --muted:#66666d; --line:rgba(0,0,0,.075); --line2:rgba(0,0,0,.14); --accent:#3e63dd; --warn:#c98a00; --bad:#d23f45; --tip:#1f2530; --s1:#2c48b0; --s2:#6484ea; --s3:#a3b5f4; --s0:#b9b9be; --s9:#d5d5d8; --shadow:0 1px 2px rgba(0,0,0,.04),0 1px 1px rgba(0,0,0,.02); }
+  @media screen and (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --page:#0b0b0d; --card:#141417; --soft:#1c1c20; --ink:#f3f3f5; --ink2:#c4c4ca; --muted:#8c8c95; --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.16); --accent:#7b96ff; --warn:#f6b100; --bad:#ff6b70; --tip:#2a3548; --s1:#b4c3ff; --s2:#7b93f2; --s3:#4c62bb; --s0:#5f5f67; --s9:#3a3a40; --shadow:none; }
+  }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--page); color:var(--ink); font:14px/1.55 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; word-break:keep-all; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+  main { max-width:1280px; margin:0 auto; padding:32px 32px 40px }
+  h1,h2,h3,h4,p,ul,dl,dd { margin:0; padding:0 }
+  ul { list-style:none }
+  em { font-style:normal }
+  small { font-size:inherit }
+  button { font:inherit; color:inherit; text-align:inherit }
+  .ic { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stroke-width:1.2; stroke-linecap:round; stroke-linejoin:round }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+  .mut { color:var(--muted)!important }
+  .s1 { background:var(--s1) }
+  .s2 { background:var(--s2) }
+  .s3 { background:var(--s3) }
+  .s0 { background:var(--s0) }
+  .s9 { background:var(--s9) }
+  .warm { background:var(--warn) }
+  i.bad { background:var(--bad) }
+  .dash { border:1.2px dashed var(--muted) }
+  .hd { display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:20px }
+  h1 { font-size:22px; font-weight:600; letter-spacing:-.02em; line-height:1.35 }
+  .hd p { color:var(--muted); font-size:13px }
+  .pill { display:inline-flex; align-items:center; gap:6px; border-radius:99px; padding:2px 9px; font-size:12px; font-weight:500; color:var(--ink2); background:var(--soft); white-space:nowrap }
+  .hd .pill { background:var(--card); box-shadow:0 0 0 1px var(--line); padding:5px 12px 5px 9px }
+  .kpi { display:grid; grid-template-columns:repeat(var(--tiles),minmax(0,1fr)); gap:16px }
+  .tile,.card { background:var(--card); border-radius:16px; box-shadow:0 0 0 1px var(--line),var(--shadow) }
+  .tile { display:flex; flex-direction:column; padding:16px 20px; border:0; min-width:0 }
+  .tile .top,.tile .ft { display:flex; justify-content:space-between; align-items:center; gap:8px }
+  .top { color:var(--ink2); min-height:23px }
+  .ft { color:var(--muted); font-size:12.5px; white-space:nowrap }
+  .tile strong,.big { font-size:30px; font-weight:600; letter-spacing:-.03em; line-height:1.3; white-space:nowrap }
+  .tile strong small,.big small { font-size:17px; font-weight:500; letter-spacing:-.01em; margin-left:1px; color:var(--ink2) }
+  .viz { height:24px; margin:8px 0 7px; display:flex; align-items:flex-end }
+  .track { width:100%; height:8px; border-radius:9px; background:var(--line); margin-bottom:8px }
+  .track i { display:block; height:100%; border-radius:9px; min-width:8px }
+  .ticks,.mini { display:flex; gap:4px; width:100%; height:100%; align-items:flex-end }
+  .ticks i,.mini i { flex:1 1 0; height:100%; border-radius:3px }
+  .mini i { border-radius:2px }
+  .tile.warn { background:color-mix(in srgb,var(--warn) 13%,var(--card)); box-shadow:0 0 0 1px color-mix(in srgb,var(--warn) 55%,transparent); cursor:pointer; color:var(--ink); transition:background .14s ease-out }
+  .tile.warn:hover { background:color-mix(in srgb,var(--warn) 21%,var(--card)) }
+  .warn .top>.ic { color:var(--warn); stroke-width:1.5 }
+  .warn .top,.warn .ft { color:var(--ink) }
+  .why { height:24px; margin:8px 0 7px; display:flex; flex-wrap:wrap; align-items:center; gap:6px; row-gap:12px; overflow:hidden }
+  .why span { background:color-mix(in srgb,var(--warn) 22%,var(--card)); border-radius:99px; padding:1px 9px; font-size:12px; white-space:nowrap }
+  .card { margin-top:16px; min-width:0 }
+  .ch { display:flex; align-items:center; justify-content:space-between; gap:12px 20px; flex-wrap:wrap }
+  h2 { font-size:15px; font-weight:600 }
+  .board>.ch { padding:14px 20px; border-bottom:1px solid var(--line) }
+  .board .ch .lg { margin-left:auto }
+  .lg { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12.5px; color:var(--ink2) }
+  .lg i { display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:6px }
+  .lg b { font-weight:500; color:var(--ink); margin-left:2px }
+  .tabs { display:flex; background:var(--soft); border-radius:9px; padding:3px }
+  .tabs button { border:0; background:none; border-radius:7px; padding:3px 13px; font-size:13px; color:var(--muted); cursor:pointer }
+  .tabs [aria-pressed=true] { background:var(--card); color:var(--ink); font-weight:500; box-shadow:0 0 0 1px var(--line),var(--shadow) }
+  .cols { display:grid; grid-template-columns:minmax(0,11fr) minmax(0,12fr) }
+  .th { grid-column:1; grid-row:1; color:var(--muted); font-size:12px; height:32px; margin:6px 8px 0 }
+  .th,.item { display:grid; grid-template-columns:22px minmax(0,1fr) 34px minmax(150px,40%); gap:0 12px; align-items:center; padding:0 12px }
+  .th span:nth-child(3),.td { text-align:right }
+  .td b { font-weight:500; background:color-mix(in srgb,var(--accent) 16%,transparent); border-radius:99px; padding:1px 8px; margin-right:-8px }
+  .th span:nth-child(4) { padding-left:2px; white-space:nowrap }
+  .item { grid-column:1; min-height:54px; border:0; background:none; border-radius:10px; margin:0 8px; cursor:pointer; width:calc(100% - 16px); transition:background .13s ease-out }
+  .item:hover { background:var(--soft) }
+  .item[aria-expanded=true] { background:color-mix(in srgb,var(--accent) 8%,transparent); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 24%,transparent) }
+  .no { color:var(--muted); font-size:12.5px }
+  .nm { min-width:0; line-height:1.4 }
+  .n1 { display:flex; align-items:center; gap:8px }
+  .n1>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500 }
+  .n2 { display:block; color:var(--muted); font-size:12.5px }
+  .n2 span { display:none }
+  .flag { display:inline-flex; align-items:center; gap:3px; flex:none; font-size:12px; font-weight:500; border-radius:99px; padding:1px 9px 1px 6px; background:color-mix(in srgb,var(--warn) 22%,var(--card)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--warn) 60%,transparent) }
+  .flag .ic { width:13px; height:13px; stroke-width:1.5 }
+  .flag.bad { background:color-mix(in srgb,var(--bad) 16%,var(--card)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bad) 60%,transparent) }
+  .tm { display:flex; align-items:center; gap:10px; height:100% }
+  .bar { flex:1; min-width:0 }
+  .bar span { display:flex; gap:2px; height:10px }
+  .bar i { min-width:2px }
+  .bar i:first-child { border-radius:3px 0 0 3px }
+  .bar i:last-child { border-radius:0 3px 3px 0 }
+  .tm b { font-weight:500; font-size:13px; min-width:48px; text-align:right; white-space:nowrap; margin-left:auto }
+  .tm small { color:var(--muted); font-weight:400 }
+  .detail { grid-column:2; grid-row:1/-1; border-left:1px solid var(--line); padding:20px 24px 24px; min-width:0 }
+  .detail header { display:flex; justify-content:space-between; align-items:center; gap:10px 16px; flex-wrap:wrap }
+  h3 { font-size:17px; font-weight:600; letter-spacing:-.01em }
+  h3 span { color:var(--muted); font-weight:400; margin-right:9px }
+  .files { display:flex; gap:6px }
+  .btn { display:inline-flex; align-items:center; gap:5px; font-size:12.5px; color:var(--ink); text-decoration:none; background:var(--card); border-radius:8px; box-shadow:0 0 0 1px var(--line2); padding:3px 10px 3px 7px; white-space:nowrap; transition:background .13s ease-out }
+  .btn:hover { background:var(--soft) }
+  .btn .ic { width:14px; height:14px; color:var(--muted) }
+  .facts { display:grid; grid-template-columns:repeat(5,1fr); margin:16px 0 0; border:1px solid var(--line); border-width:1px 0 }
+  .facts div { padding:9px 0 10px 14px; border-left:1px solid var(--line) }
+  .facts div:first-child { padding-left:0; border:0 }
+  dt { color:var(--muted); font-size:12px }
+  dd { font-size:17px; font-weight:500; letter-spacing:-.01em; line-height:1.35 }
+  dd small { font-size:13px; color:var(--ink2); font-weight:400; margin-left:1px }
+  .chk { margin-top:14px; border-radius:11px; background:color-mix(in srgb,var(--warn) 12%,var(--card)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--warn) 45%,transparent); padding:5px 12px }
+  .chk.bad { background:color-mix(in srgb,var(--bad) 10%,var(--card)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bad) 45%,transparent) }
+  .chk li { display:flex; align-items:center; flex-wrap:wrap; gap:4px 9px; padding:6px 0 }
+  .chk li+li { border-top:1px solid color-mix(in srgb,var(--warn) 28%,transparent) }
+  .chk li>.ic { color:var(--warn); stroke-width:1.5 }
+  .chk.bad li>.ic { color:var(--bad) }
+  .chk b { font-weight:500; text-decoration:underline dotted var(--muted); text-underline-offset:4px; cursor:help }
+  .chk li>span { color:var(--ink2); font-size:13px }
+  .at { display:flex; flex-wrap:wrap; gap:6px }
+  .chip { font-size:12.5px; border-radius:8px; padding:3px 9px; background:color-mix(in srgb,var(--warn) 22%,var(--card)) }
+  details { margin-top:18px }
+  summary { cursor:pointer; color:var(--muted); font-size:12.5px; font-weight:500 }
+  summary span { color:var(--ink); background:var(--soft); border-radius:99px; padding:0 7px; margin-left:6px; font-size:12px }
+  details .at { margin-top:9px }
+  .seg { display:flex; gap:3px; height:8px }
+  .seg i { border-radius:9px; min-width:7px }
+  .detail section { margin-top:18px }
+  h4 { font-size:12.5px; font-weight:500; color:var(--muted); margin-bottom:5px }
+  h4 span { color:var(--ink); background:var(--soft); border-radius:99px; padding:0 7px; margin-left:6px; font-size:12px }
+  .lead { font-size:15px }
+  .detail li { line-height:1.6 }
+  .detail section ul:not(.todo) li { padding:2px 0 2px 14px; position:relative; color:var(--ink2) }
+  .detail section ul:not(.todo) li:before { content:""; position:absolute; left:2px; top:12px; width:4px; height:4px; border-radius:9px; background:var(--s0) }
+  .todo li { display:flex; gap:9px; padding:3px 0 }
+  .todo .ic { color:var(--accent); margin-top:3px }
+  .tw { overflow-x:auto; padding:4px 20px 14px }
+  table { border-collapse:collapse; width:100%; font-size:13px }
+  th,td { padding:9px 10px; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; font-weight:400; color:var(--ink2) }
+  th:first-child { text-align:left; padding-left:0; color:var(--ink) }
+  thead th,thead th:first-child { color:var(--muted); font-size:12px }
+  td.k,.sum th,.sum td { color:var(--ink); font-weight:500 }
+  tbody tr:hover { background:var(--soft) }
+  .apart th:first-child,.apart td { color:var(--muted); border:0 }
+  .pair { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:16px }
+  .c7 { grid-column:span 7 }
+  .c5 { grid-column:span 5 }
+  .c12 { grid-column:span 12 }
+  .pair .card { padding:16px 20px 18px }
+  .seg.tall { height:12px; margin:10px 0 14px }
+  .seg.tall i { border-radius:4px }
+  .lg.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(96px,1fr)); gap:12px 16px }
+  .lg.grid li { display:grid }
+  .lg.grid b { font-size:17px; margin:1px 0 0; letter-spacing:-.01em; white-space:nowrap }
+  .lg.grid b small { font-size:13px; font-weight:400; color:var(--ink2); margin-left:1px }
+  .lg.grid li>small { color:var(--muted); font-size:12px }
+  .meta { display:flex; flex-wrap:wrap; gap:4px 20px; margin-top:22px; color:var(--muted); font-size:12.5px }
+  .meta span { cursor:help; border-radius:4px }
+  .paper { display:none }
+  #tip { position:fixed; z-index:9; left:0; top:0; pointer-events:none; background:var(--tip); color:#fff; border-radius:10px; padding:9px 12px; font-size:12px; line-height:1.5; box-shadow:0 12px 32px -8px rgba(0,0,0,.35); opacity:0; max-width:260px; transition:opacity .1s ease-out }
+  #tip.on { opacity:1 }
+  #tip>b { display:block; font-size:17px; font-weight:600; letter-spacing:-.01em }
+  #tip div { display:flex; align-items:center; gap:7px }
+  #tip div b { margin-left:auto; font-weight:500; padding-left:18px }
+  #tip i { width:8px; height:8px; border-radius:3px }
+  #tip p { color:#c3c8d2; margin-top:2px }
+  #tip .s1 { background:#4f6fe0 }
+  #tip .s2 { background:#8ea6f5 }
+  #tip .s3 { background:#c9d4fb }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  @media (min-width:112.5rem) {
+    main { max-width:1640px }
+    .item,.th { grid-template-columns:22px minmax(0,1fr) 34px 50% }
+  }
+  @media screen {
+    .js [data-view=list] .tw,.js [data-view=table] .cols,.js [data-view=table] .ch .lg { display:none }
+    .js .detail:not(.on) { visibility:hidden }
+    .moved .detail.on { animation:in .14s ease-out }
+  }
+  /* 녹음이 많으면 아래쪽을 골라도 상세가 보이게 화면에 붙여 둔다 */
+  @media screen and (min-width:900px) {
+    .long .detail { position:sticky; top:0; align-self:start; min-height:min(100vh,100%); max-height:100vh; overflow:auto }
+  }
+  @keyframes in {
+    from { opacity:0 }
+  }
+  html:not(.js) .cols { display:block }
+  html:not(.js) .tabs { display:none }
+  @media screen and (max-width:899px) {
+    main { padding:20px 16px 32px }
+    .kpi { grid-template-columns:1fr 1fr; gap:12px }
+    .tile { padding:13px 15px }
+    .tile strong { font-size:25px }
+    .tile strong small { font-size:15px }
+    .cols { display:block; padding:6px 0 }
+    .js .detail:not(.on) { display:none }
+    .th { display:none }
+    .item { height:auto; padding:10px 12px; grid-template-columns:18px minmax(0,1fr) auto }
+    .item .td { display:none }
+    .n2 span { display:inline }
+    .detail h3 { display:none }
+    .tm { grid-column:2/-1; height:auto; margin-top:5px }
+    .detail { border:0; padding:12px 20px 22px }
+    .pair { display:block }
+    .board>.ch { padding:12px 16px }
+    .board .ch .lg { order:3; width:100% }
+    .tw { padding:4px 16px 12px }
+    th:first-child { position:sticky; left:0; background:var(--card) }
+  }
+  @media screen and (max-width:1160px) {
+    .far { display:none }
+  }
+  @media (max-width:520px) {
+    .tile .pill { padding:1px 7px; font-size:11.5px }
+    .why span+span { display:none }
+    .hd { align-items:flex-start }
+    .detail header .files { width:100% }
+    .facts dd { font-size:15px }
+    .facts div { padding-left:9px }
+    .chk .at { margin-left:25px; width:100% }
+    .lg.grid { grid-template-columns:1fr 1fr }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    * { transition:none!important; animation:none!important }
+  }
+  @media (forced-colors:active) {
+    .s1,.s2,.s3,.s0,.s9,.warm,i.bad { forced-color-adjust:none }
+  }
+  @media print {
+    @page { margin:14mm }
+    body { background:#fff; font-size:12px }
+    main { max-width:none; padding:0 }
+    .tabs,.files,.meta,#tip,.th,details { display:none!important }
+    .tile,.card { box-shadow:none; border:1px solid #ddd }
+    .cols { display:block }
+    .far,.why span+span { display:none }
+    .item { width:100%; margin:0; min-height:0; height:auto; padding:9px 16px; border-top:1px solid #ddd; border-radius:0; break-inside:avoid; break-after:avoid; background:none!important; box-shadow:none!important }
+    .detail { border:0; padding:0 16px 14px 50px }
+    .facts { margin-top:2px; break-inside:avoid; break-after:avoid }
+    h4 { break-after:avoid }
+    .chk li:after { content:attr(data-why); width:100%; color:#555; font-size:11.5px; padding-left:25px }
+    .chk b { text-decoration:none }
+    .chk .btn { box-shadow:none; padding:0; background:none }
+    .chk .btn .ic { display:none }
+    .chk .btn+.btn:before { content:"·"; margin-right:4px }
+    .detail header { display:none }
+    .detail section { margin-top:10px }
+    li { break-inside:avoid }
+    .tw { border-top:1px solid #ddd; break-inside:avoid; overflow:visible; padding:4px 16px 10px }
+    table { font-size:11.5px }
+    th,td { padding:7px 5px }
+    .c7 .lg.grid { grid-template-columns:repeat(4,1fr); gap:8px }
+    .lg.grid b { font-size:14px }
+    .lg.grid span { white-space:nowrap }
+    .tile,.pair,.chk { break-inside:avoid }
+    .kpi { gap:8px }
+    .tile { padding:10px 12px }
+    .tile strong { font-size:21px }
+    .paper { display:block; margin-top:14px; color:#555 }
+    .paper p { margin:2px 0 }
+    * { -webkit-print-color-adjust:exact; print-color-adjust:exact }
+  }
+</style>
+</head>
+<body>
+<main>
+<header class="hd">
+  <div><h1>녹음 변환 보고서</h1><p>{{folder}} · {{date}}</p></div>
+  <span class="pill" tabindex="0" data-v="대화 내용 포함" data-m="다른 사람에게 보내기 전에 개인정보를 확인하세요.">{{lock}}대화 내용 포함</span>
+</header>
+<div class="kpi" style="--tiles:{{tiles}}">{{kpi}}</div>
+<section class="card board{{long}}" id="board" data-view="list" data-first="{{first}}">
+  <div class="ch">
+    <h2>녹음 {{count}}개</h2>
+    <ul class="lg">{{legend}}</ul>
+    <div class="tabs"><button type="button" data-to="list" aria-pressed="true">목록</button><button type="button" data-to="table" aria-pressed="false">표</button></div>
+  </div>
+  <div class="cols" style="grid-template-rows:auto repeat({{count}},minmax(62px,auto)) minmax(8px,1fr)">
+    <div class="th" aria-hidden="true"><span></span><span>녹음</span><span>{{todo_head}}</span><span>걸린 시간</span></div>
+{{items}}
+  </div>
+  <div class="tw">{{table}}</div>
+</section>
+<div class="pair">{{times}}</div>
+<div class="meta">{{notes}}</div>
+<div class="paper"><p>다른 사람에게 보내기 전에 개인정보를 확인하세요.</p>{{paper}}</div>
+</main>
+<div id="tip" role="status"></div>
+<script>
+  const $ = (selector) => [...document.querySelectorAll(selector)];
+  const tip = document.getElementById("tip"), board = document.getElementById("board"), items = $(".item");
+  const wide = matchMedia("(min-width: 900px)"), still = matchMedia("(prefers-reduced-motion: reduce)");
+
+  // ---------- 풀이말: data-v 큰 글, data-l "이름:값:색|…", data-m 설명
+  const make = (tag, className, text) => {
+    const e = document.createElement(tag);
+    if (className) e.className = className;
+    if (text) e.textContent = text;
+    return e;
+  };
+  function showTip(target) {
+    const { v, l, m } = target.dataset;
+    tip.replaceChildren(make("b", "", v));
+    for (const part of l ? l.split("|") : []) {
+      const [name, value, color] = part.split(":"), row = make("div");
+      row.append(make("i", color), make("span", "", name), make("b", "", value));
+      tip.append(row);
+    }
+    if (m) tip.append(make("p", "", m));
+    const at = target.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, at.left + at.width / 2 - w / 2)) + "px";
+    tip.style.top = (at.top - h - 8 < 8 ? at.bottom + 8 : at.top - h - 8) + "px";
+    tip.classList.add("on");
+  }
+  const hideTip = () => tip.classList.remove("on");
+  for (const kind of ["pointerover", "focusin"]) document.addEventListener(kind, (e) => {
+    const target = e.target.closest("[data-v]");
+    target && (kind === "focusin" || e.pointerType !== "touch") ? showTip(target) : hideTip();
+  });
+  document.addEventListener("focusout", hideTip);
+  document.addEventListener("scroll", hideTip, true);
+  document.documentElement.addEventListener("pointerleave", hideTip);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
+
+  // ---------- 목록에서 고른 녹음의 상세. 좁은 화면에서는 다시 누르면 접힌다
+  const pick = (i) => items.forEach((item, k) => {
+    item.setAttribute("aria-expanded", k === i);
+    document.getElementById("d" + (k + 1)).classList.toggle("on", k === i);
+  });
+  const picked = () => items.findIndex((item) => item.getAttribute("aria-expanded") === "true");
+  items.forEach((item, i) => {
+    item.onclick = () => { board.classList.add("moved"); pick(!wide.matches && picked() === i ? -1 : i); };
+    item.onkeydown = (e) => {
+      const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1 }[e.key];
+      if (to === undefined || !items[to]) return;
+      e.preventDefault();
+      items[to].focus();
+      if (wide.matches) pick(to);
+    };
+  });
+  function view(name) {
+    board.dataset.view = name;
+    $(".tabs button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.to === name));
+  }
+  $(".tabs button").forEach((b) => { b.onclick = () => view(b.dataset.to); });
+
+  // ---------- 확인할 곳: 누를 때마다 다음 녹음으로
+  const go = document.getElementById("go");
+  let last = -1;
+  if (go) go.onclick = () => {
+    const need = go.dataset.need.split(" ").map((n) => n - 1);
+    last = need.find((i) => i > last) ?? need[0];
+    view("list");
+    pick(last);
+    items[last].focus({ preventScroll: true });
+    (wide.matches && !board.classList.contains("long") ? board : items[last]).scrollIntoView({ block: wide.matches ? "nearest" : "start", behavior: still.matches ? "auto" : "smooth" });
+  };
+  const start = () => { if (wide.matches && picked() < 0) pick(board.dataset.first - 1); };
+  wide.addEventListener("change", start);
+  start();
+</script>
+</body>
+</html>

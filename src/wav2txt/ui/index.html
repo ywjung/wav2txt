@@ -345,7 +345,7 @@
   .summary-text ul { margin: 0; padding: 0; list-style: none; }
   .summary-text li { position: relative; padding-left: 14px; margin-top: 3px; }
   .summary-text li::before { content: ""; position: absolute; left: 2px; top: .72em; width: 4px; height: 4px; border-radius: 50%; background: var(--muted); }
-  /* 남은 약속·할 일: 요약에서 다음에 움직여야 하는 것이라 이 칸만 바탕을 깐다 */
+  /* 상담원·고객이 할 일, 결정과 할 일: 요약에서 다음에 움직여야 하는 것이라 이 칸만 바탕을 깐다 */
   .summary-text .sec.todo { padding: 10px 12px 12px; border-radius: 10px; background: var(--accent-weak); }
   .summary-text .sec.todo h3 { color: var(--text); font-weight: 600; }
   .summary-text .sec.todo li::before { background: var(--accent); }
@@ -2650,7 +2650,7 @@
       else if (item) {
         if (section.lastElementChild?.tagName !== "UL") section.append(el("ul"));
         section.lastElementChild.append(marked("li", end - item[1].length, end));
-        if (item[1].trim() !== "없음") section.classList.toggle("todo", /약속|할 일/.test(section.querySelector("h3")?.textContent));  // 다음에 움직일 것
+        if (item[1].trim() !== "없음") section.classList.toggle("todo", /약속|할 일/.test(section.querySelector("h3")?.textContent));  // 다음에 움직일 것. 전에 남긴 요약에는 [남은 약속]이 있다
       } else if (line.trim()) section.append(marked("p", at, end));
       at = end + 1;
     }

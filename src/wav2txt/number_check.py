@@ -168,6 +168,13 @@ class _Heard:
                 t = t[:-1]
 
 
+def said_numbers(line: str) -> list[tuple[int, int]]:
+    """한 말에서 수를 말한 자리들의 (시작, 끝). '한 번'의 '한'처럼 하나를 뜻하는 말은 뺀다(수보다 말버릇일 때가 훨씬 많다)."""
+    sino = [m.span() for m in _PIECE.finditer(line) if _Heard._is_number(line, m)]
+    native = [m.span() for m in _NATIVE.finditer(line) if m[0] not in ("한", "하나", "첫", "하루")]
+    return sorted(sino + native)
+
+
 def unheard_numbers(summary: str, transcript: str) -> list[tuple[int, int]]:
     """요약에서 대본에 나오지 않은 숫자들의 (시작, 끝) 자리. 화자 이름에 든 숫자는 뺀다."""
     names = [re.sub(r"(?<=\D)(?=\d)", " ?", re.escape(name)) + r"(?!\d)" for name in speaker_names(transcript)]

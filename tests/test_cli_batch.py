@@ -8,7 +8,10 @@ import numpy as np
 import pytest
 
 from wav2txt import cli
-from wav2txt.cli import InputError, plan_jobs
+from wav2txt.cli import REPORT_NAME, InputError, plan_jobs
+from wav2txt.models import Turn, Utterance, Word
+from wav2txt.pipeline import Result
+from wav2txt.report import Report
 
 
 def touch(path: Path) -> Path:
@@ -52,6 +55,20 @@ def test_problems_are_reported_before_converting(tmp_path):
         plan_jobs([touch(tmp_path / "t.txt")], None, True)
 
 
+def result(*rows, warnings=(), sure=0.9, **timings):
+    """1초에 한 줄씩 말한 결과. 줄은 (화자, 말)이나 (화자, 말, 겹쳐 말한 화자)."""
+    lines = [
+        Utterance(who, float(i), i + 1.0, text, (Word(text, float(i), i + 1.0, sure),), tuple(overlap))
+        for i, (who, text, *overlap) in enumerate(rows)
+    ]
+    turns = [] if warnings else [Turn(u.start, u.end, u.speaker) for u in lines]
+    return Result(lines, [w for u in lines for w in u.words], turns, 1.0, timings, list(warnings))
+
+
+def returns(*rows, **more):
+    return lambda self, audio, options, progress=None: result(*rows, **more)
+
+
 class FakePipeline:
     """모델 없이: 'bad'가 들어간 파일은 실패시키고, 나머지는 한 줄짜리 결과를 낸다. 모델은 한 번만 만든다."""
 
@@ -63,7 +80,7 @@ class FakePipeline:
         self.runtime = SimpleNamespace(summary=lambda: "CPU (fp32)")
 
     def run(self, audio, options, progress=None):
-        return SimpleNamespace(txt=f"[00:00:00 - 00:00:01] 화자1: {len(audio)}\n", words=[1], speakers=["화자1"], utterances=[1], timings={}, turns=[1], roles={}, warnings=[])
+        return result(("화자1", str(len(audio))))
 
 
 def fake_load_audio(path):
@@ -118,15 +135,7 @@ def test_input_problem_stops_before_loading_models(tmp_path, fake_models, capsys
 
 
 def test_speaker_names_and_terms(tmp_path, fake_models, monkeypatch):
-    from wav2txt.models import Utterance
-
-    utts = [Utterance("화자1", 0.0, 1.0, "안녕하십니까"), Utterance("화자2", 1.0, 2.0, "네")]
-    monkeypatch.setattr(
-        FakePipeline, "run",
-        lambda self, audio, options, progress=None: SimpleNamespace(
-            txt="원래\n", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}, turns=[1], roles={}, warnings=[]
-        ),
-    )
+    monkeypatch.setattr(FakePipeline, "run", returns(("화자1", "안녕하십니까"), ("화자2", "네")))
     terms = tmp_path / "terms.txt"
     terms.write_text("S2B = 에스투비\n", encoding="utf-8")
     src = touch(tmp_path / "call.wav")
@@ -138,14 +147,10 @@ def test_speaker_names_and_terms(tmp_path, fake_models, monkeypatch):
     assert len(FakePipeline.terms) == 1
 
 
-def call_result(self, audio, options, progress=None):
-    from wav2txt.models import Utterance
-
-    utts = [Utterance("화자1", 0.0, 1.0, "여보세요?"), Utterance("화자2", 1.0, 2.0, "네, 무엇을 도와드릴까요?", overlap=("화자1",))]
-    return SimpleNamespace(
-        txt="[00:00:00 - 00:00:01] 화자1: 여보세요?\n", words=[1], speakers=["화자1", "화자2"], utterances=utts,
-        timings={}, turns=[1], roles={"화자1": "고객", "화자2": "상담원"}, warnings=[],
-    )
+call_result = returns(
+    ("화자1", "여보세요?"), ("화자2", "네, 무엇을 도와드릴까요?", "화자1"),
+    ("화자1", "의자 색이 달라요."), ("화자2", "확인해 드리겠습니다."),
+)
 
 
 def test_call_center_recordings_are_saved_with_roles(tmp_path, fake_models, monkeypatch, capsys):
@@ -155,6 +160,8 @@ def test_call_center_recordings_are_saved_with_roles(tmp_path, fake_models, monk
     assert src.with_suffix(".txt").read_text(encoding="utf-8").splitlines() == [
         "[00:00:00 - 00:00:01] 고객: 여보세요?",
         "[00:00:01 - 00:00:02] 상담원: 네, 무엇을 도와드릴까요? (동시 발화: 고객)",
+        "[00:00:02 - 00:00:03] 고객: 의자 색이 달라요.",
+        "[00:00:03 - 00:00:04] 상담원: 확인해 드리겠습니다.",
     ]
     assert "고객센터 통화로 보여 이름을 바꿔 적습니다: 화자1 → 고객, 화자2 → 상담원" in capsys.readouterr().err
 
@@ -165,7 +172,7 @@ def test_given_names_win_over_roles(tmp_path, fake_models, monkeypatch, capsys, 
     src = touch(tmp_path / "call.wav")
     assert cli.main([str(src), "--speaker-names", names]) == 0
     lines = src.with_suffix(".txt").read_text(encoding="utf-8").splitlines()
-    assert [line.split("] ")[1].split(":")[0] for line in lines] == expected
+    assert [line.split("] ")[1].split(":")[0] for line in lines] == expected * 2
     assert "고객센터 통화" not in capsys.readouterr().err
 
 
@@ -195,15 +202,7 @@ def test_unwritable_output_and_unknown_language_stop_before_loading(tmp_path, fa
 
 
 def test_blank_name_keeps_its_place(tmp_path, fake_models, monkeypatch):
-    from wav2txt.models import Utterance
-
-    utts = [Utterance("화자1", 0.0, 1.0, "안녕하십니까"), Utterance("화자2", 1.0, 2.0, "네")]
-    monkeypatch.setattr(
-        FakePipeline, "run",
-        lambda self, audio, options, progress=None: SimpleNamespace(
-            txt="", words=[1], speakers=["화자1", "화자2"], utterances=utts, timings={}, turns=[1], roles={}, warnings=[]
-        ),
-    )
+    monkeypatch.setattr(FakePipeline, "run", returns(("화자1", "안녕하십니까"), ("화자2", "네")))
     src = touch(tmp_path / "call.wav")
     assert cli.main([str(src), "--speaker-names", ",고객"]) == 0
     assert [l.split("] ")[1] for l in src.with_suffix(".txt").read_text(encoding="utf-8").splitlines()] == [
@@ -212,24 +211,18 @@ def test_blank_name_keeps_its_place(tmp_path, fake_models, monkeypatch):
 
 
 def test_no_speech_is_warned(tmp_path, fake_models, monkeypatch, capsys):
-    monkeypatch.setattr(
-        FakePipeline, "run",
-        lambda self, audio, options, progress=None: SimpleNamespace(txt="", words=[], speakers=[], utterances=[], timings={}, turns=[], roles={}, warnings=[]),
-    )
+    monkeypatch.setattr(FakePipeline, "run", returns())
     assert cli.main([str(touch(tmp_path / "silent.wav"))]) == 0
     err = capsys.readouterr().err
     assert "말소리를 찾지 못해" in err and "시간: 합계 0.0초" in err
 
 
-def test_missing_speakers_are_saved_but_reported(tmp_path, fake_models, monkeypatch, capsys):
-    def run(self, audio, options, progress=None):
-        return SimpleNamespace(
-            txt="[00:00:00 - 00:00:01] 화자 미확인: 네\n", words=[1], speakers=["화자 미확인"], utterances=[1],
-            timings={}, turns=[], roles={}, warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"],
-        )
+without_speakers = returns(("화자 미확인", "네"), warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"])
 
+
+def test_missing_speakers_are_saved_but_reported(tmp_path, fake_models, monkeypatch, capsys):
     a, b = touch(tmp_path / "a.wav"), touch(tmp_path / "b.wav")
-    monkeypatch.setattr(FakePipeline, "run", run)
+    monkeypatch.setattr(FakePipeline, "run", without_speakers)
     assert cli.main([str(a), str(b)]) == 1  # 스크립트에서 부른 쪽이 온전한 대본이 아님을 알 수 있게
     assert "화자 미확인: 네" in a.with_suffix(".txt").read_text(encoding="utf-8")
     err = capsys.readouterr().err
@@ -238,15 +231,9 @@ def test_missing_speakers_are_saved_but_reported(tmp_path, fake_models, monkeypa
 
 
 def test_missing_speakers_do_not_overwrite_an_earlier_transcript(tmp_path, fake_models, monkeypatch, capsys):
-    def run(self, audio, options, progress=None):
-        return SimpleNamespace(
-            txt="[00:00:00 - 00:00:01] 화자 미확인: 네\n", words=[1], speakers=["화자 미확인"], utterances=[1],
-            timings={}, turns=[], roles={}, warnings=["화자 분리에 실패해 화자 구분 없이 저장합니다"],
-        )
-
     wav, earlier = touch(tmp_path / "a.wav"), tmp_path / "a.txt"
     earlier.write_text("[00:00:00 - 00:00:01] 상담원: 네\n", encoding="utf-8")
-    monkeypatch.setattr(FakePipeline, "run", run)
+    monkeypatch.setattr(FakePipeline, "run", without_speakers)
     assert cli.main([str(wav)]) == 1
     assert "상담원" in earlier.read_text(encoding="utf-8")
     saved = tmp_path / "a (화자 구분 없음).txt"
@@ -295,3 +282,73 @@ def test_unreadable_input_folder_is_a_clear_error(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(Path, "iterdir", lambda self: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
     assert cli.main([str(folder)]) == 2
     assert "폴더를 읽을 수 없습니다" in capsys.readouterr().err
+
+
+def test_a_folder_also_gets_a_report(tmp_path, fake_models, capsys):
+    folder, out = tmp_path / "in", tmp_path / "out"
+    touch(folder / "a.wav"), touch(folder / "b.wav")
+    assert cli.main([str(folder), "-o", str(out)]) == 0
+    page = (out / REPORT_NAME).read_text(encoding="utf-8")
+    assert "녹음 2개" in page and 'href="a.txt"' in page and 'href="../in/b.wav"' in page and "CPU (fp32)" in page
+    assert f"보고서 저장: {out / REPORT_NAME}" in capsys.readouterr().err
+
+
+def test_a_report_is_made_when_asked_and_left_out_when_not_wanted(tmp_path, fake_models):
+    one, more = touch(tmp_path / "one" / "a.wav"), touch(tmp_path / "more" / "b.wav").parent
+    assert cli.main([str(one)]) == 0
+    assert not (tmp_path / "one" / REPORT_NAME).exists()  # 한 개를 변환할 때는 대본만
+    assert cli.main([str(one), "--report"]) == 0
+    assert (tmp_path / "one" / REPORT_NAME).is_file()
+    assert cli.main([str(more), "--no-report"]) == 0
+    assert (more / "b.txt").is_file() and not (more / REPORT_NAME).exists()
+
+
+def test_the_report_of_scattered_recordings_is_beside_the_first(tmp_path, fake_models):
+    a, b = touch(tmp_path / "x" / "a.wav"), touch(tmp_path / "y" / "b.wav")
+    assert cli.main([str(a), str(b)]) == 0
+    assert 'href="../y/b.txt"' in (tmp_path / "x" / REPORT_NAME).read_text(encoding="utf-8")
+
+
+def test_the_report_tells_of_failures_and_the_file_really_saved(tmp_path, fake_models, monkeypatch):
+    touch(tmp_path / "a.wav"), touch(tmp_path / "bad.wav")
+    (tmp_path / "a.txt").write_text("앞서 만든 대본", encoding="utf-8")
+    monkeypatch.setattr(FakePipeline, "run", without_speakers)
+    assert cli.main([str(tmp_path)]) == 1
+    page = (tmp_path / REPORT_NAME).read_text(encoding="utf-8")
+    assert "읽을 수 없는 오디오" in page and "화자 분리에 실패해" in page
+    assert "a%20%28%ED%99%94" in page and 'href="a.txt"' not in page  # 'a (화자 구분 없음).txt'
+
+
+def test_a_place_that_cannot_hold_the_report_stops_before_converting(tmp_path, fake_models, capsys):
+    folder = touch(tmp_path / "in" / "a.wav").parent
+    (folder / REPORT_NAME).mkdir()
+    assert cli.main([str(folder)]) == 2
+    single = touch(tmp_path / "b.wav")
+    assert cli.main([str(single), "-o", str(tmp_path / REPORT_NAME), "--report"]) == 2  # 대본과 보고서가 한 파일
+    assert cli.main([str(touch(tmp_path / "c.txt")), "--summary", "--report"]) == 2
+    assert FakePipeline.created == 0
+    err = capsys.readouterr().err
+    assert "쓸 수 없습니다" in err and "겹칩니다" in err and "보고서는 녹음을 변환할 때만" in err
+
+
+def test_a_report_that_cannot_be_saved_keeps_the_transcripts(tmp_path, fake_models, monkeypatch, capsys):
+    folder = touch(tmp_path / "in" / "a.wav").parent
+    monkeypatch.setattr(Report, "write", lambda self: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    assert cli.main([str(folder)]) == 1
+    assert (folder / "a.txt").is_file() and "보고서를 저장하지 못했습니다" in capsys.readouterr().err
+
+
+def test_places_to_check_are_counted_in_the_log(tmp_path, fake_models, monkeypatch, capsys):
+    rows = [("화자1", "삼백이십"), ("화자2", "네")]
+    monkeypatch.setattr(FakePipeline, "run", returns(*rows, sure=0.3))
+    src = touch(tmp_path / "a.wav")
+    assert cli.main([str(src)]) == 0
+    assert "확인할 곳 1곳: 자신 없는 숫자 1 (자리는 --report로 만드는 보고서에 나옵니다)" in capsys.readouterr().err
+    assert cli.main([str(src), "--report"]) == 0
+    assert "자리는" not in capsys.readouterr().err
+    monkeypatch.setattr(FakePipeline, "run", returns(*rows))
+    assert cli.main([str(src)]) == 0
+    assert "확인할 곳" not in capsys.readouterr().err
+    monkeypatch.setattr(FakePipeline, "run", returns(rows[0]))
+    assert cli.main([str(src)]) == 0
+    assert "확인할 곳 1곳: 화자 1명\n" in capsys.readouterr().err  # 들어 볼 자리가 없으면 보고서를 권하지 않는다

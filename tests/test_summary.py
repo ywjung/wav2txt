@@ -9,7 +9,7 @@ import time
 import pytest
 from fake_ollama import LOCAL, SUMMARY
 
-from wav2txt.summary import DEFAULT_MODEL, Summarizer, SummaryCancelled, SummaryError, summary_path
+from wav2txt.summary import DEFAULT_MODEL, Summarizer, SummaryCancelled, SummaryError, read_sections, summary_path
 
 TXT = "[00:00:00 - 00:00:02] 상담원: 언제 받으시겠어요?\n[00:00:02 - 00:01:05] 고객: 금요일이요. (동시 발화: 상담원)\n"
 
@@ -54,7 +54,8 @@ def call(agent="상담원", customer="고객", greeting="안녕하세요. 푸른
 def test_a_call_to_a_service_desk_is_summarized_as_a_call(ollama, transcript, agent, customer):
     Summarizer(ollama.url).summarize(transcript)
     system, user = (m["content"] for m in ollama.chats[0]["messages"])
-    assert [t for t in ("[문의 내용]", "[안내한 내용]", "[남은 약속]") if t in system] == ["[문의 내용]", "[안내한 내용]", "[남은 약속]"]
+    titles = ["[문의 내용]", "[안내한 내용]", "[상담원이 할 일]", "[고객이 할 일]"]  # 회사가 챙길 일이 고객의 일에 묻히지 않게 나눈다
+    assert [line for line in system.splitlines() if line in titles] == titles
     assert "[결정과 할 일]" not in system and "[주요 내용]" not in system
     assert f"상담원은 '{agent}', 고객은 '{customer}'" in user
 
@@ -67,7 +68,7 @@ def test_a_call_to_a_service_desk_is_summarized_as_a_call(ollama, transcript, ag
 def test_other_talks_are_summarized_as_before(ollama, transcript):
     Summarizer(ollama.url).summarize(transcript)
     system, user = (m["content"] for m in ollama.chats[0]["messages"])
-    assert "[주요 내용]" in system and "[결정과 할 일]" in system and "[남은 약속]" not in system
+    assert "[주요 내용]" in system and "[결정과 할 일]" in system and "[상담원이 할 일]" not in system
     assert "상담원은" not in user
 
 
@@ -180,3 +181,19 @@ for host in ("10.0.0.1", "ollama.com"):
 
 def test_summary_file_name(tmp_path):
     assert summary_path(tmp_path / "회의 1.2차.txt") == tmp_path / "회의 1.2차.요약.txt"
+
+
+def test_a_summary_is_read_back_by_its_titles():
+    text = "[문의 내용]\n의자 색이 다르다고 함\n\n[상담원이 할 일]\n- 오늘 안에 전화하기로 함\n• 창고에 알리기로 함\n\n[고객이 할 일]\n- 없음\n"
+    assert read_sections(text) == {"문의 내용": ["의자 색이 다르다고 함"], "상담원이 할 일": ["오늘 안에 전화하기로 함", "창고에 알리기로 함"], "고객이 할 일": []}
+    assert read_sections("형식을 지키지 않은 글") == {}
+
+
+def test_the_model_load_is_told_apart_from_the_writing(ollama):
+    ollama.last = {"done": True, "done_reason": "stop", "load_duration": 3_700_000_000}
+    timings = {}
+    Summarizer(ollama.url).summarize(TXT, timings=timings)
+    assert timings == {"load_summary": 3.7}
+    ollama.last = {"done": True, "done_reason": "stop"}  # 다른 판의 Ollama가 알려 주지 않아도 요약은 된다
+    Summarizer(ollama.url).summarize(TXT, timings=timings)
+    assert timings == {"load_summary": 0.0}
