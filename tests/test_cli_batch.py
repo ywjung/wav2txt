@@ -82,6 +82,9 @@ class FakePipeline:
     def run(self, audio, options, progress=None):
         return result(("화자1", str(len(audio))))
 
+    def transcribe_chunk(self, audio, options):
+        return []
+
 
 def fake_load_audio(path):
     if "bad" in Path(path).name:
@@ -352,3 +355,147 @@ def test_places_to_check_are_counted_in_the_log(tmp_path, fake_models, monkeypat
     monkeypatch.setattr(FakePipeline, "run", returns(rows[0]))
     assert cli.main([str(src)]) == 0
     assert "확인할 곳 1곳: 화자 1명\n" in capsys.readouterr().err  # 들어 볼 자리가 없으면 보고서를 권하지 않는다
+
+
+unsure_number = returns(("화자1", "삼백이십"), ("화자2", "네"), sure=0.3)
+
+
+def test_unsure_places_are_heard_again_for_the_report(tmp_path, fake_models, monkeypatch, capsys):
+    heard = []
+    monkeypatch.setattr(FakePipeline, "run", unsure_number)
+    monkeypatch.setattr(FakePipeline, "transcribe_chunk", lambda self, audio, options: heard.append(len(audio)) or [Word("삼백이", 0.0, 1.0)])
+    src = touch(tmp_path / "a.wav")
+    assert cli.main([str(src)]) == 0
+    assert heard == []  # 보여 줄 보고서가 없으면 시간을 쓰지 않는다
+    assert cli.main([str(src), "--report"]) == 0
+    assert len(heard) == 1
+    page = (tmp_path / REPORT_NAME).read_text(encoding="utf-8")
+    assert "삼백이십" in page and "삼백이<" in page
+    assert "삼백이십" in src.with_suffix(".txt").read_text(encoding="utf-8")  # 대본은 고치지 않는다
+    err = capsys.readouterr().err
+    assert "다르게 들린 숫자 1" in err and "한 번 더 듣기" in err
+
+
+def test_words_heard_again_are_spelled_by_the_terms_too(tmp_path, fake_models, monkeypatch):
+    monkeypatch.setattr(FakePipeline, "run", returns(("화자1", "푸른가구"), ("화자2", "네"), sure=0.3))
+    monkeypatch.setattr(FakePipeline, "transcribe_chunk", lambda self, audio, options: [Word("푸른", 0.0, 0.5), Word("가고", 0.5, 1.0)])
+    terms = tmp_path / "terms.txt"
+    terms.write_text("푸른가구 = 푸른 가고\n", encoding="utf-8")
+    assert cli.main([str(touch(tmp_path / "a.wav")), "--report", "--terms", str(terms)]) == 0
+    assert "다르게 들린" not in (tmp_path / REPORT_NAME).read_text(encoding="utf-8")
+
+
+def test_failing_to_hear_again_keeps_the_transcript_and_the_report(tmp_path, fake_models, monkeypatch, capsys):
+    monkeypatch.setattr(FakePipeline, "run", unsure_number)
+    monkeypatch.setattr(FakePipeline, "transcribe_chunk", lambda *a: (_ for _ in ()).throw(RuntimeError("out of memory")))
+    folder = touch(tmp_path / "in" / "a.wav").parent
+    assert cli.main([str(folder)]) == 0
+    assert (folder / "a.txt").is_file() and "자신 없는 숫자" in (folder / REPORT_NAME).read_text(encoding="utf-8")
+    assert "한 번 더 듣지 못했습니다" in capsys.readouterr().err
+
+
+class Runs:
+    """녹음마다 정해 둔 일을 차례로 하는 가짜 변환. 문제(예외)면 올리고, 부를 것이면 부른 뒤 평소처럼 변환한다."""
+
+    def __init__(self, monkeypatch, *steps):
+        self.steps, self.count = list(steps), 0
+        monkeypatch.setattr(FakePipeline, "run", lambda pipeline, audio, options, progress=None: self.next())
+
+    def next(self):
+        step = self.steps[self.count] if self.count < len(self.steps) else None
+        self.count += 1
+        if isinstance(step, BaseException):
+            raise step
+        if step is not None:
+            step()
+        return result(("화자1", f"{self.count}번째 삼백이십"), ("화자2", "네"), sure=0.3)
+
+
+def three(tmp_path):
+    return [touch(tmp_path / f"{name}.wav") for name in "abc"][0].parent
+
+
+def page_in(folder):
+    return (folder / REPORT_NAME).read_text(encoding="utf-8")
+
+
+def test_the_report_is_saved_after_every_recording(tmp_path, fake_models, monkeypatch):
+    seen = []
+    Runs(monkeypatch, None, lambda: seen.append(page_in(tmp_path)))
+    assert cli.main([str(three(tmp_path))]) == 0
+    assert "3개 가운데 1개까지" in seen[0] and 'href="a.txt"' in seen[0]
+    assert "가운데" not in page_in(tmp_path) and 'href="c.txt"' in page_in(tmp_path)
+
+
+def test_stopping_keeps_what_is_done_and_tells_how_to_go_on(tmp_path, fake_models, monkeypatch, capsys):
+    Runs(monkeypatch, None, KeyboardInterrupt())
+    assert cli.main([str(three(tmp_path))]) == 130
+    assert (tmp_path / "a.txt").is_file() and "3개 가운데 1개까지" in page_in(tmp_path)
+    err = capsys.readouterr().err
+    assert "멈췄습니다" in err and "3개 가운데 1개" in err and "--resume" in err
+
+
+def test_going_on_converts_only_the_rest_and_keeps_the_places_to_check(tmp_path, fake_models, monkeypatch, capsys):
+    Runs(monkeypatch, None, KeyboardInterrupt())
+    cli.main([str(three(tmp_path))])
+    rest = Runs(monkeypatch)
+    assert cli.main([str(tmp_path), "--resume"]) == 0
+    assert rest.count == 2
+    page = page_in(tmp_path)
+    assert "3 / 3개" in page.replace("<small>", "").replace("</strong>", "") and page.count('data-v="다르게 들린 숫자"') == 3
+    assert "이미 끝난 녹음 1개는 건너뜁니다" in capsys.readouterr().err
+
+
+def test_stopping_again_does_not_lose_recordings_that_come_later(tmp_path, fake_models, monkeypatch):
+    three(tmp_path)
+    (tmp_path / "c.txt").write_text("[00:00:00 - 00:00:01] 화자1: 전에 변환함\n", encoding="utf-8")
+    Runs(monkeypatch, KeyboardInterrupt())
+    assert cli.main([str(tmp_path), "--resume"]) == 130
+    assert 'href="c.txt"' in page_in(tmp_path)
+
+
+def test_nothing_left_to_do_loads_no_models(tmp_path, fake_models, monkeypatch, capsys):
+    cli.main([str(three(tmp_path))])
+    FakePipeline.created, before = 0, page_in(tmp_path)
+    assert cli.main([str(tmp_path), "--resume"]) == 0
+    assert FakePipeline.created == 0 and page_in(tmp_path) == before
+    assert "모두 끝나" in capsys.readouterr().err
+
+
+def test_going_on_after_converting_everything_anew_does_not_stop_at_old_transcripts(tmp_path, fake_models, monkeypatch):
+    # 모두 다시 변환하다 멈추면 b, c에는 전에 만든 대본이 있다. 대본이 있다고 끝난 것으로 보면 옛 대본이 섞인다
+    cli.main([str(three(tmp_path))])
+    Runs(monkeypatch, None, KeyboardInterrupt())
+    cli.main([str(tmp_path)])
+    rest = Runs(monkeypatch)
+    assert cli.main([str(tmp_path), "--resume"]) == 0
+    assert rest.count == 2
+
+
+def test_failures_and_missing_speakers_are_tried_again(tmp_path, fake_models, monkeypatch):
+    three(tmp_path)
+    (tmp_path / "a.txt").write_text("[00:00:00 - 00:00:01] 화자 미확인: 네\n", encoding="utf-8")
+    Runs(monkeypatch, None, ValueError("읽을 수 없음"))
+    assert cli.main([str(tmp_path), "--resume"]) == 1
+    rest = Runs(monkeypatch)
+    assert cli.main([str(tmp_path), "--resume"]) == 0
+    assert rest.count == 1 and (tmp_path / "b.txt").is_file()
+
+
+def test_going_on_works_without_a_report(tmp_path, fake_models, monkeypatch):
+    three(tmp_path)
+    (tmp_path / "a.txt").write_text("[00:00:00 - 00:00:01] 화자1: 네\n", encoding="utf-8")
+    rest = Runs(monkeypatch)
+    assert cli.main([str(tmp_path), "--resume", "--no-report"]) == 0
+    assert rest.count == 2 and not (tmp_path / REPORT_NAME).exists()
+
+
+def test_a_file_cut_off_while_saving_does_not_replace_the_old_one(tmp_path, monkeypatch):
+    from wav2txt.files import write_whole
+
+    path = tmp_path / "대본.txt"
+    write_whole(path, "처음")
+    monkeypatch.setattr("os.replace", lambda *a: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(OSError):
+        write_whole(path, "다음")
+    assert path.read_text(encoding="utf-8") == "처음" and [f.name for f in tmp_path.iterdir()] == ["대본.txt"]

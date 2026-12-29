@@ -42,7 +42,10 @@ def recording(folder, name="의자 문의", result=None, summary=SUMMARY, **more
         if text:
             path.write_text(text, encoding="utf-8")
     more = {"took": 10.0, "summary_took": 6.0 if summary else 0.0} | more
-    return Recording(source, transcript, result, lines, summary, transcript.with_suffix(".요약.txt") if summary else None, **more)
+    made = Recording.converted(source, transcript, result, lines, **more)
+    if summary:
+        made.add_summary(summary, transcript.with_suffix(".요약.txt"), render_txt(lines))
+    return made
 
 
 def report(folder, *recordings, **more):
@@ -111,7 +114,7 @@ def test_unsure_words_and_overlaps_are_listed_without_asking_for_a_check(tmp_pat
     result.utterances[2] = Utterance(**{**vars(result.utterances[2]), "overlap": ("화자2",)})
     made = report(tmp_path, recording(tmp_path, result=result))
     page = text_of(made.html())
-    assert made.places == 0 and "자신 없는 단어 1" in page and "색이" in page and "말이 겹친 곳 1" in page
+    assert made.places == 0 and "자신 없는 말 1" in page and "색이" in page and "말이 겹친 곳 1" in page
 
 
 def test_text_from_recordings_is_never_read_as_markup(tmp_path):
@@ -164,3 +167,78 @@ def test_a_file_name_that_is_not_utf8_does_not_stop_the_report(tmp_path):
     made = Report(tmp_path / "변환 보고서.html", [Recording(tmp_path / f"{name}.wav", error=f"{name}을 읽지 못함", took=0.1)], 1.0)
     made.write()
     assert "%C8%B8%C0%C7.wav" in made.path.read_text(encoding="utf-8")  # 링크는 디스크의 이름 그대로
+
+
+def test_both_hearings_are_shown_side_by_side(tmp_path):
+    result = converted(unsure=("3개를", "색이", "확인해"), transcribe=4.0, diarize=5.0, again=1.5)
+    result.second = {11.0: "4개를", 13.0: ""}  # '확인해'는 두 번 같게 들렸다
+    made = report(tmp_path, recording(tmp_path, result=result))
+    page = made.html()
+    assert made.places == 2
+    assert "0:11 3개를 또는 4개를" in text_of(page) and "0:13 색이 또는 말 없음" in text_of(page)
+    assert "의자 3개를 샀는데 색이 달라요." in page  # 앞뒤에 이어진 말은 풀이말에
+    assert "자신 없는 말 1" in text_of(page)
+    assert "받아쓰기 5.5 초" in text_of(page) and "다시 듣기 1.5초 포함" in text_of(page)
+
+
+def test_a_long_piece_of_speech_without_words_is_cut_short(tmp_path):
+    result = converted()
+    result.turns.append(Turn(100, 130, "화자2"))
+    result.second = {100: "여보세요 " * 30}
+    page = text_of(report(tmp_path, recording(tmp_path, result=result)).html())
+    assert "여보세요 여보세요" in page and "여보세요 " * 12 not in page
+
+
+def test_a_saved_report_gives_its_recordings_back(tmp_path):
+    result = converted(unsure=("3개를", "색이"), load_asr=2.0, transcribe=4.0, diarize=5.0)
+    result.second = {11.0: "</script>4개를"}
+    result.utterances[2] = Utterance(**{**vars(result.utterances[2]), "overlap": ("화자2",)})
+    made = report(
+        tmp_path, recording(tmp_path, "의자 #1", result=result), recording(tmp_path, "요약 없음", summary="", summary_error="Ollama 오류"),
+        Recording(tmp_path / "녹음" / "깨진 파일.wav", error="읽을 수 없음", took=0.1), planned=5,
+    )
+    made.write()
+    saved = Report.saved(made.path)
+    assert saved.unfinished and saved.recordings == made.recordings
+    assert [r.checks for r in saved.recordings] == [r.checks for r in made.recordings]
+
+
+def test_a_moved_folder_still_gives_its_recordings_back(tmp_path):
+    here = tmp_path / "여기"
+    here.mkdir()
+    made = report(here, recording(here))
+    made.write()
+    there = here.rename(tmp_path / "저기")
+    [again] = Report.saved(there / "대본" / made.path.name).recordings
+    assert again.source.resolve() == (there / "녹음" / "의자 문의.wav").resolve() and again.summary == SUMMARY
+
+
+@pytest.mark.parametrize("text", ["", "<html>앞선 판의 보고서</html>", '<script type="application/json" id="saved">{"version": 1, "recordings": [{}]}</script>',
+                                  '<script type="application/json" id="saved">{</script>'])
+def test_a_report_without_usable_data_is_as_good_as_none(tmp_path, text):
+    path = tmp_path / "변환 보고서.html"
+    assert Report.saved(path) is None
+    path.write_text(text, encoding="utf-8")
+    assert Report.saved(path) is None
+
+
+def test_an_unfinished_report_says_how_far_it_got(tmp_path):
+    page = text_of(report(tmp_path, recording(tmp_path), planned=3).html())
+    assert "3개 가운데 1개까지" in page and "1 / 3개" in page
+    assert "가운데" not in text_of(report(tmp_path, recording(tmp_path), planned=1).html())
+
+
+def test_a_transcript_made_earlier_is_listed_without_guessing(tmp_path):
+    kept = recording(tmp_path)
+    earlier = Recording.from_transcript(kept.source, kept.transcript)
+    made = report(tmp_path, earlier, recording(tmp_path, "책상 문의"))
+    page = text_of(made.html())
+    assert (earlier.lines, earlier.speakers, earlier.places) == (4, 2, 0)
+    assert "전에 만든 대본" in page and "2 / 2개" in page
+    assert "음성 5분" in page and "음성 10분" not in page  # 길이를 모르는 녹음은 속도에 넣지 않는다
+
+
+def test_models_loaded_in_two_runs_are_counted_twice(tmp_path):
+    rows = [recording(tmp_path, name, converted(load_asr=2.0, transcribe=4.0, diarize=5.0), took=12.0) for name in ("가", "나")]
+    page = text_of(report(tmp_path, *rows).html())
+    assert "받아쓰기 · 화자 분리 4초 2번" in re.sub(r"(\d) 초", r"\1초", page)

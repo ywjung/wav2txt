@@ -76,6 +76,41 @@ def test_summaries_and_their_model_load_are_in_the_report(tmp_path, summary_env)
     assert "요약 실패" in page and "out of memory" in page and "납품은 금요일" not in page
 
 
+def test_going_on_makes_only_the_summary_that_is_missing(tmp_path, summary_env, monkeypatch, capsys):
+    folder = touch(tmp_path / "a.wav").parent
+    touch(folder / "b.wav")
+    monkeypatch.setattr(FakePipeline, "run", returns(("화자1", "의자 세 개요"), ("화자2", "네"), sure=0.3))
+    summary_env.refusal = (500, "out of memory")
+    assert cli.main([str(folder), "--summary"]) == 1
+    summary_env.refusal, asked = None, len(summary_env.chats)
+    monkeypatch.setattr(FakePipeline, "run", lambda *a, **k: pytest.fail("다시 받아썼다"))
+    (folder / "b.txt").write_text((folder / "b.txt").read_text(encoding="utf-8").replace("의자", "책상"), encoding="utf-8")  # 사람이 고친 대본
+    assert cli.main([str(folder), "--summary", "--resume"]) == 0
+    assert len(summary_env.chats) == asked + 2 and "책상" in summary_env.chats[-1]["messages"][-1]["content"]
+    page = (folder / REPORT_NAME).read_text(encoding="utf-8")
+    assert "요약 실패" not in page and page.count("납품은 금요일") >= 2 and "다르게 들린" in page
+    assert cli.main([str(folder), "--summary", "--resume"]) == 0
+    assert len(summary_env.chats) == asked + 2
+
+
+def test_a_recording_stopped_before_its_summary_is_not_counted_as_done(tmp_path, summary_env, monkeypatch, capsys):
+    folder = touch(tmp_path / "a.wav").parent
+    touch(folder / "b.wav")
+    monkeypatch.setattr(cli, "write_summary", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    assert cli.main([str(folder), "--summary"]) == 130
+    assert "2개 가운데 0개를 마쳤습니다" in capsys.readouterr().err
+    monkeypatch.undo()
+
+
+def test_going_on_with_transcripts_summarizes_only_the_rest(tmp_path, summary_env):
+    a, b = transcript(tmp_path / "a.txt"), transcript(tmp_path / "b.txt")
+    (tmp_path / "a.요약.txt").write_text("전에 만든 요약", encoding="utf-8")
+    assert cli.main([str(a), str(b), "--summary", "--resume"]) == 0
+    assert len(summary_env.chats) == 1 and (tmp_path / "a.요약.txt").read_text(encoding="utf-8") == "전에 만든 요약"
+    assert cli.main([str(a), str(b), "--summary", "--resume"]) == 0
+    assert len(summary_env.chats) == 1
+
+
 def transcript(path, text="[00:00:00 - 00:00:01] 고객: 금요일이요\n", encoding="utf-8"):
     path.write_text(text, encoding=encoding)
     return path

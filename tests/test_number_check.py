@@ -2,7 +2,7 @@
 
 import pytest
 
-from wav2txt.number_check import unheard_numbers
+from wav2txt.number_check import same_numbers, unheard_numbers
 
 
 def flagged(said, summary):
@@ -73,3 +73,42 @@ def test_speaker_names_are_not_numbers():
     transcript = "[00:00:00 - 00:00:02] 화자1: 안녕하세요\n[00:00:02 - 00:00:04] 상담2팀: 네 (동시 발화: 화자3)\n"
     assert unheard_numbers("화자1이 묻고 상담2팀이 답함. 화자 3도 들음", transcript) == []
     assert unheard_numbers("화자4가 답함", transcript) == [(2, 3)]  # 대본에 없는 화자
+
+
+def heard_twice(first, second):
+    """'[…]' 안이 견줄 말이다. 나머지는 앞뒤에 이어진 말이라 수를 읽을 때만 본다."""
+    def cut(text):
+        a, b = text.index("["), text.index("]") - 1
+        return text.replace("[", "").replace("]", ""), a, b
+
+    return same_numbers(*cut(first), *cut(second))
+
+
+@pytest.mark.parametrize("first, second", [
+    ("의자 [3개를] 샀어요", "의자 [세 개를] 샀어요"),
+    ("의자 [세] 개를 샀어요", "의자 [3개를] 샀어요"),
+    ("의자 [스무] 개요", "[20개요]"),
+    ("번호는 [공일공 1234 5678이고요]", "번호는 [010-1234-5678이고요]"),
+    ("번호는 [공일공] 1234 5678이고요", "번호는 [01012345678이고요]"),
+    ("모두 [백 이십만] 원이요", "모두 [120만 원이요]"),
+    ("모두 [120만] 원이요", "모두 [백 이십만 원이요]"),
+    ("[3월 2일에] 샀어요", "[삼월 2일에] 샀어요"),
+    ("[7층이고요.]", "[칠 층이고요]"),
+    ("저희 [3사는] 함께", "저희 [삼사는] 함께"),  # 읽을 수 없는 꼴이어도 적힌 숫자가 같다
+])
+def test_one_number_written_two_ways_is_the_same(first, second):
+    assert heard_twice(first, second)
+
+
+@pytest.mark.parametrize("first, second", [
+    ("의자 [3개를] 샀어요", "의자 [23개를] 샀어요"),
+    ("의자 [스무] 개요", "의자 [스물두] 개요"),
+    ("[3월 2일에] 샀어요", "[3월 4일에] 샀어요"),
+    ("[3월] 4일에 샀어요", "[4월] 3일에 샀어요"),  # 옆에 있는 3은 견줄 말이 아니다
+    ("모두 [이백] 원이요", "모두 [이백만] 원이요"),
+    ("번호는 [1234에] 5678이요", "번호는 [1284에] 5678이요"),
+    ("의자 [세] 개를 샀어요", "의자를 [새로] 샀어요"),
+    ("[7층이고요.]", "[]"),
+])
+def test_another_number_is_not_the_same(first, second):
+    assert not heard_twice(first, second)

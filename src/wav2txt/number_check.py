@@ -181,3 +181,27 @@ def unheard_numbers(summary: str, transcript: str) -> list[tuple[int, int]]:
     hidden = re.sub("|".join(names), lambda m: "·" * len(m[0]), summary) if names else summary
     heard = _Heard(transcript)
     return [m.span() for m in _WRITTEN.finditer(hidden) if not heard.has(m[0])]
+
+
+def same_numbers(line: str, start: int, end: int, other: str, other_start: int, other_end: int) -> bool:
+    """line[start:end]에서 말한 수가 모두 other[other_start:other_end]에도 나오는가. '3개'와 '세 개', '공일공'과 '010'은 같다.
+
+    자리 밖의 글은 '세 개'의 '개'처럼 수인지 가리는 데만 쓰고, 거기 있는 수는 견주지 않는다.
+    """
+    def alone(text: str, a: int, b: int) -> str:
+        for x, y in said_numbers(text):
+            if y <= a or b <= x:
+                text = text[:x] + "·" * (y - x) + text[y:]
+        return text
+
+    def match(a: int, b: int) -> bool:
+        digits = _digits(line[a:b])  # '삼사', '3사'처럼 값을 읽을 수 없는 꼴도 글자로 견준다
+        if digits in written or _Heard(alone(line, a, b)).values & heard.values:
+            return True
+        return digits.isdecimal() and any(digits == said or (len(digits) >= 3 and len(said) >= 7 and digits in said) for said in heard.spelled)
+
+    heard = _Heard(alone(other, other_start, other_end))
+    written = re.findall(rf"[0-9{_UNITS}]+", _digits(other[other_start:other_end]))
+    spans = [(a, b) for a, b in said_numbers(line) if a < end and start < b]
+    joined = _value("".join(line[a:b] for a, b in spans))  # '백 이십만'처럼 띄어 쓴 한 수
+    return bool(spans) and ((len(spans) > 1 and joined in heard.values) or all(match(a, b) for a, b in spans))

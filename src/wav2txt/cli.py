@@ -12,10 +12,14 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from wav2txt.files import write_whole
 from wav2txt.offline import ModelsNotFoundError, block_network, find_models, resolve_model_dir
 from wav2txt.summary import SUMMARY_SUFFIX, Summarizer, SummaryError, add_summary_options, summary_path
 
+if TYPE_CHECKING:
+    from wav2txt.report import Recording
 
 REPORT_NAME = "변환 보고서.html"
 COMMIT_FILE = Path(__file__).with_name("_commit")  # 번들을 만들 때만 넣는다 (scripts/prepare_bundle.py)
@@ -62,6 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--summary", action="store_true", help="이 컴퓨터의 Ollama 모델로 대본을 요약해 TXT 옆에 '이름.요약.txt'로 저장한다",
     )
     add_summary_options(p)
+    p.add_argument(
+        "--resume", action="store_true",
+        help="도중에 멈춘 변환을 이어서 한다. 이미 끝난 녹음은 건너뛰고, 대본만 있으면 요약만 만든다",
+    )
     p.add_argument(
         "--report", action=argparse.BooleanOptionalAction,
         help=f"확인할 곳·할 일·걸린 시간을 모은 '{REPORT_NAME}'을 TXT와 같은 폴더에 만든다 (기본: 폴더나 여러 파일을 변환할 때만)",
@@ -185,6 +193,7 @@ def timing_summary(timings: dict[str, float], total: float) -> str:
         ("모델 불러오기", timings.get("load_asr", 0.0) + timings.get("load_diarization", 0.0)),
         ("받아쓰기(TXT 변환)", timings.get("transcribe")),
         ("화자 분리", timings.get("diarize")),
+        ("한 번 더 듣기", timings.get("again")),
     ]
     return " · ".join([*(f"{name} {value:.1f}초" for name, value in parts if value), f"합계 {total:.1f}초"])
 
@@ -209,7 +218,7 @@ def write_summary(
     started = time.perf_counter()
     log(f"{prefix}요약({summarizer.model}) 만드는 중 · 대본 {len(transcript):,}자...")
     summary = summarizer.summarize(transcript, timings=timings)
-    dst.write_text(summary + "\n", encoding="utf-8")
+    write_whole(dst, summary + "\n")
     log(f"{prefix}요약 저장: {dst} · {time.perf_counter() - started:.1f}초")
     return summary
 
@@ -227,6 +236,26 @@ def summarize_transcripts(jobs: list[tuple[Path, Path]], summarizer: Summarizer)
     if len(jobs) > 1:
         log(f"완료: 요약 {len(jobs) - failed}개 · 실패 {failed}개")
     return 1 if failed else 0
+
+
+def finished_recordings(jobs: list[tuple[Path, Path]], report: Path | None) -> dict[int, Recording]:
+    """이미 변환한 녹음들. {jobs에서의 번호: 보고서에 적을 것}. 실패했거나 화자를 가리지 못한 녹음은 다시 변환하게 뺀다."""
+    from wav2txt.pipeline import UNKNOWN_SPEAKER
+    from wav2txt.render import speaker_names
+    from wav2txt.report import Recording, Report
+
+    before = Report.saved(report) if report else None
+    kept = {_disk_name(r.source): r for r in before.recordings} if before else {}
+    finished = {}
+    for i, (src, dst) in enumerate(jobs, 1):
+        record = kept.get(_disk_name(src))
+        if not dst.is_file() or (record and (record.error or _disk_name(record.transcript) != _disk_name(dst))):
+            continue
+        if record is None and before and before.unfinished:  # 모두 다시 변환하다 멈췄다. 있는 대본은 그 전에 만든 것이다
+            continue
+        if UNKNOWN_SPEAKER not in speaker_names(dst.read_text(encoding="utf-8-sig", errors="replace")):
+            finished[i] = record or Recording.from_transcript(src, dst)
+    return finished
 
 
 def doctor(args: argparse.Namespace, out=print) -> int:
@@ -345,6 +374,25 @@ def main(argv: list[str] | None = None) -> int:
         log(str(err))
         return 2
 
+    total = len(jobs)
+    made: dict[int, Recording] = {}  # 보고서에 적을 녹음들. {jobs에서의 번호: 녹음}
+
+    def complete(recording: Recording) -> bool:
+        """더 할 일이 없는가. 말이 없는 녹음은 요약을 만들지 않으므로 대본만 있으면 된다."""
+        return not recording.error and not (want_summary and recording.lines and not recording.summary)
+
+    left = list(enumerate(jobs, 1))
+    if args.resume and texts:
+        left = [(i, job) for i, job in left if not job[1].exists()]
+    elif args.resume:
+        made = finished_recordings(jobs, reports[0][1] if reports else None)
+        left = [(i, job) for i, job in left if i not in made or not complete(made[i])]
+    if len(left) < total:
+        log(f"이미 끝난 {'요약' if texts else '녹음'} {total - len(left)}개는 건너뜁니다")
+    if not left:
+        log("모두 끝나 있어 할 일이 없습니다 (처음부터 다시 하려면 --resume을 빼세요)")
+        return 0
+
     summarizer = None
     if want_summary:  # 긴 변환이 끝난 뒤에야 요약할 수 없다고 알게 되지 않도록 먼저 확인한다
         try:
@@ -354,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
             log(str(err))
             return 2
     if texts:
-        return summarize_transcripts(jobs, summarizer)
+        return summarize_transcripts([job for _, job in left], summarizer)
 
     from wav2txt.pipeline import Options  # torch 등 무거운 라이브러리는 불러오지 않는다
 
@@ -396,97 +444,133 @@ def main(argv: list[str] | None = None) -> int:
     from wav2txt.pipeline import Wav2TxtPipeline
     from wav2txt.render import name_speakers, render_txt, replace_names
     from wav2txt.report import Recording, Report
+    from wav2txt.second_hearing import hear_again
 
     started = time.perf_counter()
+    earlier = sum(r.took + r.summary_took for r in made.values())  # 전에 끝난 녹음에 걸린 시간
     pipeline = Wav2TxtPipeline(paths, device=args.device, terms=terms)
     try:
         runtime = pipeline.runtime
     except RuntimeError as err:
         log(str(err))
         return 2
-    total = len(jobs)
     log(
         f"장치 {runtime.summary()}"
         + (f" · 용어 사전 {len(terms)}개 ({terms.source})" if terms else "")
         + (f" · 파일 {total}개" if total > 1 else "")
     )
 
-    recordings: list[Recording] = []
+    notes = [(f"장치 {runtime.summary()}", "변환과 요약을 모두 이 컴퓨터 안에서 했습니다.")]
+    if summarizer is not None:
+        notes.append((f"요약 {summarizer.model}", "요약은 모델이 쓴 글이라 숫자와 약속은 대본에서 확인하세요."))
+    if terms:
+        notes.append((f"용어 사전 {len(terms)}개", "받아쓴 뒤 틀린 표기를 바로잡는 데 썼습니다."))
+    notes.append(("정확도 미측정", "받아쓰기가 얼마나 정확한지는 재지 않았습니다. 확인할 곳이 틀린 곳을 모두 짚지는 못합니다."))
+    unreported = ""
+
+    def save_report() -> None:
+        """녹음이 하나 끝날 때마다 부른다. 도중에 멈춰도 끝난 녹음까지는 보고서에 남는다."""
+        nonlocal unreported
+        for _, path in reports:
+            try:
+                Report(path, [made[i] for i in sorted(made)], earlier + time.perf_counter() - started, notes, planned=total).write()
+            except OSError as err:  # 대본은 이미 저장했다
+                if not unreported:
+                    log(f"보고서를 저장하지 못했습니다: {path} - {err}")
+                unreported = str(err)
+            else:
+                unreported = ""
+
+    def listen(clip) -> list:
+        words = pipeline.transcribe_chunk(clip, options)
+        return terms.apply_words(words) if terms else words
+
     failed: list[tuple[Path, str]] = []
     partial: list[Path] = []  # 화자 분리만 실패해 화자 구분 없이 저장한 파일
     unsummarized: list[tuple[Path, str]] = []  # 대본은 저장했지만 요약하지 못한 파일
-    for i, (src, dst) in enumerate(jobs, 1):
-        prefix = f"[{i}/{total}] " if total > 1 else ""
-        file_started = time.perf_counter()
-        try:
-            audio = load_audio(src)
-            log(f"{prefix}{src.name} · 오디오 {len(audio) / 16000:.1f}초")
-            result = pipeline.run(audio, options, progress=ProgressLog(write=lambda m, p=prefix: log(p + m)))
-            if result.warnings and dst.exists():  # 전에 화자까지 붙여 둔 대본을 온전하지 않은 대본으로 덮어쓰지 않는다
-                dst = dst.with_name(f"{dst.stem} (화자 구분 없음){dst.suffix}")
-            roles = {} if names else result.roles  # 이름을 정해 주었으면 그대로 따른다
-            lines = name_speakers(result.utterances, names) if names else replace_names(result.utterances, roles)
-            transcript = render_txt(lines)
-            dst.write_text(transcript, encoding="utf-8")
-        except Exception as err:  # 한 파일이 실패해도 나머지는 계속 변환한다
-            failed.append((src, str(err) or type(err).__name__))
-            recordings.append(Recording(src, error=failed[-1][1], took=time.perf_counter() - file_started))
-            log(f"{prefix}실패: {src} - {failed[-1][1]}")
-            continue
-        recording = Recording(src, dst, result, lines, took=time.perf_counter() - file_started, one_speaker_expected=args.num_speakers == 1)
-        recordings.append(recording)
-        speakers = "화자 구분 없음" if result.warnings else f"화자 {len(result.speakers)}명"
-        log(f"{prefix}단어 {len(result.words)}개 · {speakers} · 발화 {len(result.utterances)}줄")
-        if roles:
-            changes = ", ".join(f"{who} → {roles[who]}" for who in result.speakers if who in roles)
-            log(f"{prefix}고객센터 통화로 보여 이름을 바꿔 적습니다: {changes} (그대로 두려면 --speaker-names 화자1,화자2)")
-        if result.warnings:
-            partial.append(src)
-        for warning in result.warnings:
-            log(f"{prefix}주의: {warning}")
-        if not result.words:
-            log(f"{prefix}주의: 말소리를 찾지 못해 빈 TXT를 저장합니다 (녹음이 비었거나 잘못된 파일인지 확인하세요)")
-        log(f"{prefix}시간: " + timing_summary(result.timings, recording.took))
-        log(f"{prefix}저장: {dst}")
-        if summarizer is not None and not result.words:
-            log(f"{prefix}요약할 말이 없어 요약은 만들지 않습니다")
-        elif summarizer is not None:
-            timings: dict[str, float] = {}
-            summary_started = time.perf_counter()
-            try:
-                recording.summary = write_summary(summarizer, transcript, summary_path(dst), prefix, timings)
-                recording.summary_path = summary_path(dst)
-            except (SummaryError, OSError) as err:
-                recording.summary_error = str(err)
-                unsummarized.append((src, str(err)))
-                log(f"{prefix}요약 실패: {err}")
-            recording.summary_took = time.perf_counter() - summary_started
-            recording.summary_load = timings.get("load_summary", 0.0)
-        if recording.checks:
-            kinds = " · ".join(f"{check.title} {len(check.places)}" if check.places else check.title for check in recording.checks)
-            hidden = not reports and any(check.places for check in recording.checks)
-            where = " (자리는 --report로 만드는 보고서에 나옵니다)" if hidden else ""
-            log(f"{prefix}확인할 곳 {recording.places}곳: {kinds}{where}")
+    stopped = False
+    try:
+        for i, (src, dst) in left:
+            prefix = f"[{i}/{total}] " if total > 1 else ""
+            recording = made.get(i)
+            if recording is not None:  # 대본은 있고 요약만 없다
+                transcript = dst.read_text(encoding="utf-8-sig", errors="replace")
+            else:
+                file_started = time.perf_counter()
+                progress = ProgressLog(write=lambda m, p=prefix: log(p + m))
+                try:
+                    audio = load_audio(src)
+                    log(f"{prefix}{src.name} · 오디오 {len(audio) / 16000:.1f}초")
+                    result = pipeline.run(audio, options, progress=progress)
+                    if result.warnings and dst.exists():  # 전에 화자까지 붙여 둔 대본을 온전하지 않은 대본으로 덮어쓰지 않는다
+                        dst = dst.with_name(f"{dst.stem} (화자 구분 없음){dst.suffix}")
+                    roles = {} if names else result.roles  # 이름을 정해 주었으면 그대로 따른다
+                    lines = name_speakers(result.utterances, names) if names else replace_names(result.utterances, roles)
+                    transcript = render_txt(lines)
+                    write_whole(dst, transcript)
+                except Exception as err:  # 한 파일이 실패해도 나머지는 계속 변환한다
+                    failed.append((src, str(err) or type(err).__name__))
+                    made[i] = Recording(src, error=failed[-1][1], took=time.perf_counter() - file_started)
+                    log(f"{prefix}실패: {src} - {failed[-1][1]}")
+                    save_report()
+                    continue
+                if reports:  # 다르게 들린 말은 보고서에만 나온다
+                    progress("자신 없는 곳을 한 번 더 듣는 중")
+                    again_started = time.perf_counter()
+                    try:
+                        result.second = hear_again(listen, audio, result)
+                    except Exception as err:  # noqa: BLE001  대본은 이미 저장했다
+                        log(f"{prefix}자신 없는 곳을 한 번 더 듣지 못했습니다. 대본에는 지장이 없습니다: {err}")
+                    result.timings["again"] = time.perf_counter() - again_started
+                recording = made[i] = Recording.converted(
+                    src, dst, result, lines, args.num_speakers == 1, took=time.perf_counter() - file_started,
+                )
+                speakers = "화자 구분 없음" if result.warnings else f"화자 {len(result.speakers)}명"
+                log(f"{prefix}단어 {len(result.words)}개 · {speakers} · 발화 {len(result.utterances)}줄")
+                if roles:
+                    changes = ", ".join(f"{who} → {roles[who]}" for who in result.speakers if who in roles)
+                    log(f"{prefix}고객센터 통화로 보여 이름을 바꿔 적습니다: {changes} (그대로 두려면 --speaker-names 화자1,화자2)")
+                if result.warnings:
+                    partial.append(src)
+                for warning in result.warnings:
+                    log(f"{prefix}주의: {warning}")
+                if not result.words:
+                    log(f"{prefix}주의: 말소리를 찾지 못해 빈 TXT를 저장합니다 (녹음이 비었거나 잘못된 파일인지 확인하세요)")
+                log(f"{prefix}시간: " + timing_summary(result.timings, recording.took))
+                log(f"{prefix}저장: {dst}")
+            if summarizer is not None and not recording.lines:
+                log(f"{prefix}요약할 말이 없어 요약은 만들지 않습니다")
+            elif summarizer is not None:
+                timings: dict[str, float] = {}
+                summary_started = time.perf_counter()
+                try:
+                    summary = write_summary(summarizer, transcript, summary_path(dst), prefix, timings)
+                    recording.add_summary(summary, summary_path(dst), transcript)
+                except (SummaryError, OSError) as err:
+                    recording.summary_error = str(err)
+                    unsummarized.append((src, str(err)))
+                    log(f"{prefix}요약 실패: {err}")
+                recording.summary_took = time.perf_counter() - summary_started
+                recording.summary_load = timings.get("load_summary", 0.0)
+            if checks := recording.checks:
+                kinds = " · ".join(f"{check.title} {len(check.places)}" if check.places else check.title for check in checks)
+                hidden = not reports and any(check.places for check in checks)
+                where = " (자리는 --report로 만드는 보고서에 나옵니다)" if hidden else ""
+                log(f"{prefix}확인할 곳 {recording.places}곳: {kinds}{where}")
+            save_report()
+    except KeyboardInterrupt:
+        stopped = True
+        save_report()
 
-    unreported = False
-    for _, path in reports:
-        notes = [(f"장치 {runtime.summary()}", "변환과 요약을 모두 이 컴퓨터 안에서 했습니다.")]
-        if summarizer is not None:
-            notes.append((f"요약 {summarizer.model}", "요약은 모델이 쓴 글이라 숫자와 약속은 대본에서 확인하세요."))
-        if terms:
-            notes.append((f"용어 사전 {len(terms)}개", "받아쓴 뒤 틀린 표기를 바로잡는 데 썼습니다."))
-        notes.append(("정확도 미측정", "받아쓰기가 얼마나 정확한지는 재지 않았습니다. 확인할 곳이 틀린 곳을 모두 짚지는 못합니다."))
-        try:
-            Report(path, recordings, time.perf_counter() - started, notes).write()
-        except OSError as err:  # 대본은 이미 저장했다
-            unreported = True
-            log(f"보고서를 저장하지 못했습니다: {path} - {err}")
-        else:
-            log(f"보고서 저장: {path} (대화 내용이 들어 있습니다)")
-
+    if reports and not unreported:
+        log(f"보고서 저장: {reports[0][1]} (대화 내용이 들어 있습니다)")
+    if stopped:
+        done = sum(map(complete, made.values()))
+        log(f"멈췄습니다. {total}개 가운데 {done}개를 마쳤습니다" + (" (같은 명령에 --resume을 붙이면 이어서 합니다)" if total > 1 else ""))
+        return 130
     if total > 1:
         log(
-            f"완료: 성공 {total - len(failed) - len(partial)}개"
+            f"완료: 성공 {len(left) - len(failed) - len(partial)}개"
             + (f" · 화자 구분 없이 저장 {len(partial)}개" if partial else "")
             + (f" · 요약 실패 {len(unsummarized)}개" if unsummarized else "")
             + f" · 실패 {len(failed)}개 · 합계 {time.perf_counter() - started:.1f}초"

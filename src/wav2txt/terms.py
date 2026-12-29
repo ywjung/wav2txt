@@ -25,12 +25,12 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import tempfile
 import threading
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from wav2txt.files import write_whole
 from wav2txt.models import Utterance, Word
 
 TERMS_ENV = "WAV2TXT_TERMS"
@@ -501,19 +501,10 @@ class TermsStore:
             self.error = str(err)
 
     def _write(self, text: str) -> None:
-        """임시 파일에 다 쓴 뒤 바꿔 끼운다(쓰다가 멈춰도 원래 사전이 남게)."""
-        target = self.path.resolve()  # 링크로 연결한 파일이면 링크를 남기고 실제 파일을 바꾼다
+        target = self.path.resolve()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(text)
-                os.chmod(name, target.stat().st_mode & 0o777 if target.exists() else 0o644)
-                os.replace(name, target)
-            except BaseException:
-                Path(name).unlink(missing_ok=True)
-                raise
+            write_whole(target, text)
         except OSError as err:
             raise TermsError(f"사전 파일을 저장하지 못했습니다: {target} ({err.strerror})") from err
 

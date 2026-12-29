@@ -67,6 +67,8 @@ class Result:
     duration: float
     timings: dict[str, float] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)  # 결과가 온전하지 않은 까닭 (예: 화자 분리 실패)
+    # 자신 없는 곳을 한 번 더 들었을 때 {시작 시각: 다르게 들린 말}. 다시 듣지 않았으면 None (second_hearing.py)
+    second: dict[float, str] | None = None
 
     @property
     def txt(self) -> str:
