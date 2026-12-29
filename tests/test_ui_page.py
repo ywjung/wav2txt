@@ -559,7 +559,7 @@ def long_call(ui, lines=60):
     """한 화면에 다 들어가지 않는 대본을 띄운다. 0.4초마다 다음 줄로 넘어간다."""
     ui.pipeline.rows = [(f"화자{i % 2 + 1}", f"{i}번째 줄입니다.") for i in range(lines)]
     convert(ui.page, seconds=lines * 2)
-    ui.page.evaluate("audio.playbackRate = 5")
+    ui.page.evaluate("audio.playbackRate = audio.defaultPlaybackRate = 5")  # default: 화면이 녹음을 다시 열어도(load) 그대로
 
 
 def sound_state(page):
