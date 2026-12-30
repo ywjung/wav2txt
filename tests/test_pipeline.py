@@ -104,6 +104,21 @@ def test_quiet_recording_is_boosted_before_both_models():
     assert heard == pytest.approx([0.3, 0.3], rel=0.01)
 
 
+def test_quiet_clips_are_boosted_one_by_one():
+    heard = []
+
+    class Transcriber(FakeTranscriber):
+        def transcribe_clips(self, clips, language=None, transcript_mode=None):
+            heard.extend(float(np.abs(clip).max()) if len(clip) else None for clip in clips)
+            return [list(WORDS) for _ in clips]
+
+    pipeline = Wav2TxtPipeline(ModelPaths.__new__(ModelPaths))
+    pipeline._transcriber, pipeline._diarizer = Transcriber(), FakeDiarizer()
+    quiet, loud = (np.tile(np.array([level, -level], dtype=np.float32), SAMPLE_RATE) for level in (0.01, 0.5))
+    assert pipeline.transcribe_clips([quiet, loud, quiet[:0]], Options()) == [WORDS] * 3
+    assert heard == [pytest.approx(0.3, rel=0.01), 0.5, None]
+
+
 def test_long_pause_by_one_speaker_starts_a_new_line():
     result = run(Options())  # 단어 사이가 200초·48초씩 떨어져 있다
     assert [u.text for u in result.utterances] == ["하나", "둘", "셋"]

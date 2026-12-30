@@ -82,8 +82,8 @@ class FakePipeline:
     def run(self, audio, options, progress=None):
         return result(("화자1", str(len(audio))))
 
-    def transcribe_chunk(self, audio, options):
-        return []
+    def transcribe_clips(self, clips, options):
+        return [[] for _ in clips]
 
 
 def fake_load_audio(path):
@@ -363,12 +363,12 @@ unsure_number = returns(("화자1", "삼백이십"), ("화자2", "네"), sure=0.
 def test_unsure_places_are_heard_again_for_the_report(tmp_path, fake_models, monkeypatch, capsys):
     heard = []
     monkeypatch.setattr(FakePipeline, "run", unsure_number)
-    monkeypatch.setattr(FakePipeline, "transcribe_chunk", lambda self, audio, options: heard.append(len(audio)) or [Word("삼백이", 0.0, 1.0)])
+    monkeypatch.setattr(FakePipeline, "transcribe_clips", lambda self, clips, options: heard.append(len(clips)) or [[Word("삼백이", 0.0, 1.0)]])
     src = touch(tmp_path / "a.wav")
     assert cli.main([str(src)]) == 0
     assert heard == []  # 보여 줄 보고서가 없으면 시간을 쓰지 않는다
     assert cli.main([str(src), "--report"]) == 0
-    assert len(heard) == 1
+    assert heard == [1]
     page = (tmp_path / REPORT_NAME).read_text(encoding="utf-8")
     assert "삼백이십" in page and "삼백이<" in page
     assert "삼백이십" in src.with_suffix(".txt").read_text(encoding="utf-8")  # 대본은 고치지 않는다
@@ -378,7 +378,7 @@ def test_unsure_places_are_heard_again_for_the_report(tmp_path, fake_models, mon
 
 def test_words_heard_again_are_spelled_by_the_terms_too(tmp_path, fake_models, monkeypatch):
     monkeypatch.setattr(FakePipeline, "run", returns(("화자1", "푸른가구"), ("화자2", "네"), sure=0.3))
-    monkeypatch.setattr(FakePipeline, "transcribe_chunk", lambda self, audio, options: [Word("푸른", 0.0, 0.5), Word("가고", 0.5, 1.0)])
+    monkeypatch.setattr(FakePipeline, "transcribe_clips", lambda self, clips, options: [[Word("푸른", 0.0, 0.5), Word("가고", 0.5, 1.0)]])
     terms = tmp_path / "terms.txt"
     terms.write_text("푸른가구 = 푸른 가고\n", encoding="utf-8")
     assert cli.main([str(touch(tmp_path / "a.wav")), "--report", "--terms", str(terms)]) == 0
@@ -387,7 +387,7 @@ def test_words_heard_again_are_spelled_by_the_terms_too(tmp_path, fake_models, m
 
 def test_failing_to_hear_again_keeps_the_transcript_and_the_report(tmp_path, fake_models, monkeypatch, capsys):
     monkeypatch.setattr(FakePipeline, "run", unsure_number)
-    monkeypatch.setattr(FakePipeline, "transcribe_chunk", lambda *a: (_ for _ in ()).throw(RuntimeError("out of memory")))
+    monkeypatch.setattr(FakePipeline, "transcribe_clips", lambda *a: (_ for _ in ()).throw(RuntimeError("out of memory")))
     folder = touch(tmp_path / "in" / "a.wav").parent
     assert cli.main([str(folder)]) == 0
     assert (folder / "a.txt").is_file() and "자신 없는 숫자" in (folder / REPORT_NAME).read_text(encoding="utf-8")

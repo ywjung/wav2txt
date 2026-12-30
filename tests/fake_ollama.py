@@ -22,6 +22,7 @@ class FakeOllama:
         self.last = {"done": True, "done_reason": "stop"}  # None이면 끝났다는 말 없이 연결을 끊는다
         self.refusal = None  # (상태 코드, 오류 문구): 요약을 시작하기 전에 거절
         self.gate = None  # Event를 두면 첫 조각을 보낸 뒤 이것이 열릴 때까지 기다린다
+        self.busy = None  # Event를 두면 이것이 열릴 때까지 아무 답도 하지 않는다 (다른 프로그램이 모델을 쓰는 중)
         self.hung_up = threading.Event()  # 요약을 받던 쪽이 연결을 끊었다
         fake = self
 
@@ -59,6 +60,8 @@ class FakeOllama:
 
             def chat(self, body):
                 fake.chats.append(body)
+                if fake.busy is not None:
+                    fake.busy.wait(10)
                 if fake.refusal:
                     self.reply(fake.refusal[0], {"error": fake.refusal[1]})
                     return

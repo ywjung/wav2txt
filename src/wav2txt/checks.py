@@ -64,6 +64,11 @@ class Check:
     places: tuple[Place, ...] = ()
 
 
+def count_places(checks: Sequence[Check]) -> int:
+    """확인할 곳의 수. 시각이 없는 것(실패, 알림)은 한 곳으로 센다."""
+    return sum(max(1, len(check.places)) for check in checks)
+
+
 def doubts(lines: Sequence[Utterance]) -> list[Doubt]:
     """자신 없는 말들. 맞장구와 한 글자 말은 들어 볼 값이 적어 뺀다. 숫자는 전화번호 토막처럼 이어서 말한 것끼리 묶는다."""
     found: list[Doubt] = []

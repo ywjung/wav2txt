@@ -1,5 +1,8 @@
 """wav2txt --summary: 변환하면서 요약도 만들고, 이미 있는 대본 TXT만 요약하기도 한다."""
 
+import os
+import threading
+import time
 import unicodedata
 from pathlib import Path
 
@@ -93,13 +96,85 @@ def test_going_on_makes_only_the_summary_that_is_missing(tmp_path, summary_env, 
     assert len(summary_env.chats) == asked + 2
 
 
-def test_a_recording_stopped_before_its_summary_is_not_counted_as_done(tmp_path, summary_env, monkeypatch, capsys):
+def test_every_recording_is_converted_before_the_first_summary(tmp_path, summary_env, monkeypatch, capsys):
+    # 다른 프로그램이 Ollama를 쓰고 있으면 요약이 오래 기다린다. 그동안 다음 녹음을 변환하지 못했다
     folder = touch(tmp_path / "a.wav").parent
     touch(folder / "b.wav")
-    monkeypatch.setattr(cli, "write_summary", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    write, seen = cli.write_summary, []
+    monkeypatch.setattr(cli, "write_summary", lambda *a: seen.append((folder / "b.txt").is_file()) or write(*a))
+    assert cli.main([str(folder), "--summary"]) == 0
+    assert seen == [True, True]
+    err = capsys.readouterr().err
+    assert "이제 요약 2개를 만듭니다" in err and "[2/2] b.wav · 요약(" in err
+
+
+def test_stopping_while_summarizing_tells_how_far_it_got(tmp_path, summary_env, monkeypatch, capsys):
+    folder = touch(tmp_path / "a.wav").parent
+    touch(folder / "b.wav")
+    write, steps = cli.write_summary, iter([None, KeyboardInterrupt()])
+
+    def stop_at_the_second(*args):
+        if step := next(steps):
+            raise step
+        return write(*args)
+
+    monkeypatch.setattr(cli, "write_summary", stop_at_the_second)
     assert cli.main([str(folder), "--summary"]) == 130
-    assert "2개 가운데 0개를 마쳤습니다" in capsys.readouterr().err
-    monkeypatch.undo()
+    assert "2개 가운데 대본 2개 · 요약 1개를 마쳤습니다" in capsys.readouterr().err
+    assert "요약은 2개 가운데 1개까지" in (folder / REPORT_NAME).read_text(encoding="utf-8")
+    monkeypatch.setattr(cli, "write_summary", write)
+    monkeypatch.setattr(FakePipeline, "run", lambda *a, **k: pytest.fail("다시 받아썼다"))
+    assert cli.main([str(folder), "--summary", "--resume"]) == 0
+    assert len(summary_env.chats) == 2 and "까지" not in (folder / REPORT_NAME).read_text(encoding="utf-8")
+
+
+def test_numbers_only_the_summary_has_are_told_after_it(tmp_path, summary_env, capsys):
+    summary_env.parts = ["[한눈에 보기]\n의자 37개를 주문함\n"]
+    assert cli.main([str(touch(tmp_path / "a.wav")), "--summary"]) == 0
+    lines = [line for line in capsys.readouterr().err.splitlines() if "확인할 곳" in line]
+    assert len(lines) == 2 and "화자 1명" in lines[0] and "요약에만 있는 숫자 1" in lines[1] and "화자 1명" not in lines[1]
+
+
+def test_an_old_summary_is_not_taken_for_the_new_transcript(tmp_path, summary_env, monkeypatch):
+    # 모두 다시 변환하다 요약 전에 멈추면, 보고서가 없을 때는 전에 만든 요약이 새 대본의 것으로 보였다
+    folder = touch(tmp_path / "a.wav").parent
+    assert cli.main([str(folder), "--summary", "--no-report"]) == 0
+    old = (folder / "a.요약.txt").stat().st_mtime - 10
+    os.utime(folder / "a.요약.txt", (old, old))
+    write = cli.write_summary
+    monkeypatch.setattr(cli, "write_summary", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    assert cli.main([str(folder), "--summary", "--no-report"]) == 130
+    monkeypatch.setattr(cli, "write_summary", write)
+    assert cli.main([str(folder), "--summary", "--no-report", "--resume"]) == 0
+    assert len(summary_env.chats) == 2
+    assert cli.main([str(folder), "--summary", "--no-report", "--resume"]) == 0
+    assert len(summary_env.chats) == 2
+
+
+def test_waiting_for_a_busy_ollama_is_told(tmp_path, summary_env, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "FIRST_NOTICE", 0.05)
+    summary_env.busy = threading.Event()
+    threading.Timer(0.4, summary_env.busy.set).start()
+    assert cli.main([str(touch(tmp_path / "a.wav")), "--summary"]) == 0
+    assert "아직 답하지 않습니다" in capsys.readouterr().err
+
+
+def test_nothing_is_told_once_the_answer_has_begun(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "FIRST_NOTICE", 0.05)
+
+    class Slow:
+        model = "느린 모델"
+
+        def summarize(self, transcript, on_text, timings):
+            time.sleep(0.15)
+            on_text("요")
+            self.waiting = capsys.readouterr().err.count("아직 답하지")
+            time.sleep(0.3)
+            return "요약"
+
+    slow = Slow()
+    cli.write_summary(slow, "대본", tmp_path / "a.요약.txt")
+    assert slow.waiting >= 1 and "아직 답하지" not in capsys.readouterr().err
 
 
 def test_going_on_with_transcripts_summarizes_only_the_rest(tmp_path, summary_env):

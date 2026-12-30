@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -188,6 +188,14 @@ class Wav2TxtPipeline:
                 boost_quiet(audio), language=options.language, transcript_mode=options.transcript_mode
             )
             return words
+
+    def transcribe_clips(self, clips: Sequence[np.ndarray], options: Options = Options()) -> list[list[Word]]:
+        """짧은 조각 여럿을 한꺼번에 받아쓴다(단어 시간은 조각마다 그 시작 기준). 조각의 순서대로 돌려준다."""
+        with self._lock:
+            self._load()
+            return self._transcriber.transcribe_clips(
+                [boost_quiet(clip) for clip in clips], language=options.language, transcript_mode=options.transcript_mode
+            )
 
     def attribute(
         self,

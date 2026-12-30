@@ -152,3 +152,55 @@ def test_memory_held_by_the_failed_attempt_is_freed_before_retrying():
     alive = []
     Fake(limit=200).transcribe(noise(600), window=600)
     assert max(alive) == 0  # 다시 받아쓸 때 앞 시도의 텐서가 하나도 남지 않는다
+
+
+# ---------------------------------------------------------------- 짧은 조각 여럿을 한꺼번에 받아쓰기
+
+
+class ClipsFake(WindowedFake):
+    """조각마다 '길이(초)'를 적은 단어 하나를 돌려준다. fits개보다 많이 넣으면 GPU 메모리가 모자란다."""
+
+    def __init__(self, fits=100):
+        super().__init__()
+        self.fits, self.groups = fits, []
+
+    def _transcribe_together(self, clips, language, transcript_mode):
+        self.groups.append([len(clip) // SR for clip in clips])
+        if len(clips) > self.fits:
+            raise RuntimeError("MPS backend out of memory")
+        return [[Word(str(len(clip) // SR), 0.0, 1.0)] for clip in clips]
+
+
+def clips(*seconds):
+    return [np.zeros(s * SR, dtype=np.float32) for s in seconds]
+
+
+def texts(found):
+    return [" ".join(w.text for w in words) for words in found]
+
+
+def test_clips_of_similar_length_are_transcribed_together_and_come_back_in_order():
+    fake = ClipsFake()
+    lengths = [9, 3, 8, 4, 7, 5, 6, 3, 0, 12]
+    assert texts(fake.transcribe_clips(clips(*lengths))) == [str(s) if s else "" for s in lengths]
+    assert fake.groups == [[3, 3, 4, 5, 6, 7, 8, 9], [12]]
+
+
+def test_a_long_clip_goes_the_way_of_a_recording():
+    # 조각 하나가 길면 모델 안에서 여러 줄로 나뉘어, 함께 넣은 만큼 메모리를 더 쓴다
+    fake = ClipsFake()
+    found = fake.transcribe_clips(clips(4, 700, 5))
+    assert fake.groups == [[4, 5]] and len(fake.calls) == 2 and max(fake.calls) < 700
+    assert len(found[1]) > 690 and texts(found)[::2] == ["4", "5"]
+
+
+def test_fewer_clips_are_put_together_when_gpu_memory_runs_out():
+    fake = ClipsFake(fits=3)
+    lengths = [3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert texts(fake.transcribe_clips(clips(*lengths))) == [str(s) for s in lengths]
+    assert [len(group) for group in fake.groups] == [8, 4, 2, 2, 2, 2, 1]
+
+
+def test_a_single_clip_that_does_not_fit_is_an_error():
+    with pytest.raises(RuntimeError, match="out of memory"):
+        ClipsFake(fits=0).transcribe_clips(clips(3, 4))

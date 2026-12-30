@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from pathlib import Path
 
-from wav2txt.checks import Check, Place, doubts, find_checks, summary_checks
+from wav2txt.checks import Check, Place, count_places, doubts, find_checks, summary_checks
 from wav2txt.files import write_whole
 from wav2txt.models import Utterance
 from wav2txt.pipeline import Result
@@ -86,8 +86,10 @@ class Recording:
         """대본 TXT만 남은 녹음."""
         text = _text_in(transcript)
         made = cls(source, transcript, speakers=len(speaker_names(text)), lines=len(spoken_lines(text)), words=len(strip_labels(text).split()), earlier=True)
-        if summary := _text_in(summary_path(transcript)):
-            made.add_summary(summary, summary_path(transcript), text)
+        path = summary_path(transcript)
+        # 대본보다 먼저 만든 요약은 그 전 대본의 것이다 (모두 다시 변환하다 요약하기 전에 멈췄을 때)
+        if (summary := _text_in(path)) and path.stat().st_mtime >= transcript.stat().st_mtime:
+            made.add_summary(summary, path, text)
         return made
 
     def add_summary(self, summary: str, path: Path, transcript: str) -> None:
@@ -141,8 +143,7 @@ class Recording:
 
     @property
     def places(self) -> int:
-        """확인할 곳의 수. 시각이 없는 것(실패, 알림)은 한 곳으로 센다."""
-        return sum(max(1, len(check.places)) for check in self.checks)
+        return count_places(self.checks)
 
     def todo(self, *titles: str) -> list[str]:
         return [line for title in titles for line in self.sections.get(title, [])]
@@ -189,6 +190,7 @@ class Report:
     notes: Sequence[tuple[str, str]] = ()  # 맨 아래에 작게 적는 사실과 그 풀이
     made: datetime.date = field(default_factory=datetime.date.today)
     planned: int = 0  # 변환하려던 녹음의 수. 이보다 적게 들었으면 도중에 멈춘 것이다
+    summarize: bool = False  # 요약도 만들기로 했다
 
     @classmethod
     def saved(cls, path: Path) -> Report | None:
@@ -206,6 +208,15 @@ class Report:
     @property
     def unfinished(self) -> bool:
         return len(self.recordings) < self.planned
+
+    @property
+    def progress(self) -> str:
+        """어디까지 했는지. 모두 마쳤으면 빈 글."""
+        if self.unfinished:
+            return f"{self.planned}개 가운데 {len(self.recordings)}개까지"
+        asked = [r for r in self.recordings if r.lines] if self.summarize else []
+        tried = sum(bool(r.summary or r.summary_error) for r in asked)
+        return f"요약은 {len(asked)}개 가운데 {tried}개까지" if tried < len(asked) else ""
 
     @property
     def load(self) -> float:
@@ -305,7 +316,7 @@ class _Page:
         return {
             "folder": _esc(unicodedata.normalize("NFC", folder.name)),
             "date": f"{day.year}년 {day.month}월 {day.day}일",
-            "progress": f' <em class="flag">{self.report.planned}개 가운데 {len(self.rows)}개까지</em>' if self.report.unfinished else "",
+            "progress": f' <em class="flag">{progress}</em>' if (progress := self.report.progress) else "",
             "saved": json.dumps(kept).replace("<", "\\u003c"),
             "lock": _icon("lock"),
             "tiles": str(len(tiles)),

@@ -13,9 +13,13 @@ class Ear:
 
     def __init__(self, *words):
         self.words = [Word(text, start, end) for start, end, text in words]
-        self.clips = []
+        self.clips, self.calls = [], 0
 
-    def __call__(self, clip):
+    def __call__(self, clips):
+        self.calls += 1
+        return [self.hear(clip) for clip in clips]
+
+    def hear(self, clip):
         start, end = float(clip[0]), float(clip[-1])
         self.clips.append((round(start, 1), round(end, 1)))
         return [Word(w.text, w.start - start, w.end - start) for w in self.words if start <= w.start and w.end <= end]
@@ -56,6 +60,14 @@ def test_speech_without_words_is_heard_on_its_own():
     assert ear.clips == [(19.8, 23.2), (29.8, 33.2)]
 
 
+def test_all_places_are_handed_over_at_once():
+    # 한 곳씩 들으면 처음 받아쓰기보다 오래 걸린다
+    line = said("화자1", 0, ("의자가", 0.2), "네", ("책상이", 0.2))
+    ear = Ear((0, 0.9, "의자를"), (2, 2.9, "책상이"), (20.5, 21, "여보세요?"))
+    assert hear_again(ear, recording(), result(line, turns=[Turn(0, 3, "화자1"), Turn(20, 23, "화자2")])) == {0: "의자를", 20: "여보세요?"}
+    assert ear.calls == 1 and len(ear.clips) == 3
+
+
 def test_a_sure_recording_is_not_heard_again():
     ear = Ear()
-    assert hear_again(ear, recording(), result(said("화자1", 0, "네", "그럼요"))) == {} and ear.clips == []
+    assert hear_again(ear, recording(), result(said("화자1", 0, "네", "그럼요"))) == {} and ear.calls == 0

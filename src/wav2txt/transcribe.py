@@ -28,6 +28,10 @@ _JOIN_STEP = 0.02  # 잇는 지점을 찾는 간격(초)
 # GPU 메모리가 모자라 구간을 받아쓰지 못하면 구간을 반씩 줄여 다시 받아쓴다. 이보다 짧게는 줄이지 않는다
 # (앞뒤로 겹쳐 받는 15초씩에 비해 구간이 너무 짧아지면 같은 소리를 여러 번 받아쓰게 된다)
 MIN_WINDOW_SECONDS = 60.0
+# 짧은 조각은 이만큼씩 묶어 한꺼번에 받아쓴다. 앞뒤를 자른 자신 없는 곳 86개로 재니 하나씩 넣을 때 20.0초가 6.3초로 줄고
+# 85개의 결과가 같았다 (M4 Max)
+CLIPS_AT_ONCE = 8
+MAX_CLIP_SECONDS = 30.0  # 이보다 긴 조각은 따로 받아쓴다. processor가 35초에서 나누어 함께 넣은 만큼 메모리를 더 쓴다
 _QUIET_FRAME = int(0.1 * SAMPLE_RATE)
 
 WindowProgress = Callable[[int, int], None]
@@ -120,6 +124,10 @@ def with_confidence(words: Iterable[Word], known: Iterable[tuple[str, float | No
     return out
 
 
+def _words(result: dict[str, Any]) -> list[Word]:
+    return [Word(text=c["text"], start=float(c["timestamp"][0]), end=float(c["timestamp"][1])) for c in result["chunks"]]
+
+
 class Transcriber:
     def __init__(self, model_path: Path, device: torch.device, dtype: torch.dtype) -> None:
         from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
@@ -172,6 +180,37 @@ class Transcriber:
         words = join_windows(pieces, [p / SAMPLE_RATE for p in points[1:-1]], WINDOW_OVERLAP_SECONDS / 2)
         return " ".join(w.text.strip() for w in words if w.text.strip()), words
 
+    def transcribe_clips(
+        self, clips: Sequence[np.ndarray], language: str | None = "ko", transcript_mode: str = "verbatim"
+    ) -> list[list[Word]]:
+        """짧은 조각 여럿의 단어 목록을 준 순서대로 돌려준다(시간은 조각 시작 기준, 확신도는 재지 않는다)."""
+        found: list[list[Word]] = [[] for _ in clips]
+        short = []
+        for i, clip in enumerate(clips):
+            if len(clip) > MAX_CLIP_SECONDS * SAMPLE_RATE:
+                _, found[i] = self.transcribe(clip, language, transcript_mode)
+            elif len(clip):
+                short.append(i)
+        short.sort(key=lambda i: len(clips[i]))  # 길이가 비슷한 것끼리 묶어야 짧은 조각에 붙는 빈 소리가 적다
+        size = CLIPS_AT_ONCE
+        while short:
+            group = short[:size]
+            try:
+                heard = self._transcribe_together([clips[i] for i in group], language, transcript_mode)
+            except Exception as err:
+                if not is_out_of_memory(err) or len(group) == 1:
+                    raise
+                heard = None
+            if heard is None:  # _window처럼 except를 벗어난 뒤에 메모리를 돌려준다
+                release_cache(self.model.device)
+                size = len(group) // 2
+                continue
+            for i, words in zip(group, heard):
+                found[i] = words
+            short = short[len(group) :]
+        release_cache(self.model.device)
+        return found
+
     def _window(
         self, audio: np.ndarray, language: str | None, transcript_mode: str, window: float | None
     ) -> tuple[str, list[Word]]:
@@ -192,10 +231,24 @@ class Transcriber:
         """35초가 넘는 오디오는 processor가 조용한 지점에서 나누고(audio_chunk_index),
         align_word_timestamps가 조각별 시간을 원래 오디오 기준으로 되돌려 합친다.
         """
+        (result,), outputs, row_texts = self._generate(audio, language, transcript_mode, output_logits=True)
+        return result["text"], with_confidence(_words(result), self._confidences(outputs, row_texts))
+
+    @torch.inference_mode()
+    def _transcribe_together(
+        self, clips: list[np.ndarray], language: str | None, transcript_mode: str
+    ) -> list[list[Word]]:
+        results, _, _ = self._generate(clips, language, transcript_mode)
+        return [_words(result) for result in results]
+
+    def _generate(
+        self, audio: np.ndarray | list[np.ndarray], language: str | None, transcript_mode: str, **more: Any
+    ) -> tuple[list[dict[str, Any]], Any, list[str]]:
+        """(소리마다 시간을 잰 글, 모델의 답, 조각마다의 글)."""
         inputs = self.processor.apply_transcription_request(
             audio, language=language, transcript_mode=transcript_mode
         ).to(self.model.device, dtype=self.model.dtype)
-        outputs = self.model.generate(**inputs, return_alignment_logits=True, output_logits=True)
+        outputs = self.model.generate(**inputs, return_alignment_logits=True, **more)
 
         # 조각(행)마다 텍스트를 따로 디코딩해야 조각별 alignment logits와 짝이 맞는다
         row_texts = self.processor.decode(outputs.sequences, skip_special_tokens=True)
@@ -208,12 +261,7 @@ class Transcriber:
             language=language,
             audio_chunk_index=inputs.get("audio_chunk_index"),
         )
-        result = aligned[0] if isinstance(aligned, list) else aligned
-        words = [
-            Word(text=c["text"], start=float(c["timestamp"][0]), end=float(c["timestamp"][1]))
-            for c in result["chunks"]
-        ]
-        return result["text"], with_confidence(words, self._confidences(outputs, row_texts))
+        return aligned if isinstance(aligned, list) else [aligned], outputs, row_texts
 
     def _confidences(self, outputs: Any, row_texts: Sequence[str]) -> list[tuple[str, float | None]]:
         """받아쓴 단어를 순서대로 (단어, 확신도)로. 고른 토막마다 모델이 매긴 확률을 쓴다."""

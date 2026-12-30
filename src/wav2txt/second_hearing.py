@@ -45,22 +45,31 @@ def _difference(place: Doubt, words: Sequence[Word]) -> str | None:
     return None if same else text
 
 
-def hear_again(listen: Callable[[np.ndarray], Sequence[Word]], audio: np.ndarray, result: Result) -> dict[float, str]:
+def hear_again(
+    listen: Callable[[list[np.ndarray]], Sequence[Sequence[Word]]], audio: np.ndarray, result: Result
+) -> dict[float, str]:
     """{시작 시각: 다시 들은 말}. 처음과 같게 들린 곳은 뺀다. 대본에 글이 없는 곳은 무언가 들렸을 때만 넣는다.
 
-    listen은 짧은 소리 조각을 받아써 단어들(시간은 조각 시작 기준)을 돌려준다.
+    listen은 짧은 소리 조각들을 받아써 조각마다 단어들(시간은 그 조각의 시작 기준)을 돌려준다.
     """
-    def words_in(lo: float, hi: float) -> list[Word]:
-        heard = listen(audio[round(lo * SAMPLE_RATE) : round(hi * SAMPLE_RATE)])
-        return [Word(w.text, w.start + lo, w.end + lo, w.confidence) for w in heard if w.text.strip()]
-
     end = len(audio) / SAMPLE_RATE
+    unsure, silent = doubts(result.utterances), missing_speech(result.turns, result.words)
+    around = [(place.start - MARGIN, place.end + MARGIN) for place in unsure]
+    around += [(start - GAP_MARGIN, stop + GAP_MARGIN) for start, stop in silent]
+    if not around:
+        return {}
+    spans = [(max(0.0, lo), min(end, hi)) for lo, hi in around]
+    heard = listen([audio[round(lo * SAMPLE_RATE) : round(hi * SAMPLE_RATE)] for lo, hi in spans])
+    placed = [
+        [Word(w.text, w.start + lo, w.end + lo, w.confidence) for w in words if w.text.strip()]
+        for (lo, _), words in zip(spans, heard, strict=True)
+    ]
     second: dict[float, str] = {}
-    for place in doubts(result.utterances):
-        text = _difference(place, words_in(max(0.0, place.start - MARGIN), min(end, place.end + MARGIN)))
+    for place, words in zip(unsure, placed):
+        text = _difference(place, words)
         if text is not None:
             second[place.start] = text
-    for start, stop in missing_speech(result.turns, result.words):
-        if text := " ".join(w.text.strip() for w in words_in(max(0.0, start - GAP_MARGIN), min(end, stop + GAP_MARGIN))):
+    for (start, _), words in zip(silent, placed[len(unsure) :]):
+        if text := " ".join(w.text.strip() for w in words):
             second[start] = text
     return second

@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 import numpy as np
 
 from wav2txt.audio import SAMPLE_RATE
+from wav2txt.awake import stay_awake
 from wav2txt.edits import Part, edit_line, read_parts
 from wav2txt.kept import KEEP_DAYS, ResultStore, resolve_results_dir, result_from_record, result_to_record
 from wav2txt.models import Utterance
@@ -614,6 +615,7 @@ class App:
         threading.Thread(target=self._split_again, args=(job, sound, options), daemon=True).start()
         return job
 
+    @stay_awake()
     def _split_again(self, job: Job, sound: np.ndarray, options: Any) -> None:
         progress = self._progress(job)
 
@@ -691,6 +693,7 @@ class App:
         threading.Thread(target=self._summarize, args=(job, transcript), daemon=True).start()
         return job
 
+    @stay_awake()
     def _summarize(self, job: SummaryJob, transcript: str) -> None:
         def show(text: str) -> None:
             job.text = text
@@ -882,6 +885,7 @@ class App:
         wavfile.write(buffer, SAMPLE_RATE, audio)
         return buffer.getvalue()
 
+    @stay_awake()
     def _finish_live(self, job: Job, session: Any, options: Any) -> None:
         progress = self._progress(job)
 
@@ -912,6 +916,7 @@ class App:
             while len(kept) > 1 and sum(a.nbytes for a in kept.values()) > MAX_FILE_AUDIO_BYTES:
                 kept.popitem(last=False)
 
+    @stay_awake()
     def _run(self, job: Job, upload: Path, options: Any) -> None:
         from wav2txt.audio import load_audio
 
