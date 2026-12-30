@@ -653,9 +653,10 @@ GitHub에서는 `main`에 올리거나 PR을 만들 때 모델 없이 도는 테
 모델(약 4.3GB)은 빼고 소스만 옮긴 뒤, 그 컴퓨터에서 모델을 받습니다.
 
 지금 컴퓨터에서 커밋 기록을 포함한 소스를 압축합니다. `models/`, `samples/`, `.venv`처럼 git에 없는 파일은 빠집니다.
+`--no-local`을 빼면 전에 지운 커밋까지 따라가니 그대로 두세요.
 
 ```bash
-git clone -q --no-hardlinks . /tmp/wav2txt && tar -czf wav2txt-src.tar.gz -C /tmp wav2txt && rm -rf /tmp/wav2txt
+git clone -q --no-local . /tmp/wav2txt && tar -czf wav2txt-src.tar.gz -C /tmp wav2txt && rm -rf /tmp/wav2txt
 ```
 
 다른 컴퓨터(인터넷 필요)에 압축 파일을 옮겨 풉니다.
